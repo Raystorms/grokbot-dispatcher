@@ -9,7 +9,7 @@ import { validateModelSelection } from "../lib/manifest.js";
 import {
   buildLaunchPayload,
   launchThreadOverWs,
-  readPromptSync,
+  readPromptForCommand,
   resolveRuntimeMode,
   workspaceStrategyFromFlags,
 } from "../lib/launch.js";
@@ -119,7 +119,7 @@ async function main() {
         if (!bot || !project || !instanceId || !model || !title) {
           fail("launch requires --bot --project --instance --model --title");
         }
-        const promptText = readPromptSync(values);
+        const promptText = readPromptForCommand(values, "launch");
         const manifest = readModelManifest();
         const { modelSelection } = validateModelSelection({
           manifest,
@@ -198,7 +198,7 @@ async function main() {
         const threadId = values.thread;
         if (!bot || !threadId) fail("send requires --bot <name> and --thread <id>");
         assertBotMayUseThread(bot, threadId, flags);
-        const promptText = readPromptSync(values);
+        const promptText = readPromptForCommand(values, "send");
         const { token } = await resolveToken({ botName: bot });
         const sent = await sendThreadFollowUp(token, threadId, promptText);
         const out = { ok: true, threadId, ...sent };
