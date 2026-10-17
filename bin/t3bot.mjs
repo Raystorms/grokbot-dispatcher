@@ -14,6 +14,7 @@ import {
   workspaceStrategyFromFlags,
 } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
+import { consumeWorktreeClaim } from "../lib/worktree-claims.js";
 import { assertBotMayUseThread } from "../lib/thread-access.js";
 import {
   interruptThreadTurn,
@@ -121,12 +122,13 @@ async function main() {
         }
         const promptText = readPromptForCommand(values, "launch");
         const manifest = readModelManifest();
-        const { modelSelection } = validateModelSelection({
+        const validation = validateModelSelection({
           manifest,
           instanceId,
           model,
           effort: values.effort,
         });
+        const { modelSelection, warnings: modelWarnings } = validation;
         const runtimeMode = resolveRuntimeMode(values, flags);
         if (flags.local && flags.worktree) {
           fail("use only one of --local or --worktree");
@@ -178,6 +180,9 @@ async function main() {
           title,
           createdAt: new Date().toISOString(),
         });
+        if (worktreeInfo?.path) {
+          consumeWorktreeClaim(bot, worktreeInfo.path);
+        }
 
         const launchOut = {
           ok: true,
@@ -185,6 +190,7 @@ async function main() {
           resumed: launched.resumed,
           projectId: proj.id,
           workspaceStrategy,
+          ...(modelWarnings?.length ? { warnings: modelWarnings } : {}),
         };
         if (flags.wait) {
           try {
