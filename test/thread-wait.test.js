@@ -1,17 +1,32 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  isThreadTurnRunning,
+  deriveThreadState,
+  isProjectionTurnRunning,
   lastAssistantMessage,
+  parseTimeoutSec,
   summarizeThreadTurn,
   trimAssistantText,
 } from "../lib/thread-wait.js";
 
 describe("thread wait helpers", () => {
-  it("detects running thread from status", () => {
-    assert.equal(isThreadTurnRunning({ status: "running" }), true);
-    assert.equal(isThreadTurnRunning({ status: "idle" }), false);
-    assert.equal(isThreadTurnRunning({ activeRunId: "run-1", status: "idle" }), true);
+  it("validates timeout", () => {
+    assert.equal(parseTimeoutSec(undefined), 600);
+    assert.equal(parseTimeoutSec("120"), 120);
+    assert.throws(() => parseTimeoutSec("nope"), /Invalid --timeout/);
+  });
+
+  it("detects running turn from projection runs", () => {
+    const projection = {
+      runs: [{ id: "run-1", status: "running", providerThreadId: "pt-1" }],
+      runtimeRequests: [],
+      messages: [],
+    };
+    assert.equal(isProjectionTurnRunning(projection), true);
+    assert.equal(deriveThreadState(projection), "running");
+    projection.runs[0].status = "completed";
+    assert.equal(isProjectionTurnRunning(projection), false);
+    assert.equal(deriveThreadState(projection), "idle");
   });
 
   it("trims assistant text", () => {
@@ -30,19 +45,16 @@ describe("thread wait helpers", () => {
     assert.equal(text, "done");
   });
 
-  it("summarizes turn with pending approval", () => {
+  it("summarizes turn with pending runtime request", () => {
     const summary = summarizeThreadTurn({
       projection: {
-        thread: {
-          status: "waiting",
-          activeRunId: "run-1",
-          pendingRuntimeRequest: { id: "req-1", kind: "approval" },
-        },
+        runs: [{ id: "run-1", status: "waiting", providerThreadId: "pt-1" }],
+        runtimeRequests: [{ id: "req-1", kind: "permission", status: "pending" }],
         messages: [{ role: "assistant", text: "Please approve" }],
       },
     });
     assert.equal(summary.running, true);
     assert.equal(summary.lastAssistantMessage, "Please approve");
-    assert.deepEqual(summary.pendingApproval, { id: "req-1", kind: "approval" });
+    assert.deepEqual(summary.pendingApproval, { id: "req-1", kind: "permission" });
   });
 });

@@ -20,7 +20,7 @@ import {
   sendThreadFollowUp,
   stopThreadProviderSessions,
 } from "../lib/thread-control.js";
-import { waitForThreadSettled } from "../lib/thread-wait.js";
+import { parseTimeoutSec, waitForThreadSettled } from "../lib/thread-wait.js";
 import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { expandHome } from "../lib/paths.js";
@@ -187,8 +187,12 @@ async function main() {
           workspaceStrategy,
         };
         if (flags.wait) {
-          const timeoutSec = values.timeout ? Number(values.timeout) : 600;
-          launchOut.turn = await waitForThreadSettled(token, launched.threadId, { timeoutSec });
+          try {
+            const timeoutSec = parseTimeoutSec(values.timeout);
+            launchOut.turn = await waitForThreadSettled(token, launched.threadId, { timeoutSec });
+          } catch (e) {
+            launchOut.wait = { ok: false, error: e.message };
+          }
         }
         printJson(launchOut);
         break;
@@ -203,8 +207,12 @@ async function main() {
         const sent = await sendThreadFollowUp(token, threadId, promptText);
         const out = { ok: true, threadId, ...sent };
         if (flags.wait) {
-          const timeoutSec = values.timeout ? Number(values.timeout) : 600;
-          out.turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+          try {
+            const timeoutSec = parseTimeoutSec(values.timeout);
+            out.turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+          } catch (e) {
+            out.wait = { ok: false, error: e.message };
+          }
         }
         printJson(out);
         break;

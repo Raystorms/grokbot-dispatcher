@@ -48,14 +48,31 @@ describe("thread control payloads", () => {
     assert.equal(dispatchMode.type, "start_immediately");
   });
 
-  it("errors when active turn cannot queue", () => {
+  it("steers when active turn supports steering", () => {
+    const steer = {
+      ...activeProjection,
+      providerSessions: [
+        {
+          id: "ps-1",
+          capabilities: {
+            turns: { supportsActiveSteering: true, supportsQueuedMessages: true },
+          },
+        },
+      ],
+    };
+    const { dispatchMode, mode } = resolveMessageDispatchMode(steer);
+    assert.equal(mode, "steer");
+    assert.equal(dispatchMode.type, "steer_active");
+  });
+
+  it("errors when active turn cannot accept follow-up", () => {
     const noQueue = {
       ...activeProjection,
       providerSessions: [
         { id: "ps-1", capabilities: { turns: { supportsQueuedMessages: false } } },
       ],
     };
-    assert.throws(() => resolveMessageDispatchMode(noQueue), /cannot queue/);
+    assert.throws(() => resolveMessageDispatchMode(noQueue), /cannot accept a follow-up/);
   });
 
   it("builds message.dispatch command shape", () => {
