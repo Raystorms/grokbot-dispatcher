@@ -14,6 +14,13 @@ import {
   workspaceStrategyFromFlags,
 } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
+import { assertBotMayUseThread } from "../lib/thread-access.js";
+import {
+  interruptThreadTurn,
+  sendThreadFollowUp,
+  stopThreadProviderSessions,
+} from "../lib/thread-control.js";
+import { waitForThreadSettled } from "../lib/thread-wait.js";
 import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { expandHome } from "../lib/paths.js";
@@ -172,13 +179,54 @@ async function main() {
           createdAt: new Date().toISOString(),
         });
 
-        printJson({
+        const launchOut = {
           ok: true,
           threadId: launched.threadId,
           resumed: launched.resumed,
           projectId: proj.id,
           workspaceStrategy,
-        });
+        };
+        if (flags.wait) {
+          const timeoutSec = values.timeout ? Number(values.timeout) : 600;
+          launchOut.turn = await waitForThreadSettled(token, launched.threadId, { timeoutSec });
+        }
+        printJson(launchOut);
+        break;
+      }
+      case "send": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("send requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const promptText = readPromptSync(values);
+        const { token } = await resolveToken({ botName: bot });
+        const sent = await sendThreadFollowUp(token, threadId, promptText);
+        const out = { ok: true, threadId, ...sent };
+        if (flags.wait) {
+          const timeoutSec = values.timeout ? Number(values.timeout) : 600;
+          out.turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+        }
+        printJson(out);
+        break;
+      }
+      case "interrupt": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("interrupt requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await interruptThreadTurn(token, threadId);
+        printJson({ ok: true, threadId, ...result });
+        break;
+      }
+      case "stop": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("stop requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await stopThreadProviderSessions(token, threadId);
+        printJson({ ok: true, threadId, ...result });
         break;
       }
       case "usage": {
