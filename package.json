@@ -1,0 +1,16 @@
+{
+  "name": "t3-grokb-bot",
+  "version": "0.1.0",
+  "description": "CLI for AI bots to drive T3 Code (orchestration protocol 2)",
+  "type": "module",
+  "bin": {
+    "t3bot": "./bin/t3bot.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/**/*.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}
