@@ -110,6 +110,42 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 
 Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch, worktree path, date).
 
+**Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn settles, then includes a `turn` object (`state`, `lastAssistantMessage`, `pendingApproval`). `--timeout <sec>` defaults to 600.
+
+### `send --bot <name> --thread <id> (--prompt <text> | --prompt-file <path>) [--wait] [--timeout <sec>] [--any-thread]`
+
+Sends a follow-up user message on an existing thread via WebSocket RPC `orchestration.dispatchCommand` with a `message.dispatch` command (same contract as T3’s client runtime `startThreadTurn`).
+
+- If no turn is running: `dispatchMode: { "type": "start_immediately" }`.
+- If a turn is running and the provider supports queued messages: `dispatchMode: { "type": "queue_after_active" }`.
+- If a turn is running and the provider **cannot** queue: **error** (use `interrupt` or wait).
+
+`--wait` blocks until the turn finishes and returns the same short `turn` summary as `launch --wait`.
+
+By default, `--thread` must appear in `~/.t3/bots/<bot>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
+
+```powershell
+.\t3bot.ps1 send --bot GuideBot --thread th_abc --prompt "Continue with tests." --wait --timeout 300
+```
+
+### `interrupt --bot <name> --thread <id> [--any-thread]`
+
+Stops the **active turn** and leaves the thread usable for a later follow-up. Dispatches `run.interrupt` with `holdQueue: true` (same as T3’s UI keybinding `thread.stop` / `interruptThreadTurn`).
+
+```powershell
+.\t3bot.ps1 interrupt --bot GuideBot --thread th_abc
+```
+
+### `stop --bot <name> --thread <id> [--any-thread]`
+
+Stops the thread’s **provider session(s)** by dispatching `provider-session.detach` for each session on the thread (T3 client runtime `stopThreadSession`). This tears down the provider process backing the thread; it does **not** send the internal `thread.stop` server command.
+
+**Interrupt vs stop:** `interrupt` cancels the current run but keeps the provider session attached so you can `send` again. `stop` detaches provider sessions (`reason: "client-requested"`), which ends the provider-side session; start a new turn afterward only after T3 reconnects or you launch/send again as appropriate.
+
+```powershell
+.\t3bot.ps1 stop --bot GuideBot --thread th_abc
+```
+
 ### `usage`
 
 Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per account. Reports which **Codex** account has the highest minimum remaining % across windows.
@@ -132,6 +168,7 @@ Unit tests cover argv parsing, launch payload shape, manifest validation, and wo
 |------|--------|
 | `GET /api/orchestration/shell`, `GET /api/orchestration/threads/:id` | **Verified** against `pingdotgg/t3code` `packages/contracts/src/environmentHttp.ts` |
 | `POST /api/auth/websocket-ticket` + `ws` `orchestration.launchThread` frame | **Verified** against attached `t3-launch.mjs` and `OrchestrationV2ThreadLaunchInput` in `orchestrationV2.ts` |
+| `orchestration.dispatchCommand` (`message.dispatch`, `run.interrupt`, `provider-session.detach`) + `orchestration.getThreadProjection` | **Verified** against `pingdotgg/t3code` @ `d5b7095a097101ace362fa88003fff4c6f44200b` (`packages/contracts/src/orchestrationV2.ts`, `packages/client-runtime/src/operations/commands.ts`) |
 | `runtimeMode` default `auto`, refuse `full-access` without flag | **Enforced** per skill + `DEFAULT_RUNTIME_MODE` in contracts |
 | Provider cache paths `~/.t3/caches/<instanceId>.json` | **Verified** in `providerStatusCache.ts` |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |

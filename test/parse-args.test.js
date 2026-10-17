@@ -32,4 +32,25 @@ describe("parseArgv", () => {
     const r = parseArgv(["auth", "--bot=testbot"]);
     assert.equal(r.values.bot, "testbot");
   });
+
+  it("parses send with wait and any-thread", () => {
+    const r = parseArgv([
+      "send",
+      "--bot",
+      "grok",
+      "--thread",
+      "th_1",
+      "--prompt",
+      "go",
+      "--wait",
+      "--any-thread",
+      "--timeout",
+      "120",
+    ]);
+    assert.equal(r.positional[0], "send");
+    assert.equal(r.values.thread, "th_1");
+    assert.equal(r.flags.wait, true);
+    assert.equal(r.flags["any-thread"], true);
+    assert.equal(r.values.timeout, "120");
+  });
 });

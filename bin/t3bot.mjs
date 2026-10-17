@@ -9,11 +9,18 @@ import { validateModelSelection } from "../lib/manifest.js";
 import {
   buildLaunchPayload,
   launchThreadOverWs,
-  readPromptSync,
+  readPromptForCommand,
   resolveRuntimeMode,
   workspaceStrategyFromFlags,
 } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
+import { assertBotMayUseThread } from "../lib/thread-access.js";
+import {
+  interruptThreadTurn,
+  sendThreadFollowUp,
+  stopThreadProviderSessions,
+} from "../lib/thread-control.js";
+import { parseTimeoutSec, waitForThreadSettled } from "../lib/thread-wait.js";
 import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { expandHome } from "../lib/paths.js";
@@ -112,7 +119,7 @@ async function main() {
         if (!bot || !project || !instanceId || !model || !title) {
           fail("launch requires --bot --project --instance --model --title");
         }
-        const promptText = readPromptSync(values);
+        const promptText = readPromptForCommand(values, "launch");
         const manifest = readModelManifest();
         const { modelSelection } = validateModelSelection({
           manifest,
@@ -172,13 +179,62 @@ async function main() {
           createdAt: new Date().toISOString(),
         });
 
-        printJson({
+        const launchOut = {
           ok: true,
           threadId: launched.threadId,
           resumed: launched.resumed,
           projectId: proj.id,
           workspaceStrategy,
-        });
+        };
+        if (flags.wait) {
+          try {
+            const timeoutSec = parseTimeoutSec(values.timeout);
+            launchOut.turn = await waitForThreadSettled(token, launched.threadId, { timeoutSec });
+          } catch (e) {
+            launchOut.wait = { ok: false, error: e.message };
+          }
+        }
+        printJson(launchOut);
+        break;
+      }
+      case "send": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("send requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const promptText = readPromptForCommand(values, "send");
+        const { token } = await resolveToken({ botName: bot });
+        const sent = await sendThreadFollowUp(token, threadId, promptText);
+        const out = { ok: true, threadId, ...sent };
+        if (flags.wait) {
+          try {
+            const timeoutSec = parseTimeoutSec(values.timeout);
+            out.turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+          } catch (e) {
+            out.wait = { ok: false, error: e.message };
+          }
+        }
+        printJson(out);
+        break;
+      }
+      case "interrupt": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("interrupt requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await interruptThreadTurn(token, threadId);
+        printJson({ ok: true, threadId, ...result });
+        break;
+      }
+      case "stop": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("stop requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await stopThreadProviderSessions(token, threadId);
+        printJson({ ok: true, threadId, ...result });
         break;
       }
       case "usage": {

@@ -1,0 +1,60 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  deriveThreadState,
+  isProjectionTurnRunning,
+  lastAssistantMessage,
+  parseTimeoutSec,
+  summarizeThreadTurn,
+  trimAssistantText,
+} from "../lib/thread-wait.js";
+
+describe("thread wait helpers", () => {
+  it("validates timeout", () => {
+    assert.equal(parseTimeoutSec(undefined), 600);
+    assert.equal(parseTimeoutSec("120"), 120);
+    assert.throws(() => parseTimeoutSec("nope"), /Invalid --timeout/);
+  });
+
+  it("detects running turn from projection runs", () => {
+    const projection = {
+      runs: [{ id: "run-1", status: "running", providerThreadId: "pt-1" }],
+      runtimeRequests: [],
+      messages: [],
+    };
+    assert.equal(isProjectionTurnRunning(projection), true);
+    assert.equal(deriveThreadState(projection), "running");
+    projection.runs[0].status = "completed";
+    assert.equal(isProjectionTurnRunning(projection), false);
+    assert.equal(deriveThreadState(projection), "idle");
+  });
+
+  it("trims assistant text", () => {
+    const long = "a".repeat(500);
+    assert.equal(trimAssistantText(long, 100).length, 100);
+    assert.equal(trimAssistantText("  hello\nworld  "), "hello world");
+  });
+
+  it("picks last assistant message", () => {
+    const text = lastAssistantMessage({
+      messages: [
+        { role: "user", text: "hi" },
+        { role: "assistant", text: "done" },
+      ],
+    });
+    assert.equal(text, "done");
+  });
+
+  it("summarizes turn with pending runtime request", () => {
+    const summary = summarizeThreadTurn({
+      projection: {
+        runs: [{ id: "run-1", status: "waiting", providerThreadId: "pt-1" }],
+        runtimeRequests: [{ id: "req-1", kind: "permission", status: "pending" }],
+        messages: [{ role: "assistant", text: "Please approve" }],
+      },
+    });
+    assert.equal(summary.running, true);
+    assert.equal(summary.lastAssistantMessage, "Please approve");
+    assert.deepEqual(summary.pendingApproval, { id: "req-1", kind: "permission" });
+  });
+});
