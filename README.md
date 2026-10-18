@@ -112,6 +112,26 @@ Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch,
 
 **Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn settles, then includes a `turn` object (`state`, `lastAssistantMessage`, `pendingApproval`). `--timeout <sec>` defaults to 600.
 
+### `compact --bot <name> --thread <id> [--any-thread] [--wait] [--timeout <sec>]`
+
+Compacts a **finished** thread’s provider context after a turn ends. Uses T3 orchestration protocol 2 only — there is **no** `thread.compact` (or similar) entry in `OrchestrationV2Command`; compaction is triggered by dispatching `message.dispatch` with the maintenance text `/compact`, which `RunExecutionService` routes to the provider adapter’s `compactThread` hook (`apps/server/src/orchestration-v2/RunExecutionService.ts`).
+
+- Refuses while a run is `preparing`, `queued`, `starting`, `running`, or `waiting`, or while a runtime approval is pending (does **not** queue).
+- Same own-thread guard as `send` unless `--any-thread`.
+- With `--wait`, polls the thread snapshot until a new `turnItems[]` row with `type: "compaction"` reaches a terminal status.
+
+**Provider behaviour (t3code @ `d5b7095`):**
+
+| Provider | `send --prompt "/compact"` workaround? | What T3 does |
+|----------|----------------------------------------|--------------|
+| **Claude Agent** (`claudeAgent`) | **Yes, when idle** — same `message.dispatch` path; not a normal user prompt because `RunExecutionService` calls `ClaudeAdapterV2.compactThread`, which sends `/compact` to the Claude agent SDK (`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`). | Do **not** use while a turn is active (would queue/steer per `CommandPolicy.isNativeMaintenanceCommand`). |
+| **Codex** (`codex`) | **Yes, when idle** — same dispatch; server uses `CodexAdapterV2.compactThread` → Codex app-server `thread/compact/start` (`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`), not a chat message. | Same idle-only caveat as Claude. |
+| **Others** (e.g. `cursor`, `opencode`, `acp`, `muse`, `pi`) | **Yes, when idle**, if T3’s driver adapter defines `compactThread` (same `/compact` maintenance dispatch). `compact` only sends for drivers in that set; a `slashCommands` entry alone is **not** enough (avoids normal-prompt fallthrough). | Unsupported drivers get `ok: false` without dispatching. |
+
+```powershell
+.\t3bot.ps1 compact --bot GuideBot --thread th_abc --wait --timeout 120
+```
+
 ### `send --bot <name> --thread <id> (--prompt <text> | --prompt-file <path>) [--wait] [--timeout <sec>] [--any-thread]`
 
 Sends a follow-up user message on an existing thread via WebSocket RPC `orchestration.dispatchCommand` with a `message.dispatch` command (same contract as T3’s client runtime `startThreadTurn`).
@@ -160,7 +180,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover argv parsing, launch payload shape, manifest validation, and worktree safety/planning with **mocked** git/HTTP (no live T3).
+Unit tests cover argv parsing, launch payload shape, manifest validation, thread compact guards, and worktree safety/planning with **mocked** git/HTTP (no live T3).
 
 ## Verified vs inferred (no live T3 in CI)
 
@@ -169,6 +189,7 @@ Unit tests cover argv parsing, launch payload shape, manifest validation, and wo
 | `GET /api/orchestration/shell`, `GET /api/orchestration/threads/:id` | **Verified** against `pingdotgg/t3code` `packages/contracts/src/environmentHttp.ts` |
 | `POST /api/auth/websocket-ticket` + `ws` `orchestration.launchThread` frame | **Verified** against attached `t3-launch.mjs` and `OrchestrationV2ThreadLaunchInput` in `orchestrationV2.ts` |
 | `orchestration.dispatchCommand` (`message.dispatch`, `run.interrupt`, `provider-session.detach`) + `orchestration.getThreadProjection` | **Verified** against `pingdotgg/t3code` @ `d5b7095a097101ace362fa88003fff4c6f44200b` (`packages/contracts/src/orchestrationV2.ts`, `packages/client-runtime/src/operations/commands.ts`) |
+| `compact` via `message.dispatch` text `/compact` → adapter `compactThread` (no `OrchestrationV2Command` compact type) | **Verified** against `RunExecutionService.ts`, `ProviderTurnStartService.ts`, `CommandPolicy.ts`, `ClaudeAdapterV2.ts`, `CodexAdapterV2.ts` @ `d5b7095` |
 | `runtimeMode` default `auto`, refuse `full-access` without flag | **Enforced** per skill + `DEFAULT_RUNTIME_MODE` in contracts |
 | Provider cache paths `~/.t3/caches/<instanceId>.json` | **Verified** in `providerStatusCache.ts` |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |

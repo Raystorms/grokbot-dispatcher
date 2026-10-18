@@ -22,6 +22,7 @@ import {
   stopThreadProviderSessions,
 } from "../lib/thread-control.js";
 import { parseTimeoutSec, waitForThreadSettled } from "../lib/thread-wait.js";
+import { compactThreadContext } from "../lib/thread-compact.js";
 import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { expandHome } from "../lib/paths.js";
@@ -210,6 +211,19 @@ async function main() {
           }
         }
         printJson(launchOut);
+        break;
+      }
+      case "compact": {
+        const bot = values.bot;
+        const threadId = values.thread;
+        if (!bot || !threadId) fail("compact requires --bot <name> and --thread <id>");
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await compactThreadContext(token, threadId, {
+          wait: Boolean(flags.wait),
+          timeoutRaw: values.timeout,
+        });
+        printJson(result);
         break;
       }
       case "send": {

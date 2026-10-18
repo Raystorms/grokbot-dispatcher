@@ -53,4 +53,20 @@ describe("parseArgv", () => {
     assert.equal(r.flags["any-thread"], true);
     assert.equal(r.values.timeout, "120");
   });
+
+  it("parses compact with wait", () => {
+    const r = parseArgv([
+      "compact",
+      "--bot",
+      "grok",
+      "--thread",
+      "th_1",
+      "--wait",
+      "--timeout",
+      "90",
+    ]);
+    assert.equal(r.positional[0], "compact");
+    assert.equal(r.flags.wait, true);
+    assert.equal(r.values.timeout, "90");
+  });
 });
