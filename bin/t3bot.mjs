@@ -103,11 +103,16 @@ async function main() {
         const bot = values.bot;
         const repoPath = values["repo-path"];
         if (!bot || !repoPath) fail("worktree requires --bot <name> and --repo-path <path>");
-        const result = runWorktreeCommand({
-          botName: bot,
-          repoPath,
-          branch: values.branch,
-        });
+        const { token } = await resolveToken({ botName: bot });
+        const result = await runWorktreeCommand(
+          {
+            botName: bot,
+            repoPath,
+            branch: values.branch,
+            explainOnly: Boolean(flags.explain),
+          },
+          { token },
+        );
         printJson(result);
         break;
       }
@@ -142,11 +147,15 @@ async function main() {
               branch: values.branch,
             };
           } else if (values["repo-path"]) {
-            const wt = runWorktreeCommand({
-              botName: bot,
-              repoPath: values["repo-path"],
-              branch: values.branch,
-            });
+            const { token: wtToken } = await resolveToken({ botName: bot });
+            const wt = await runWorktreeCommand(
+              {
+                botName: bot,
+                repoPath: values["repo-path"],
+                branch: values.branch,
+              },
+              { token: wtToken },
+            );
             worktreeInfo = { path: wt.path, branch: wt.branch };
           } else {
             fail("--worktree requires --repo-path or both --worktree-path and --branch");

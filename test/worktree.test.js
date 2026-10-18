@@ -169,6 +169,49 @@ describe("worktree safety", () => {
     );
   });
 
+  it("reuses worktree when branch merged via merge commit (merge-base ancestor)", () => {
+    const wtPath = "D:\\Projects\\sample-app-wt-appbot-1";
+    const plan = planBotWorktree({
+      repoPath: "D:\\Projects\\Sample-app",
+      botName: "appbot",
+      branch: "feature/next",
+      worktreeLines: [{ path: wtPath, branch: "refs/heads/feature/old" }],
+      porcelain: { [wtPath]: "" },
+      mergedBranches: { [wtPath]: ["master"] },
+      branchAncestorMerged: { [wtPath]: true },
+      unpushedLog: { [wtPath]: "" },
+      defaultBranch: "master",
+      busyPaths: new Set(),
+      pathOptions: win,
+    });
+    assert.equal(plan.action, "reuse");
+  });
+
+  it("skips busy worktree when log path uses mixed slashes", () => {
+    const wtPath = "D:\\Projects\\sample-app-wt-appbot-1";
+    const plan = planBotWorktree({
+      repoPath: "D:\\Projects\\Sample-app",
+      botName: "appbot",
+      branch: "feature/next",
+      worktreeLines: [
+        { path: wtPath, branch: "refs/heads/feature/old" },
+        { path: "D:\\Projects\\sample-app-wt-appbot-2", branch: "refs/heads/feature/old2" },
+      ],
+      porcelain: { [wtPath]: "", "D:\\Projects\\sample-app-wt-appbot-2": "" },
+      mergedBranches: {
+        [wtPath]: ["feature/old", "master"],
+        "D:\\Projects\\sample-app-wt-appbot-2": ["feature/old2", "master"],
+      },
+      unpushedLog: { [wtPath]: "", "D:\\Projects\\sample-app-wt-appbot-2": "" },
+      defaultBranch: "master",
+      busyPaths: new Set(["D:/Projects/sample-app-wt-appbot-1"]),
+      pathReasons: new Map([["D:/Projects/sample-app-wt-appbot-1", "logged thread busy"]]),
+      pathOptions: win,
+    });
+    assert.equal(plan.action, "reuse");
+    assert.match(plan.path, /appbot-2$/);
+  });
+
   it("reuses clean merged worktree (reports git path casing)", () => {
     const wtPath = "D:\\Projects\\sample-app-wt-appbot-1";
     const plan = planBotWorktree({
