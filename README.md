@@ -114,19 +114,20 @@ Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch,
 
 ### `compact --bot <name> --thread <id> [--any-thread] [--wait] [--timeout <sec>]`
 
-Compacts a **finished** thread’s provider context after a turn ends. Uses T3 orchestration protocol 2 only — there is **no** `thread.compact` (or similar) entry in `OrchestrationV2Command`; compaction is triggered by dispatching `message.dispatch` with the maintenance text `/compact`, which `RunExecutionService` routes to the provider adapter’s `compactThread` hook (`apps/server/src/orchestration-v2/RunExecutionService.ts`).
+Same path as the T3 web app **Compact context** button: WebSocket `orchestration.dispatchCommand` with `message.dispatch`, text exactly `/compact`, no attachments, `dispatchMode: start_immediately`. On the server (`RunExecutionService.ts` ~line 1452 @ `81493efb`), that maintenance message is routed to `session.compactThread` (not a normal user prompt).
 
 - Refuses while a run is `preparing`, `queued`, `starting`, `running`, or `waiting`, or while a runtime approval is pending (does **not** queue).
 - Same own-thread guard as `send` unless `--any-thread`.
-- With `--wait`, polls the thread snapshot until a new `turnItems[]` row with `type: "compaction"` reaches a terminal status.
+- With `--wait`, confirms success via a new `turnItems[]` row with `type: "compaction"`; includes `beforeTokenCount` / `afterTokenCount` when the server reports them.
+- Providers without compaction fail from T3 with `"This provider does not support context compaction."` → `ok: false` in JSON.
 
-**Provider behaviour (t3code @ `d5b7095`):**
+**`send --prompt "/compact"` workaround (idle thread only):**
 
-| Provider | `send --prompt "/compact"` workaround? | What T3 does |
-|----------|----------------------------------------|--------------|
-| **Claude Agent** (`claudeAgent`) | **Yes, when idle** — same `message.dispatch` path; not a normal user prompt because `RunExecutionService` calls `ClaudeAdapterV2.compactThread`, which sends `/compact` to the Claude agent SDK (`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`). | Do **not** use while a turn is active (would queue/steer per `CommandPolicy.isNativeMaintenanceCommand`). |
-| **Codex** (`codex`) | **Yes, when idle** — same dispatch; server uses `CodexAdapterV2.compactThread` → Codex app-server `thread/compact/start` (`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`), not a chat message. | Same idle-only caveat as Claude. |
-| **Others** (e.g. `cursor`, `opencode`, `acp`, `muse`, `pi`) | **Yes, when idle**, if T3’s driver adapter defines `compactThread` (same `/compact` maintenance dispatch). `compact` only sends for drivers in that set; a `slashCommands` entry alone is **not** enough (avoids normal-prompt fallthrough). | Unsupported drivers get `ok: false` without dispatching. |
+| Provider | Valid? | T3 handling (source) |
+|----------|--------|----------------------|
+| **Claude Agent** | **Yes** — identical dispatch to `compact`. | `ClaudeAdapterV2.compactThread` (~line 9326) |
+| **Codex** | **Yes** — identical dispatch to `compact`. | `CodexAdapterV2.compactThread` → `thread/compact/start` (~line 6665) |
+| **Other drivers** | **Only if** the adapter implements `compactThread`; otherwise the server error above. | Do **not** use `send` while a turn is running (`CommandPolicy` queues `/compact`). |
 
 ```powershell
 .\t3bot.ps1 compact --bot GuideBot --thread th_abc --wait --timeout 120
@@ -189,7 +190,7 @@ Unit tests cover argv parsing, launch payload shape, manifest validation, thread
 | `GET /api/orchestration/shell`, `GET /api/orchestration/threads/:id` | **Verified** against `pingdotgg/t3code` `packages/contracts/src/environmentHttp.ts` |
 | `POST /api/auth/websocket-ticket` + `ws` `orchestration.launchThread` frame | **Verified** against attached `t3-launch.mjs` and `OrchestrationV2ThreadLaunchInput` in `orchestrationV2.ts` |
 | `orchestration.dispatchCommand` (`message.dispatch`, `run.interrupt`, `provider-session.detach`) + `orchestration.getThreadProjection` | **Verified** against `pingdotgg/t3code` @ `d5b7095a097101ace362fa88003fff4c6f44200b` (`packages/contracts/src/orchestrationV2.ts`, `packages/client-runtime/src/operations/commands.ts`) |
-| `compact` via `message.dispatch` text `/compact` → adapter `compactThread` (no `OrchestrationV2Command` compact type) | **Verified** against `RunExecutionService.ts`, `ProviderTurnStartService.ts`, `CommandPolicy.ts`, `ClaudeAdapterV2.ts`, `CodexAdapterV2.ts` @ `d5b7095` |
+| `compact` via `message.dispatch` text `/compact` → adapter `compactThread` (no `OrchestrationV2Command` compact type) | **Verified** against `RunExecutionService.ts`, `ClaudeAdapterV2.ts`, `CodexAdapterV2.ts` @ `81493efb` |
 | `runtimeMode` default `auto`, refuse `full-access` without flag | **Enforced** per skill + `DEFAULT_RUNTIME_MODE` in contracts |
 | Provider cache paths `~/.t3/caches/<instanceId>.json` | **Verified** in `providerStatusCache.ts` |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |

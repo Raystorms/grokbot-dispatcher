@@ -1,16 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
 import {
   assertThreadReadyForCompaction,
   buildCompactDispatchCommand,
-  cacheAdvertisesCompactCommand,
+  compactThreadContext,
   compactionOutcomeFromItem,
-  nativeCompactionMethod,
+  isProviderCompactionUnsupportedError,
   newestCompactionItem,
-  resolveCompactionSupport,
   resolveThreadProvider,
 } from "../lib/thread-compact.js";
 
@@ -74,41 +70,7 @@ describe("thread compact helpers", () => {
     assert.deepEqual(provider, { instanceId: "claudeAgent", driver: "claudeAgent" });
   });
 
-  it("detects compact slash command in provider cache", () => {
-    assert.equal(cacheAdvertisesCompactCommand({ slashCommands: [{ name: "compact" }] }), true);
-    assert.equal(cacheAdvertisesCompactCommand({ slashCommandsPending: true, slashCommands: [] }), false);
-    assert.equal(cacheAdvertisesCompactCommand({ slashCommands: [{ name: "logout" }] }), false);
-  });
-
-  it("allows claudeAgent and codex via server adapters when cache lacks slash list", () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-cache-"));
-    const support = resolveCompactionSupport(
-      { driver: "codex", instanceId: "codex" },
-      {
-        providerCachePath: (id) => join(dir, `${id}.json`),
-        existsSync: () => false,
-      },
-    );
-    assert.equal(support.supported, true);
-    assert.match(support.method, /thread\/compact\/start/);
-    assert.match(nativeCompactionMethod("claudeAgent"), /ClaudeAdapterV2/);
-  });
-
-  it("rejects providers without compact support", () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-cache-"));
-    writeFileSync(
-      join(dir, "grok.json"),
-      JSON.stringify({ slashCommands: [{ name: "help" }], driver: "grok" }),
-    );
-    const support = resolveCompactionSupport(
-      { driver: "grok", instanceId: "grok" },
-      { providerCachePath: (id) => join(dir, `${id}.json`) },
-    );
-    assert.equal(support.supported, false);
-    assert.match(support.reason, /no known T3 compaction adapter/);
-  });
-
-  it("reads compaction outcome from turn items", () => {
+  it("reads compaction outcome and token counts from turn items", () => {
     const done = compactionOutcomeFromItem({
       id: "ti-1",
       type: "compaction",
@@ -117,6 +79,8 @@ describe("thread compact helpers", () => {
       afterTokenCount: 40,
     });
     assert.equal(done.compacted, true);
+    assert.equal(done.beforeTokenCount, 100);
+    assert.equal(done.afterTokenCount, 40);
     assert.match(done.detail, /100→40/);
 
     const newest = newestCompactionItem(
@@ -130,4 +94,64 @@ describe("thread compact helpers", () => {
     );
     assert.equal(newest.id, "new");
   });
+
+  it("detects server unsupported compaction errors", () => {
+    assert.equal(
+      isProviderCompactionUnsupportedError(
+        new Error('{"message":"This provider does not support context compaction."}'),
+      ),
+      true,
+    );
+  });
+
+  it("dispatches /compact and maps unsupported provider failure", async () => {
+    const result = await compactThreadContext("token", "th_1", {
+      getThreadProjectionOverWs: async () => idleProjection,
+      dispatchOrchestrationCommand: async () => {
+        throw new Error(PROVIDER_UNSUPPORTED());
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.method, "message.dispatch");
+    assert.equal(result.provider, "claudeAgent");
+    assert.equal(result.detail, "This provider does not support context compaction.");
+  });
+
+  it("waits for compaction item and returns token counts", async () => {
+    let polls = 0;
+    const result = await compactThreadContext("token", "th_1", {
+      wait: true,
+      timeoutRaw: "30",
+      getThreadProjectionOverWs: async () => idleProjection,
+      dispatchOrchestrationCommand: async () => ({ sequence: 1 }),
+      getThreadSnapshot: async () => {
+        polls += 1;
+        if (polls < 2) {
+          return { projection: { ...idleProjection, turnItems: [] } };
+        }
+        return {
+          projection: {
+            ...idleProjection,
+            turnItems: [
+              {
+                id: "ti-new",
+                type: "compaction",
+                status: "completed",
+                beforeTokenCount: 900,
+                afterTokenCount: 200,
+              },
+            ],
+          },
+        };
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.compacted, true);
+    assert.equal(result.beforeTokenCount, 900);
+    assert.equal(result.afterTokenCount, 200);
+  });
 });
+
+function PROVIDER_UNSUPPORTED() {
+  return "This provider does not support context compaction.";
+}
