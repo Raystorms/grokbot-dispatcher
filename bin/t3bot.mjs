@@ -182,7 +182,7 @@ async function main() {
           launchBranch = prepared.branch;
         }
 
-        const workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo);
+        const workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo, launchBranch);
 
         const payload = buildLaunchPayload({
           projectId: proj.id,

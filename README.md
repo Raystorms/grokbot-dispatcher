@@ -93,7 +93,7 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 
 **Workspace:**
 
-- `--local` (default): `workspaceStrategy: { "type": "root" }`. With `--branch <name>`, the CLI checks out that branch in the project’s `workspaceRoot` before launch: `git fetch origin`, then `git switch` if the branch already exists (local or on `origin`), otherwise `git switch -c <name> origin/<default>` where default comes from `origin/HEAD`. Refuses if the tree is dirty or any thread on that project still has an active turn (no force, reset, or discard).
+- `--local` (default): `workspaceStrategy: { "type": "root" }` (with `--branch <name>`, also `"branch": "<name>"` so T3’s thread record matches the checkout). With `--branch`, the CLI checks out that branch in the project’s `workspaceRoot` before launch: `git fetch origin`, then `git switch` if the branch already exists (local or on `origin`), otherwise `git switch -c <name> origin/<default>` where default comes from `origin/HEAD`. Refuses if the tree is dirty or any thread on that project still has an active turn (no force, reset, or discard).
 - `--worktree`: `existing_worktree` — either pass `--repo-path` (runs worktree prep first) or `--worktree-path` + `--branch`
 
 **Runtime:** always sends `runtimeMode` (default **`auto`**). `full-access` is refused unless `--allow-full-access`.
