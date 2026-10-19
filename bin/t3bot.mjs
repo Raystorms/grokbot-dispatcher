@@ -25,6 +25,7 @@ import { parseTimeoutSec, waitForThreadSettled } from "../lib/thread-wait.js";
 import { compactThreadContext } from "../lib/thread-compact.js";
 import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
+import { prepareLocalBranchForLaunch } from "../lib/local-branch.js";
 import { expandHome } from "../lib/paths.js";
 
 async function main() {
@@ -163,10 +164,25 @@ async function main() {
           }
         }
 
-        const workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo);
         const { token } = await resolveToken({ botName: bot });
         const shell = await getShellSnapshot(token);
         const proj = resolveProject(shell, project);
+
+        let launchBranch = worktreeInfo?.branch ?? null;
+        if (!flags.worktree && values.branch) {
+          const prepared = await prepareLocalBranchForLaunch(
+            {
+              repoPath: proj.workspaceRoot,
+              branchName: values.branch,
+              token,
+              projectId: proj.id,
+            },
+            { shell },
+          );
+          launchBranch = prepared.branch;
+        }
+
+        const workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo);
 
         const payload = buildLaunchPayload({
           projectId: proj.id,
@@ -186,7 +202,7 @@ async function main() {
           model: modelSelection.model,
           workspace: flags.worktree ? "worktree" : "local",
           worktreePath: worktreeInfo?.path,
-          branch: worktreeInfo?.branch,
+          branch: launchBranch,
           title,
           createdAt: new Date().toISOString(),
         });
