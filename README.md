@@ -54,6 +54,15 @@ List T3 projects from `GET /api/orchestration/shell`.
 
 Uses the first valid `~/.t3/bots/*.token` if you do not pass `--bot`.
 
+### `project add --bot <name> --path <absolute folder> [--title <text>]`
+
+Register a folder as a T3 project. Sends the same `project.create` mutation as T3's own `t3 project add` (`projects.mutate` over the `/ws` RPC). Title defaults to the folder name. Refuses a relative path, a missing path, or a file. If an active project already has that workspace root (case-insensitive, `\` and `/` treated alike), returns it with `existing: true` instead of creating a duplicate.
+
+```powershell
+.\t3bot.ps1 project add --bot GuideBot --path D:\Projects\ExampleApp
+# {"ok":true,"existing":false,"project":{"id":"…","title":"ExampleApp","workspaceRoot":"D:\\Projects\\ExampleApp"}}
+```
+
 ### `threads [--bot <name>]`
 
 Without `--bot`: all threads from the shell snapshot.

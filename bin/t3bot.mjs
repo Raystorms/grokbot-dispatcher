@@ -27,6 +27,7 @@ import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { prepareLocalBranchForLaunch } from "../lib/local-branch.js";
 import { expandHome } from "../lib/paths.js";
+import { addProject } from "../lib/project-add.js";
 
 async function main() {
   let parsed;
@@ -62,6 +63,15 @@ async function main() {
           workspaceRoot: p.workspaceRoot,
         }));
         printJson({ ok: true, projects });
+        break;
+      }
+      case "project": {
+        const sub = parsed.positional[1];
+        if (sub !== "add") fail('project requires subcommand "add"');
+        const bot = values.bot;
+        if (!bot || !values.path) fail("project add requires --bot <name> and --path <absolute folder>");
+        const { token } = await resolveToken({ botName: bot });
+        printJson(await addProject(token, { path: values.path, title: values.title }));
         break;
       }
       case "threads": {
