@@ -332,7 +332,7 @@ Payload (ids and status only, never thread content):
 
 ### `notify set --bot <name> [--header <name>]`
 
-Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). The key is sent verbatim in the `Authorization` header by default, so paste it exactly as the panel shows it (e.g. including `Bearer `). `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key.
+Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). Paste what the panel copies: either the whole line (`Authorization: Bearer <key>`) or just the value (`Bearer <key>`). If the pasted text starts with the header name and a colon (matched case-insensitively against the header in use), that prefix is dropped; the rest is sent verbatim as the header value, so keep any scheme such as `Bearer `. Configs saved with the full line are fixed up when loaded. `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key.
 
 ```powershell
 .\t3bot.ps1 notify set --bot CoreBot

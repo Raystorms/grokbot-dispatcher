@@ -11,6 +11,7 @@ import {
   readNotifyConfig,
   removeBotNotifyConfig,
   setBotNotifyConfig,
+  stripHeaderPrefix,
   validateHeaderName,
   validateWebhookUrl,
 } from "../lib/notify-config.js";
@@ -38,6 +39,55 @@ describe("notify config", () => {
     assert.equal(cfg.bots.CoreBot.key, "Bearer xyz");
     assert.equal(cfg.bots.KitBot.header, "X-Webhook-Key");
     assert.deepEqual(parseNotifyConfig("not json"), { bots: {} });
+  });
+
+  it("strips a pasted '<header>: ' prefix when it matches the header, case-insensitively", () => {
+    assert.equal(stripHeaderPrefix("Authorization: Bearer abc", "Authorization"), "Bearer abc");
+    assert.equal(stripHeaderPrefix("authorization:Bearer abc", "Authorization"), "Bearer abc");
+    assert.equal(stripHeaderPrefix("AUTHORIZATION :   Bearer abc", "authorization"), "Bearer abc");
+    assert.equal(stripHeaderPrefix("X-Webhook-Key: s3cret", "x-webhook-key"), "s3cret");
+    // bare values, other header names and mid-value colons are untouched
+    assert.equal(stripHeaderPrefix("Bearer abc", "Authorization"), "Bearer abc");
+    assert.equal(stripHeaderPrefix("X-Other: abc", "Authorization"), "X-Other: abc");
+    assert.equal(stripHeaderPrefix("abc:def", "Authorization"), "abc:def");
+    assert.equal(stripHeaderPrefix("Bearer Authorization: x", "Authorization"), "Bearer Authorization: x");
+    assert.throws(() => stripHeaderPrefix("Authorization:", "Authorization"), /empty/);
+  });
+
+  it("set accepts the full header line or the bare value and saves the same key", () => {
+    const deps = tmpDeps();
+    setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Authorization: Bearer topsecret" }, deps);
+    assert.equal(JSON.parse(readFileSync(deps.configFile, "utf8")).bots.CoreBot.key, "Bearer topsecret");
+    setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Bearer topsecret" }, deps);
+    assert.equal(JSON.parse(readFileSync(deps.configFile, "utf8")).bots.CoreBot.key, "Bearer topsecret");
+    setBotNotifyConfig("KitBot", { url: "https://hooks.example/b", key: "x-key: abc", header: "X-Key" }, deps);
+    assert.equal(readNotifyConfig(deps).bots.KitBot.key, "abc");
+    // a prefix naming a different header is kept as part of the value
+    setBotNotifyConfig("ScribeBot", { url: "https://hooks.example/c", key: "Authorization: abc", header: "X-Key" }, deps);
+    assert.equal(readNotifyConfig(deps).bots.ScribeBot.key, "Authorization: abc");
+  });
+
+  it("set errors never include the key", () => {
+    const deps = tmpDeps();
+    assert.throws(
+      () => setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Authorization:" }, deps),
+      (e) => /empty/.test(e.message),
+    );
+  });
+
+  it("loads configs already saved with the full header line", () => {
+    const cfg = parseNotifyConfig(
+      JSON.stringify({
+        bots: {
+          CoreBot: { url: "https://hooks.example/abc", key: "Authorization: Bearer xyz" },
+          KitBot: { url: "https://ok.example", key: "x-webhook-key: k", header: "X-Webhook-Key" },
+          ScribeBot: { url: "https://ok.example", key: "Authorization:" },
+        },
+      }),
+    );
+    assert.equal(cfg.bots.CoreBot.key, "Bearer xyz");
+    assert.equal(cfg.bots.KitBot.key, "k");
+    assert.equal(cfg.bots.ScribeBot, undefined);
   });
 
   it("matches bot names case-insensitively", () => {
