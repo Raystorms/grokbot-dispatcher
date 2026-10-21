@@ -113,6 +113,87 @@ describe("watcher core: first run and catch-up", () => {
   });
 });
 
+const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
+
+describe("watcher core: completed wake held for a delegated task", () => {
+  it("sends nothing while the task is pending, and the completion once it ends with the thread still completed", async () => {
+    const { core, posts, logs } = setup();
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 1, thread: thread("a", { pendingBackgroundTasks: [SUBAGENT] }) }]);
+    await core.evaluate();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(posts.length, 0);
+    assert.equal(logs.filter((l) => l.event === "hold-delegated-task").length, 1);
+    await core.evaluate(); // polled again: still one log line
+    assert.equal(logs.filter((l) => l.event === "hold-delegated-task").length, 1);
+    // The task ended (e.g. cancelled) and the thread did not restart: now it is done.
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: thread("a", { pendingBackgroundTasks: [] }) }]);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.ok(logs.some((l) => l.event === "release-delegated-task"));
+  });
+
+  it("never sends the held completion when the task's result starts the next run; that run's end wakes", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 1, thread: thread("a", { pendingBackgroundTasks: [SUBAGENT] }) }]);
+    await core.evaluate();
+    core.applyStreamValues([
+      {
+        kind: "thread.updated",
+        sequence: 2,
+        thread: thread("a", { status: "running", latestRunId: "run_a2", activeRunId: "run_a2", latestRunCompletedAt: null, pendingBackgroundTasks: [] }),
+      },
+    ]);
+    await core.evaluate();
+    assert.equal(posts.length, 0);
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 3, thread: thread("a", { latestRunId: "run_a2", latestRunCompletedAt: AFTER }) },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.equal(posts[0].threadId, "a");
+  });
+
+  it("holds across a poll and a restart: a fresh core (state kept) still sends nothing, then sends on release", async () => {
+    const state = { createdAt: T0, threads: {} };
+    const held = thread("a", { pendingBackgroundTasks: [SUBAGENT] });
+    const first = setup({ state });
+    first.core.applyHttpSnapshot({ threads: [held] });
+    await first.core.evaluate();
+    const second = setup({ state });
+    second.core.applyHttpSnapshot({ threads: [held] });
+    await second.core.evaluate();
+    assert.equal(first.posts.length + second.posts.length, 0);
+    second.core.applyHttpSnapshot({ threads: [thread("a")] });
+    await second.core.evaluate();
+    assert.equal(second.posts.length, 1);
+  });
+
+  it("does not hold for a command or a pull-request watch, or a failed run", async () => {
+    const { core, posts } = setup({ tracked: ["a", "b", "c"] });
+    core.applyHttpSnapshot({
+      threads: [
+        thread("a", { pendingBackgroundTasks: [{ taskId: "c1", kind: "command" }] }),
+        thread("b", { pendingBackgroundTasks: [{ taskId: "pull-request-watch:1", kind: "monitor" }] }),
+        thread("c", { status: "failed", pendingBackgroundTasks: [SUBAGENT] }),
+      ],
+    });
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.threadId).sort(), ["a", "b", "c"]);
+  });
+
+  it("a task that never ends is covered by the idle reminder", async () => {
+    const state = { createdAt: "2020-01-01T00:00:00.000Z", threads: {} };
+    const { core, posts } = setup({ state });
+    core.applyHttpSnapshot({
+      threads: [thread("a", { latestRunCompletedAt: "2020-06-01T00:00:00.000Z", pendingBackgroundTasks: [SUBAGENT] })],
+    });
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.status), ["idle-unsettled"]);
+  });
+});
+
 describe("watcher core: once per state change", () => {
   it("sends a completion even when the next run starts in the same chunk", async () => {
     const { core, posts } = setup();

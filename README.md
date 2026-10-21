@@ -312,6 +312,8 @@ A background watcher that POSTs a short note to a bot's Grok Bot routine webhook
 
 **Settled threads are not tracked.** Once a thread is settled (its PR merged, or `t3bot settle`) the watcher sends nothing more for it.
 
+**A `completed` wake waits for delegated tasks.** When a turn ends while it has handed work to a delegated task that is still running (for example a Codex review started with T3's `delegate_task` in async mode), T3 reports the thread as `completed` with a `subagent` entry in its `pendingBackgroundTasks`, and starts a new run when the task comes back. The watcher holds the `completed` wake while that entry is there (log: `hold-delegated-task`, then `release-delegated-task`). If the thread goes back to working, nothing is sent for the held turn and the next turn's end wakes the bot as usual; if the task ends and the thread stays `completed` (e.g. it was cancelled), the held `completed` is sent then. This reads T3's own `pendingBackgroundTasks` field, never message text. Only `completed` is held: `failed`, `interrupted` and `cancelled` send at once, and so do approvals and questions. The same goes for an earlier turn's `completed` end found behind a queued follow-up, and for a `completed` already waiting behind another delivery: neither is sent once the thread is seen held for a task. Background `command` entries and pull-request watches (`monitor`) never hold a wake. A task that never ends is covered by `idle-unsettled` a day later.
+
 Payload (ids and status only, never thread content):
 
 ```json
@@ -367,7 +369,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing, launch payload shape, manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it).
+Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing, launch payload shape, manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it).
 
 ## Verified vs inferred (no live T3 in CI)
 

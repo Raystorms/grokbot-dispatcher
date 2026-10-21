@@ -37,6 +37,7 @@ function setup({ dryRun = false, takeovers = {} } = {}) {
     readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
     post: async (_entry, payload) => {
       posts.push(payload);
+      if (env.gate) await env.gate;
       return { ok: true, status: 200, attempts: 1 };
     },
     log: (event, fields) => logs.push({ event, ...fields }),
@@ -44,6 +45,7 @@ function setup({ dryRun = false, takeovers = {} } = {}) {
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     fetchProjection: async () => {
+      if (env.projGate) await env.projGate;
       if (env.fetchFails > 0) {
         env.fetchFails--;
         throw new Error("ws down");
@@ -114,6 +116,163 @@ describe("watcher: run ends hidden behind a queued follow-up", () => {
     await flush();
     assert.ok(logs.some((l) => l.event === "run-end-unknown" && l.reason === "not-found"));
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+});
+
+const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", childThreadId: "thread:delegated-task:x" };
+
+describe("watcher: completed wake held for a delegated task (review follow-ups)", () => {
+  it("does not send a hidden run's completed end while a delegated task is pending", async () => {
+    const { core, posts, env, state, tick } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: "r7", activeRunId: "r7", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunCompletedAt: null }) }]);
+    await core.evaluate();
+    env.runs = [
+      { id: "r7", status: "completed", completedAt: at(10) },
+      { id: "r8", status: "queued" },
+    ];
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 3, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: null, latestRunCompletedAt: null, pendingBackgroundTasks: [SUBAGENT] }) },
+    ]);
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0);
+    assert.equal(state.threads.a.outcome, "delegated-pending");
+    // The queued run fails: that is sent as usual, and the held end never.
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 4, thread: shell({ status: "failed", latestRunId: "r8", activeRunId: null, latestRunCompletedAt: at(20) }) }]);
+    await core.evaluate();
+    await tick();
+    assert.deepEqual(posts.map((p) => p.status), ["failed"]);
+  });
+
+  it("drops a completion queued behind another delivery once the thread is seen held for a task", async () => {
+    const { core, posts, env, tick } = setup();
+    let open;
+    env.gate = new Promise((r) => (open = r));
+    // An approval wake is in flight (its POST stays open) ...
+    core.applyHttpSnapshot({
+      snapshotSequence: 1,
+      threads: [shell({ status: "waiting", latestRunId: "r1", activeRunId: "r1", latestRunCompletedAt: null, pendingRuntimeRequest: { id: "q1", kind: "permission", createdAt: at(1) } })],
+    });
+    core.evaluate(); // not awaited: it settles with the open POST
+    await flush();
+    // ... r1 completes meanwhile (queued behind it), then shows a delegated task, then the task's result starts r2.
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10) }) }]);
+    await flush();
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10), pendingBackgroundTasks: [SUBAGENT] }) }]);
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 4, thread: shell({ status: "running", latestRunId: "r2", activeRunId: "r2", latestRunCompletedAt: null, pendingBackgroundTasks: [] }) },
+    ]);
+    open();
+    await tick();
+    assert.deepEqual(posts.map((p) => p.status), ["approval-pending"], "the stale r1 completion is not sent after the thread moved on");
+  });
+});
+
+describe("watcher: delegated hold, races", () => {
+  it("drops a completion already scheduled in the same chunk once that chunk shows the hold and the next run", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: "r1", activeRunId: "r1", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10) }) },
+      { kind: "thread.updated", sequence: 3, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10), pendingBackgroundTasks: [SUBAGENT] }) },
+      { kind: "thread.updated", sequence: 4, thread: shell({ status: "running", latestRunId: "r2", activeRunId: "r2", latestRunCompletedAt: null, pendingBackgroundTasks: [] }) },
+    ]);
+    await flush();
+    assert.equal(posts.length, 0, "no completed wake for r1 while r2 runs");
+  });
+
+  it("still sends a completion seen held once the task ends and the thread stays completed", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: "r1", activeRunId: "r1", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10), pendingBackgroundTasks: [SUBAGENT] }) },
+    ]);
+    await flush();
+    assert.equal(posts.length, 0);
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10), pendingBackgroundTasks: [] }) }]);
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("a hidden run's end looked up after the task is gone is still not sent", async () => {
+    const { core, posts, env, state } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: "r7", activeRunId: "r7", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunCompletedAt: null, pendingBackgroundTasks: [SUBAGENT] }) },
+    ]);
+    await core.evaluate();
+    let open;
+    env.projGate = new Promise((r) => (open = r));
+    env.runs = [
+      { id: "r7", status: "completed", completedAt: at(10) },
+      { id: "r8", status: "queued" },
+    ];
+    // r7 ended: its lookup starts (and waits) while the task is still listed ...
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 3, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: null, latestRunCompletedAt: null, pendingBackgroundTasks: [SUBAGENT] }) },
+    ]);
+    core.evaluate();
+    // ... then the task is gone and r8 runs before the lookup answers.
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 4, thread: shell({ status: "running", latestRunId: "r8", activeRunId: "r8", latestRunCompletedAt: null, pendingBackgroundTasks: [] }) },
+    ]);
+    open();
+    await flush();
+    assert.equal(posts.length, 0);
+    assert.equal(state.threads.a.outcome, "delegated-pending");
+  });
+});
+
+describe("watcher: delegated hold, older runs", () => {
+  it("an older queued completion stays suppressed when a newer run is held too", async () => {
+    const { core, posts, env } = setup();
+    let open;
+    env.gate = new Promise((r) => (open = r));
+    core.applyHttpSnapshot({
+      snapshotSequence: 1,
+      threads: [shell({ status: "waiting", latestRunId: "r1", activeRunId: "r1", latestRunCompletedAt: null, pendingRuntimeRequest: { id: "q1", kind: "permission", createdAt: at(1) } })],
+    });
+    core.evaluate(); // not awaited: it settles with the open POST
+    await flush();
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10) }) }]);
+    await flush();
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 3, thread: shell({ latestRunId: "r1", latestRunCompletedAt: at(10), pendingBackgroundTasks: [SUBAGENT] }) },
+      { kind: "thread.updated", sequence: 4, thread: shell({ status: "running", latestRunId: "r2", activeRunId: "r2", latestRunCompletedAt: null }) },
+      { kind: "thread.updated", sequence: 5, thread: shell({ latestRunId: "r2", latestRunCompletedAt: at(20), pendingBackgroundTasks: [SUBAGENT] }) },
+    ]);
+    open();
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["approval-pending"]);
+  });
+
+  it("a hidden end whose delivery is already scheduled is dropped when a newer run shows the hold", async () => {
+    const { core, posts, env } = setup();
+    env.sent = { waiting: new Set(["corebot"]) }; // the bot is mid --wait: nothing goes out yet
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: "r7", activeRunId: "r7", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunCompletedAt: null }) }]);
+    await core.evaluate();
+    env.runs = [
+      { id: "r7", status: "completed", completedAt: at(10) },
+      { id: "r8", status: "queued" },
+    ];
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: null, latestRunCompletedAt: null }) }]);
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0, "held by the bot's --wait");
+    env.sent = {};
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 4, thread: shell({ latestRunId: "r8", latestRunCompletedAt: at(30) }) },
+      { kind: "thread.updated", sequence: 5, thread: shell({ latestRunId: "r8", latestRunCompletedAt: at(30), pendingBackgroundTasks: [SUBAGENT] }) },
+    ]);
+    await flush();
+    assert.equal(posts.length, 0, "neither r7's end nor the held r8 completion is sent");
   });
 });
 

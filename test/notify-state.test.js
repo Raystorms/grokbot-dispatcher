@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   deriveNotifyState,
+  hasDelegatedTaskPending,
   IDLE_UNSETTLED_MS,
   planNotifications,
   readNotifyState,
@@ -32,7 +33,38 @@ function shellThread(overrides = {}) {
 const tracked = [{ bot: "CoreBot", threadId: "th_1" }];
 const yes = () => true;
 
+const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
+
 describe("deriveNotifyState", () => {
+  it("holds a completed run while a delegated task (subagent) is pending, and only that", () => {
+    const done = { status: "completed", latestRunCompletedAt: "2026-10-21T07:00:00.000Z" };
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] })), null);
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }, SUBAGENT] })), null);
+    // Released when the task is gone, and never held for tasks that don't hand a result back.
+    for (const pendingBackgroundTasks of [[], undefined, null, [{ kind: "command", taskId: "c" }], [{ kind: "monitor", taskId: "pull-request-watch:1" }]]) {
+      assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks }))?.key, "completed:run_1");
+    }
+    // Only a completed run waits: a failure or an interrupt is not followed by the task's result.
+    for (const status of ["failed", "interrupted", "cancelled"]) {
+      assert.equal(deriveNotifyState(shellThread({ status, pendingBackgroundTasks: [SUBAGENT] }))?.key, `${status}:run_1`);
+    }
+    // The handback path can still see the held state.
+    assert.equal(
+      deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), Date.now(), { ignoreDelegatedHold: true })?.key,
+      "completed:run_1",
+    );
+    assert.equal(hasDelegatedTaskPending({ pendingBackgroundTasks: [SUBAGENT] }), true);
+    assert.equal(hasDelegatedTaskPending(null), false);
+  });
+
+  it("a delegated task that never ends is still covered by the idle reminder", () => {
+    const completedAt = "2026-10-20T00:00:00.000Z";
+    const t = shellThread({ status: "completed", latestRunCompletedAt: completedAt, pendingBackgroundTasks: [SUBAGENT] });
+    const before = Date.parse(completedAt) + IDLE_UNSETTLED_MS - 1000;
+    assert.equal(deriveNotifyState(t, before), null);
+    assert.equal(deriveNotifyState(t, before + 2000).status, "idle-unsettled");
+  });
+
   it("is null while running or idle", () => {
     assert.equal(deriveNotifyState(shellThread()), null);
     assert.equal(deriveNotifyState(shellThread({ status: "waiting" })), null);
