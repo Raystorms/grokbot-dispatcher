@@ -45,7 +45,15 @@ import {
   setThreadModel,
 } from "../lib/thread-manage.js";
 import { getThreadProjectionOverWs } from "../lib/thread-control.js";
-import { recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/sent-log.js";
+import {
+  beginWait,
+  endWait,
+  recordAnsweredRequest,
+  recordSentMessage,
+  seenKeysFromTurn,
+  sentByThread,
+} from "../lib/sent-log.js";
+import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
 import { newMessageId } from "../lib/ws-rpc.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
@@ -82,6 +90,43 @@ const SIMPLE_THREAD_COMMANDS = {
   archive: buildArchiveCommand,
   unarchive: buildUnarchiveCommand,
 };
+
+/** Backstop on a `--wait` mark in the sent log, should the process die without clearing it. */
+const WAIT_MARK_SLACK_MS = 60_000;
+
+/**
+ * `--wait` on a thread: the watcher holds the thread's wakes while this runs (`beginWait` must
+ * already have been called) and won't wake the bot for what the result shows.
+ */
+async function waitAndRecord(bot, threadId, token, timeoutSec) {
+  let turn = null;
+  try {
+    turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+    return turn;
+  } finally {
+    try {
+      endWait(bot, threadId, seenKeysFromTurn(turn, TERMINAL_RUN_STATUSES));
+    } catch {
+      /* the mark expires on its own */
+    }
+  }
+}
+
+/**
+ * Local bookkeeping after T3 already created a thread (launch, fork). If it fails (e.g. a log file
+ * that isn't valid JSON), still report the new thread's id, so the bot doesn't launch it again.
+ */
+function recordCreatedThread(threadId, what, fn) {
+  try {
+    fn();
+  } catch (e) {
+    fail(
+      `${what} succeeded (thread ${threadId}), but t3bot could not record it locally, so the watcher won't track it: ${e?.message ?? e}`,
+      1,
+      { threadId, created: true },
+    );
+  }
+}
 
 /** --bot and --thread (or the thread id as the first positional) for thread commands. */
 function botAndThread(cmd, parsed) {
@@ -291,6 +336,7 @@ async function main() {
         }
 
         const workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo, launchBranch);
+        let launchWaitError = null;
 
         const payload = buildLaunchPayload({
           projectId: proj.id,
@@ -303,21 +349,38 @@ async function main() {
         });
 
         const launched = await launchThreadOverWs(token, payload);
-        appendThreadRecord(bot, {
-          threadId: launched.threadId,
-          projectId: proj.id,
-          projectTitle: proj.title,
-          instanceId,
-          model: modelSelection.model,
-          workspace: flags.worktree ? "worktree" : "local",
-          worktreePath: worktreeInfo?.path,
-          branch: launchBranch,
-          title,
-          createdAt: new Date().toISOString(),
+        // Before the thread is tracked, so the watcher can't wake the bot for the run it waits on.
+        let waitSec = null;
+        if (flags.wait) {
+          try {
+            waitSec = parseTimeoutSec(values.timeout);
+            beginWait(bot, launched.threadId, Date.now() + waitSec * 1000 + WAIT_MARK_SLACK_MS);
+          } catch (e) {
+            waitSec = null;
+            launchWaitError = e.message;
+          }
+        }
+        recordCreatedThread(launched.threadId, "Launch", () => {
+          appendThreadRecord(bot, {
+            threadId: launched.threadId,
+            projectId: proj.id,
+            projectTitle: proj.title,
+            instanceId,
+            model: modelSelection.model,
+            workspace: flags.worktree ? "worktree" : "local",
+            worktreePath: worktreeInfo?.path,
+            branch: launchBranch,
+            title,
+            createdAt: new Date().toISOString(),
+          });
+          recordSentMessage(bot, launched.threadId, payload.initialMessage.messageId);
         });
-        recordSentMessage(bot, launched.threadId, payload.initialMessage.messageId);
         if (worktreeInfo?.path) {
-          consumeWorktreeClaim(bot, worktreeInfo.path);
+          try {
+            consumeWorktreeClaim(bot, worktreeInfo.path);
+          } catch {
+            /* the claim expires on its own */
+          }
         }
 
         const launchOut = {
@@ -329,10 +392,11 @@ async function main() {
           ...(worktreeInfo?.skipLfs ? { skipLfs: true } : {}),
           ...(modelWarnings?.length ? { warnings: modelWarnings } : {}),
         };
-        if (flags.wait) {
+        if (launchWaitError) {
+          launchOut.wait = { ok: false, error: launchWaitError };
+        } else if (waitSec !== null) {
           try {
-            const timeoutSec = parseTimeoutSec(values.timeout);
-            launchOut.turn = await waitForThreadSettled(token, launched.threadId, { timeoutSec });
+            launchOut.turn = await waitAndRecord(bot, launched.threadId, token, waitSec);
           } catch (e) {
             launchOut.wait = { ok: false, error: e.message };
           }
@@ -360,15 +424,28 @@ async function main() {
         if (!bot || !threadId) fail("send requires --bot <name> and --thread <id>");
         assertBotMayUseThread(bot, threadId, flags);
         const promptText = readPromptForCommand(values, "send");
+        const waitSec = flags.wait ? parseTimeoutSec(values.timeout) : null;
         const { token } = await resolveToken({ botName: bot });
-        const sent = await sendThreadFollowUp(token, threadId, promptText, {
-          beforeDispatch: (messageId) => recordSentMessage(bot, threadId, messageId),
-        });
+        let waitMarked = false;
+        let sent;
+        try {
+          sent = await sendThreadFollowUp(token, threadId, promptText, {
+            beforeDispatch: (messageId) => {
+              recordSentMessage(bot, threadId, messageId);
+              if (waitSec !== null) {
+                beginWait(bot, threadId, Date.now() + waitSec * 1000 + WAIT_MARK_SLACK_MS);
+                waitMarked = true;
+              }
+            },
+          });
+        } catch (e) {
+          if (waitMarked) endWait(bot, threadId);
+          throw e;
+        }
         const out = { ok: true, threadId, ...sent };
-        if (flags.wait) {
+        if (waitSec !== null) {
           try {
-            const timeoutSec = parseTimeoutSec(values.timeout);
-            out.turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+            out.turn = await waitAndRecord(bot, threadId, token, waitSec);
           } catch (e) {
             out.wait = { ok: false, error: e.message };
           }
@@ -476,19 +553,21 @@ async function main() {
           botName: bot,
         });
         const logged = readThreadLog(bot).find((r) => r.threadId === threadId);
-        appendThreadRecord(bot, {
-          threadId: forked.forkThreadId,
-          projectId: source?.projectId ?? logged?.projectId,
-          projectTitle: logged?.projectTitle,
-          instanceId: source?.providerInstanceId ?? logged?.instanceId,
-          model: source?.modelSelection?.model ?? logged?.model,
-          workspace: logged?.workspace ?? (source?.worktreePath ? "worktree" : "local"),
-          worktreePath: source?.worktreePath ?? logged?.worktreePath,
-          branch: source?.branch ?? logged?.branch ?? null,
-          title: forked.title,
-          forkedFrom: threadId,
-          createdAt: new Date().toISOString(),
-        });
+        recordCreatedThread(forked.forkThreadId, "Fork", () =>
+          appendThreadRecord(bot, {
+            threadId: forked.forkThreadId,
+            projectId: source?.projectId ?? logged?.projectId,
+            projectTitle: logged?.projectTitle,
+            instanceId: source?.providerInstanceId ?? logged?.instanceId,
+            model: source?.modelSelection?.model ?? logged?.model,
+            workspace: logged?.workspace ?? (source?.worktreePath ? "worktree" : "local"),
+            worktreePath: source?.worktreePath ?? logged?.worktreePath,
+            branch: source?.branch ?? logged?.branch ?? null,
+            title: forked.title,
+            forkedFrom: threadId,
+            createdAt: new Date().toISOString(),
+          }),
+        );
         const { forkThreadId, ...rest } = forked;
         printJson({ ok: true, sourceThreadId: threadId, threadId: forkThreadId, ...rest });
         break;
@@ -550,6 +629,11 @@ async function main() {
         fail(`Unknown command "${cmd}"`, 1, { help: commandHelp() });
     }
   } catch (e) {
+    if (e?.code === "t3-auth") {
+      // Name the bot whose token was refused (the client code doesn't know it).
+      if (values.bot) e.message = e.message.replace("--bot <name>", `--bot ${values.bot}`);
+      fail(e, 1, { code: "auth-required" });
+    }
     fail(e, 1, e?.code === "already-answered" ? { code: e.code } : {});
   }
 }

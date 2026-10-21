@@ -34,7 +34,9 @@ git pull
 
 ## Commands
 
-All commands print one JSON object. On failure, `ok` is false and `error` describes the problem (secrets redacted).
+All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the bot's session token (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `t3bot auth --bot <name>`.
+
+Several t3bot commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.t3/bots/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`, worktree claims and options, `notify.json`, `takeover.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
 
 ### `auth --bot <name>`
 
@@ -101,7 +103,7 @@ Options:
 
 Reasoning, tool output and internal items are never included. Long user messages (often the bot's own prompt) are cut to 600 characters and marked `truncated`; assistant text is kept whole. A message still being written is shown with `streaming: true` and shown again, finished, on the next read.
 
-The read position is stored per bot and per thread on this machine in `~/.t3/bots/<bot>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
+The read position is stored per bot and per thread on this machine in `~/.t3/bots/<bot>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end and notes the time, which stops the watcher re-sending a wake for that thread. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
 
 ```powershell
 .\t3bot.ps1 read th_abc --bot GuideBot            # what's new
@@ -155,9 +157,11 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
   --title "Implement feature" --prompt-file C:\temp\prompt.txt --worktree --repo-path C:\dev\myapp
 ```
 
-Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.t3/bots/<bot>.sent.json` (see `read`).
+Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.t3/bots/<bot>.sent.json` (see `read`). If that local record can't be written after T3 created the thread, the error still carries `threadId` (and `created: true`), so don't launch again; the watcher won't track that thread.
 
-**Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn finishes **or stops to ask a question or for an approval**, then includes a `turn` object (`state`, `lastRunStatus`, `lastAssistantMessage`, `pendingApproval`). `pendingApproval` has `type: "question"` or `"approval"`; answer it with `answer` or `approve`. `lastRunStatus` says how the last run ended (`state` is `idle` for a failed run too). `--timeout <sec>` defaults to 600.
+**Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn finishes **or stops to ask a question or for an approval**, then includes a `turn` object (`state`, `lastRunStatus`, `lastAssistantMessage`, `pendingApproval`). `pendingApproval` has `type: "question"` or `"approval"`; answer it with `answer` or `approve`. `lastRunStatus` says how the last run ended (`state` is `idle` for a failed run too) and `lastRunId` which run that was. `--timeout <sec>` defaults to 600.
+
+While a `--wait` runs, the watcher holds the thread's wakes for that bot, and it doesn't wake the bot for what the result already showed (that run's end, or the pending question or approval). It does wake it for anything that happens after. The wait is noted in `<bot>.sent.json`; the note expires on its own if the command is killed.
 
 ### `compact --bot <name> --thread <id> [--any-thread] [--wait] [--timeout <sec>]`
 
@@ -188,7 +192,7 @@ Sends a follow-up user message on an existing thread via WebSocket RPC `orchestr
 - If a turn is running and the provider supports queued messages: `dispatchMode: { "type": "queue_after_active" }`.
 - If a turn is running and the provider **cannot** queue: **error** (use `interrupt` or wait).
 
-`--wait` blocks until the turn finishes and returns the same short `turn` summary as `launch --wait`.
+`--wait` blocks until the turn finishes and returns the same short `turn` summary as `launch --wait`; as there, the watcher doesn't wake the bot for what that summary showed. An invalid `--timeout` fails before anything is sent.
 
 By default, `--thread` must appear in `~/.t3/bots/<bot>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
 
@@ -314,19 +318,25 @@ Payload (ids and status only, never thread content):
 {"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"completed","at":"2026-10-21T08:00:00.000Z"}
 ```
 
+A re-sent wake (see **Unread wakes are re-sent** below) carries the same fields plus `"resend": 1` … `6`.
+
 **Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`) check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
 
 - `watch` — start it if needed and print status.
 - `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
 - `watch --stop` — stop it (the next command starts it again).
 - `watch --dry-run` (with `--status` / `--stop` too) — a separate watcher with its own files in `~/.t3/bots/watch-dry-run/`. It logs a `notify-dry-run` line with the payload for every tracked bot, webhook configured or not, and never POSTs. Use it to check the watcher end to end.
-- `T3BOT_WATCH_DIR=<dir>` moves the watcher's pid, lock, state and log files (not the webhook config), for running an isolated watcher.
+- `T3BOT_WATCH_DIR=<dir>` moves the watcher's pid, lock, state and log files (not the webhook config), for running an isolated watcher. A watcher that a thread command starts lazily in such a dir is always a dry run, like `watch --dry-run`, so a test setup never POSTs to real webhooks. To run a real watcher there, start it explicitly with `watch`; replacing an outdated one keeps its mode.
 
-**How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` (active and archived threads) on start and every 60 s (10 s while the stream is down) as a safety net. The stream reconnects after a drop or a T3 restart, and a socket that has been silent (no Pong) for 60 s is treated as dead. If T3 stays unreachable for 30 minutes the watcher exits; the next command starts it again.
+**How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` (active and archived threads) on start and every 60 s (10 s while the stream is down) as a safety net. When the stream drops, the watcher polls at once to catch up and then every 10 s until the stream is back. The stream reconnects after a drop or a T3 restart. A socket that has been silent (no Pong) for 60 s is treated as dead, and so is one whose subscription sends no data within 20 s of connecting, even if it answers pings. If T3 stays unreachable for 30 minutes the watcher exits; the next command starts it again.
+
+**Queued follow-ups:** while a run is going, T3 makes a queued follow-up the thread's latest run, so the shell never shows the earlier run ending. The watcher notices that run dropping out of view, looks up how it ended in the thread projection, and sends that state (with the run's own end time) before the queued run's. Each run's end is sent once. This also works when the watcher first sees the thread with a follow-up already queued (e.g. after a restart), and for a run still queued behind another one: it is looked up again until it has ended. A question or approval in the run that is still going is not held back by this.
 
 **Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>`, `approval:<requestId>`, `question:<requestId>` or `idle-unsettled:<runId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
 
 **Delivery:** up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll, up to 3 rounds, then logged as `notify-gave-up`; a 4xx rejection (e.g. 401) is logged and not resent. One delivery per thread at a time, so an approval and the completion that follows arrive in order.
+
+**Unread wakes are re-sent.** If the bot hasn't run `read` on the thread since a wake was sent (counted from when the webhook call started) (for example because its link to this machine was down), the same payload is sent again with `"resend": <n>` added: 30 minutes after the wake, then every hour, at most 6 times. Re-sending stops as soon as the bot reads the thread, the thread is settled, it is paused or taken over, or it reaches a new state (which is notified as usual and starts its own count). `read` records when the bot last read each thread in `<bot>.read.json`. `user-stepped-in` wakes are not re-sent: the thread stays paused, which already stops them.
 
 **Log:** `~/.t3/bots/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content; error text is redacted).
 

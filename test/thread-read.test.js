@@ -201,7 +201,7 @@ describe("read positions", () => {
     const state = readReadState("Grok", deps);
     assert.equal(state.threads.t1.itemId, "a1");
     assert.equal(state.threads.t2.position, 1);
-    assert.deepEqual(readReadState("Other", { readStateFile: path.join(dir, "Other.read.json") }), { threads: {} });
+    assert.deepEqual(readReadState("Other", { readStateFile: path.join(dir, "Other.read.json") }), { threads: {}, readAt: {} });
   });
 
   it("still report a request answered while the previous read was in flight", () => {

@@ -1,0 +1,107 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/sent-log.js";
+import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
+import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher.js";
+import { redactSecrets } from "../lib/output.js";
+import { rpcFailureError } from "../lib/ws-rpc.js";
+import { getShellSnapshot } from "../lib/t3-client.js";
+import { summarizeThreadTurn } from "../lib/thread-wait.js";
+
+describe("--wait marks in the sent log", () => {
+  it("shows a live wait, forgets it after endWait, and keeps what the wait saw", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-wait-"));
+    const deps = { sentLogFile: path.join(dir, "CoreBot.sent.json"), pid: 4242 };
+    const read = (extra = {}) => sentByThread("t1", { sentLogsDir: dir, isAlive: (pid) => pid === 4242, ...extra });
+    beginWait("CoreBot", "t1", Date.now() + 60_000, deps);
+    assert.deepEqual([...read().waiting], ["corebot"]);
+    assert.equal(read({ isAlive: () => false }).waiting.size, 0, "dead process: not waiting");
+    assert.equal(read({ now: Date.now() + 120_000 }).waiting.size, 0, "expired: not waiting");
+    endWait("CoreBot", "t1", ["completed:r1"], deps);
+    assert.equal(read().waiting.size, 0);
+    assert.deepEqual([...read().seen.get("corebot")], ["completed:r1"]);
+    assert.equal(readSentLog("CoreBot", deps).threads.t1.waits, undefined);
+  });
+
+  it("derives the notify key the wait's result showed", () => {
+    const turn = summarizeThreadTurn({ runs: [{ id: "r1", ordinal: 1, status: "completed" }, { id: "r2", ordinal: 2, status: "failed" }] });
+    assert.deepEqual(seenKeysFromTurn(turn, TERMINAL_RUN_STATUSES), ["failed:r2"]);
+    assert.deepEqual(seenKeysFromTurn({ pendingApproval: { id: "q1", type: "question" } }, TERMINAL_RUN_STATUSES), ["question:q1"]);
+    assert.deepEqual(seenKeysFromTurn({ running: true, lastRunId: "r3", lastRunStatus: "running" }, TERMINAL_RUN_STATUSES), []);
+    assert.deepEqual(seenKeysFromTurn(null, TERMINAL_RUN_STATUSES), [], "timed out: saw nothing");
+  });
+});
+
+describe("lazy watcher start", () => {
+  it("is a dry run in an isolated T3BOT_WATCH_DIR, like watch --dry-run", () => {
+    const env = { T3BOT_WATCH_DIR: "C:/tmp/iso" };
+    assert.equal(lazyStartDryRun({ env }), true);
+    assert.equal(lazyStartDryRun({ env: {} }), false, "default dir: the real watcher");
+    assert.equal(lazyStartDryRun({ env, running: true, info: { dryRun: false } }), false, "replacing an outdated real one keeps its mode");
+    assert.equal(lazyStartDryRun({ env, force: true, dryRun: false }), false, "watch decides explicitly");
+  });
+
+  it("spawns `watch --run --dry-run` when a thread command starts it under T3BOT_WATCH_DIR", () => {
+    const prev = { dir: process.env.T3BOT_WATCH_DIR, no: process.env.T3BOT_NO_WATCH };
+    process.env.T3BOT_WATCH_DIR = mkdtempSync(path.join(tmpdir(), "t3bot-iso-"));
+    delete process.env.T3BOT_NO_WATCH;
+    try {
+      let args = null;
+      const res = ensureWatcherRunning({
+        tryTakeSpawnLock: () => true,
+        spawn: (_exe, a) => {
+          args = a;
+          return { pid: 1, unref() {} };
+        },
+      });
+      assert.equal(res.started, true);
+      assert.equal(res.dryRun, true);
+      assert.ok(args.includes("--dry-run"), args.join(" "));
+    } finally {
+      for (const [k, v] of [["T3BOT_WATCH_DIR", prev.dir], ["T3BOT_NO_WATCH", prev.no]]) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});
+
+describe("error text", () => {
+  it("redacts tokens and keys but keeps ids, instance names and error tags readable", () => {
+    const id = "thread:project:aaaa0003-0000-4000-8000-000000000003:bbbb0003-0000-4000-8000-000000000003";
+    const text = redactSecrets(
+      `OrchestrationCommandRejectedError OrchestrationV2DispatchCommandError on ${id} (instance codex_secondary, command cccc0001-0000-4000-8000-000000000001): ` +
+        "Bearer abc.def key=sk-ant-api03-AbCdEfGh1234567890XyZ token eyJhbGciOiJIUzI1NiJ9abc.eyJzdWIiOiIxMjM0NTY3ODkwIn0x " +
+        "raw AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+    );
+    for (const keep of ["OrchestrationCommandRejectedError", "OrchestrationV2DispatchCommandError", id, "codex_secondary", "cccc0001-0000-4000-8000-000000000001"]) {
+      assert.ok(text.includes(keep), `${keep} kept: ${text}`);
+    }
+    for (const secret of ["abc.def", "sk-ant-api03", "eyJhbGciOiJIUzI1NiJ9abc", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"]) {
+      assert.ok(!text.includes(secret), `${secret} hidden: ${text}`);
+    }
+  });
+
+  it("turns a T3 rejection into a readable message instead of nested JSON", () => {
+    const exit = {
+      _tag: "Failure",
+      cause: [{ _tag: "Fail", error: { _tag: "OrchestrationCommandRejectedError", commandType: "message.dispatch", message: "No running provider turn found for active run r2." } }],
+    };
+    const err = rpcFailureError("orchestration.dispatchCommand", exit, { type: "message.dispatch" });
+    assert.equal(err.message, "T3 rejected message.dispatch: OrchestrationCommandRejectedError: No running provider turn found for active run r2.");
+    assert.equal(err.errorTag, "OrchestrationCommandRejectedError");
+    const nested = rpcFailureError("x", { cause: { _tag: "Sequential", left: { _tag: "Die", defect: { name: "TypeError", message: "boom" } }, right: { _tag: "Interrupt" } } });
+    assert.equal(nested.message, "T3 rejected x: defect TypeError: boom; interrupted");
+  });
+
+  it("says to re-run auth on a 401", async () => {
+    const fetch = async () => new Response(JSON.stringify({ _tag: "AuthError", code: "auth_invalid", reason: "invalid_credential" }), { status: 401 });
+    await assert.rejects(
+      getShellSnapshot("tok", { fetch, serverRuntime: { baseUrl: "http://x" } }),
+      (e) => e.code === "t3-auth" && /401: AuthError, auth_invalid, invalid_credential\)\. Re-run auth: t3bot auth --bot <name>/.test(e.message),
+    );
+  });
+});
