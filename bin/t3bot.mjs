@@ -9,9 +9,11 @@ import { readModelManifest } from "../lib/config.js";
 import { validateModelSelection } from "../lib/manifest.js";
 import {
   buildLaunchPayload,
+  findThreadFromLostLaunch,
   launchThreadWithAttachments,
   readPromptForCommand,
   resolveRuntimeMode,
+  withPreparedWorktree,
   workspaceStrategyFromFlags,
 } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
@@ -299,6 +301,8 @@ async function main() {
         }
 
         let worktreeInfo = null;
+        /** Set once t3bot made or switched a worktree, so a failure before the thread exists names it. */
+        let preparedWorktree = null;
         if (flags.worktree) {
           if (values["worktree-path"] && values.branch) {
             worktreeInfo = {
@@ -317,43 +321,67 @@ async function main() {
               { token: wtToken },
             );
             worktreeInfo = { path: wt.path, branch: wt.branch, skipLfs: Boolean(wt.skipLfs) };
+            preparedWorktree = worktreeInfo;
           } else {
             fail("--worktree requires --repo-path or both --worktree-path and --branch");
           }
         }
 
-        const { token } = await resolveToken({ botName: bot });
-        const shell = await getShellSnapshot(token);
-        const proj = resolveProject(shell, project);
-
+        let token;
+        let shell;
+        let proj;
         let launchBranch = worktreeInfo?.branch ?? null;
-        if (!flags.worktree && values.branch) {
-          const prepared = await prepareLocalBranchForLaunch(
-            {
-              repoPath: proj.workspaceRoot,
-              branchName: values.branch,
-              token,
-              projectId: proj.id,
-            },
-            { shell },
-          );
-          launchBranch = prepared.branch;
-        }
-
-        const workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo, launchBranch);
+        let workspaceStrategy;
+        let payload;
+        let launched;
         let launchWaitError = null;
+        let recoveredLaunchWarning = null;
+        try {
+          ({ token } = await resolveToken({ botName: bot }));
+          shell = await getShellSnapshot(token);
+          proj = resolveProject(shell, project);
 
-        const payload = buildLaunchPayload({
-          projectId: proj.id,
-          title,
-          modelSelection,
-          runtimeMode,
-          workspaceStrategy,
-          promptText,
-          messageId: newMessageId(),
-        });
+          if (!flags.worktree && values.branch) {
+            const prepared = await prepareLocalBranchForLaunch(
+              {
+                repoPath: proj.workspaceRoot,
+                branchName: values.branch,
+                token,
+                projectId: proj.id,
+              },
+              { shell },
+            );
+            launchBranch = prepared.branch;
+          }
 
-        const launched = await launchThreadWithAttachments(token, payload, attachments);
+          workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo, launchBranch);
+
+          payload = buildLaunchPayload({
+            projectId: proj.id,
+            title,
+            modelSelection,
+            runtimeMode,
+            workspaceStrategy,
+            promptText,
+            messageId: newMessageId(),
+          });
+
+          launched = await launchThreadWithAttachments(token, payload, attachments);
+        } catch (e) {
+          if (!preparedWorktree) throw e;
+          // The request reached T3 but the answer was lost: T3 may have created the thread. If it
+          // did, take that thread as the launch result instead of suggesting a second launch.
+          const found =
+            e?.outcomeUnknown && shell
+              ? await findThreadFromLostLaunch(token, {
+                  worktreePath: preparedWorktree.path,
+                  threadIdsBefore: new Set([...(shell.threads ?? []), ...(shell.archivedThreads ?? [])].map((t) => t.id)),
+                })
+              : null;
+          if (!found) throw withPreparedWorktree(e, preparedWorktree);
+          launched = { threadId: found.id, resumed: false, attachments: [] };
+          recoveredLaunchWarning = `The launch answer was lost (${e.message}), but T3 created thread ${found.id} on ${preparedWorktree.path}; using it.${attachments.length ? " Its attachments may be missing (t3bot discarded the uploads)." : ""}`;
+        }
         // Before the thread is tracked, so the watcher can't wake the bot for the run it waits on.
         let waitSec = null;
         if (flags.wait) {
@@ -396,7 +424,10 @@ async function main() {
           workspaceStrategy,
           ...(worktreeInfo?.skipLfs ? { skipLfs: true } : {}),
           ...(launched.attachments.length ? { attachments: summarizeAttachments(launched.attachments) } : {}),
-          ...(modelWarnings?.length ? { warnings: modelWarnings } : {}),
+          ...(recoveredLaunchWarning ? { recoveredFromLostReply: true } : {}),
+          ...(modelWarnings?.length || recoveredLaunchWarning
+            ? { warnings: [...(modelWarnings ?? []), ...(recoveredLaunchWarning ? [recoveredLaunchWarning] : [])] }
+            : {}),
         };
         if (launchWaitError) {
           launchOut.wait = { ok: false, error: launchWaitError };
@@ -637,12 +668,14 @@ async function main() {
         fail(`Unknown command "${cmd}"`, 1, { help: commandHelp() });
     }
   } catch (e) {
+    // A launch that failed after t3bot prepared a worktree: name it and how to retry into it.
+    const prepared = e?.preparedWorktree ?? {};
     if (e?.code === "t3-auth") {
       // Name the bot whose token was refused (the client code doesn't know it).
       if (values.bot) e.message = e.message.replace("--bot <name>", `--bot ${values.bot}`);
-      fail(e, 1, { code: "auth-required" });
+      fail(e, 1, { code: "auth-required", ...prepared });
     }
-    fail(e, 1, e?.code === "already-answered" ? { code: e.code } : {});
+    fail(e, 1, { ...(e?.code === "already-answered" ? { code: e.code } : {}), ...prepared });
   }
 }
 
