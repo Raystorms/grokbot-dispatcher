@@ -38,8 +38,9 @@ const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", descr
 describe("deriveNotifyState", () => {
   it("holds a completed run while a delegated task (subagent) is pending, and only that", () => {
     const done = { status: "completed", latestRunCompletedAt: "2026-10-21T07:00:00.000Z" };
-    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] })), null);
-    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }, SUBAGENT] })), null);
+    const soon = Date.parse(done.latestRunCompletedAt) + 60_000; // inside the stall window
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon), null);
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }, SUBAGENT] }), soon), null);
     // Released when the task is gone, and never held for tasks that don't hand a result back.
     for (const pendingBackgroundTasks of [[], undefined, null, [{ kind: "command", taskId: "c" }], [{ kind: "monitor", taskId: "pull-request-watch:1" }]]) {
       assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks }))?.key, "completed:run_1");
@@ -57,11 +58,11 @@ describe("deriveNotifyState", () => {
     assert.equal(hasDelegatedTaskPending(null), false);
   });
 
-  it("a delegated task that never ends is still covered by the idle reminder", () => {
+  it("a delegated task that never ends is stalled after the window, then covered by the idle reminder", () => {
     const completedAt = "2026-10-20T00:00:00.000Z";
     const t = shellThread({ status: "completed", latestRunCompletedAt: completedAt, pendingBackgroundTasks: [SUBAGENT] });
     const before = Date.parse(completedAt) + IDLE_UNSETTLED_MS - 1000;
-    assert.equal(deriveNotifyState(t, before), null);
+    assert.equal(deriveNotifyState(t, before).status, "stalled");
     assert.equal(deriveNotifyState(t, before + 2000).status, "idle-unsettled");
   });
 
@@ -197,6 +198,7 @@ describe("planNotifications", () => {
       title: "Fix bug",
       projectId: "proj_1",
       status: "completed",
+      reason: "completed",
       at: "N",
     });
     assert.ok(!JSON.stringify(first.send[0].payload).includes("secret"));

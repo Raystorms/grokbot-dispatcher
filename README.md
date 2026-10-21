@@ -336,6 +336,7 @@ What counts as stepping in:
 A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.t3/bots/<bot>.threads.json`):
 
 - finishes a turn (`completed`),
+- finished a turn but is still waiting on a delegated task with no activity for the stall window (`stalled`, see below),
 - ends in `failed`, `interrupted`, `cancelled` or `rolled_back`,
 - stops on a pending approval (`approval-pending`),
 - asks a question (`question-pending`),
@@ -344,27 +345,69 @@ A background watcher that POSTs a short note to a bot's Grok Bot routine webhook
 
 **Settled threads are not tracked.** Once a thread is settled (its PR merged, or `t3bot settle`) the watcher sends nothing more for it.
 
-**A `completed` wake waits for delegated tasks.** When a turn ends while it has handed work to a delegated task that is still running (for example a Codex review started with T3's `delegate_task` in async mode), T3 reports the thread as `completed` with a `subagent` entry in its `pendingBackgroundTasks`, and starts a new run when the task comes back. The watcher holds the `completed` wake while that entry is there (log: `hold-delegated-task`, then `release-delegated-task`). If the thread goes back to working, nothing is sent for the held turn and the next turn's end wakes the bot as usual; if the task ends and the thread stays `completed` (e.g. it was cancelled), the held `completed` is sent then. This reads T3's own `pendingBackgroundTasks` field, never message text. Only `completed` is held: `failed`, `interrupted` and `cancelled` send at once, and so do approvals and questions. The same goes for an earlier turn's `completed` end found behind a queued follow-up, and for a `completed` already waiting behind another delivery: neither is sent once the thread is seen held for a task. Background `command` entries and pull-request watches (`monitor`) never hold a wake. A task that never ends is covered by `idle-unsettled` a day later.
+**A `completed` wake waits for delegated tasks.** When a turn ends while it has handed work to a delegated task that is still running (for example a Codex review started with T3's `delegate_task` in async mode), T3 reports the thread as `completed` with a `subagent` entry in its `pendingBackgroundTasks`, and starts a new run when the task comes back. The watcher holds the `completed` wake while that entry is there (log: `hold-delegated-task`, then `release-delegated-task`). If the thread goes back to working, nothing is sent for the held turn and the next turn's end wakes the bot as usual; if the task ends and the thread stays `completed` (e.g. it was cancelled), the held `completed` is sent then. This reads T3's own `pendingBackgroundTasks` field, never message text. Only `completed` is held: `failed`, `interrupted` and `cancelled` send at once, and so do approvals and questions. The same goes for an earlier turn's `completed` end found behind a queued follow-up, and for a `completed` already waiting behind another delivery: neither is sent once the thread is seen held for a task. Background `command` entries and pull-request watches (`monitor`) never hold a wake.
 
-Payload (ids and status only, never thread content):
+**A held wake can't wait forever: `stalled`.** If a held thread shows no activity for the stall window (default **20 minutes**), the watcher sends the wake anyway with `status: "stalled"`, how long the thread has been idle, and the tasks it is still waiting on. The same goes for a follow-up queued behind a delegated task while nothing is running (T3 shows the thread `queued` with no active run), which would otherwise get no reminder at all. Activity means the turn's end (or the queued run's request), or a change in the thread's pending delegated tasks (one of several finishing restarts the window). A thread with no timestamps at all counts from when the watcher first saw the hold (kept in `notify-state.json`, so a restart doesn't start it over). If the task later ends and the thread stays `completed`, that `completed` is sent as well; if its result starts a new turn, that turn's end wakes the bot as usual. The window is worked out from T3's timestamps, so a watcher that was stopped or restarted sends a `stalled` that came due meanwhile on its first pass, and never sends the same one twice. A `stalled` that stops holding while its result is being built (the task's result started the next turn) is dropped. A `completed` already recorded for the turn (sent, or absorbed by a `handback`) covers its `stalled`. A task watched across a restart counts from the turn's end again, which can only make the wake come sooner. Questions, approvals and user-input requests, `failed`/`interrupted`/`cancelled` ends, and a `completed` turn with nothing pending are never held, so they wake at once as before.
+
+Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the watcher process, so set it before `watch`) or `"stallMinutes": <n>` at the top level of `~/.t3/bots/notify.json`. The env var wins. Values are clamped to 1 minute … 24 hours; `0`, negative or non-numeric values mean the default, so the window can't be switched off. A change in `notify.json` applies on the next poll; a change in the env var needs `watch --stop` then `watch`.
+
+**Wake reasons.** Every wake has a `status` (the exact state) and a coarser `reason` for routing:
+
+| `status` | `reason` | Carries `result` |
+| --- | --- | --- |
+| `completed` | `completed` | yes |
+| `stalled` | `stalled` | yes |
+| `failed` | `error` | yes |
+| `interrupted`, `cancelled` | `interrupted` | yes |
+| `rolled_back` | `rolled-back` | yes |
+| `question-pending` | `question` | no |
+| `approval-pending` | `approval` | no |
+| `idle-unsettled` | `idle` | no |
+| `user-stepped-in` | `user-stepped-in` | no |
+
+**Payload.** Ids, status and reason, plus a `result` block on the wakes marked above, so the bot needn't run `read` first:
 
 ```json
-{"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"completed","at":"2026-10-21T08:00:00.000Z"}
+{
+  "bot": "CoreBot", "threadId": "…", "title": "…", "projectId": "…",
+  "status": "stalled", "reason": "stalled", "at": "2026-10-21T08:20:00.000Z",
+  "idleSec": 1200, "idleSince": "2026-10-21T08:00:00.000Z",
+  "pendingTasks": [{ "kind": "subagent", "description": "Codex review: …" }],
+  "result": {
+    "reason": "stalled",
+    "runId": "run:…:ordinal:3",
+    "lastMessage": { "text": "…", "truncated": false, "chars": 1447, "at": "2026-10-21T08:00:00.000Z" },
+    "prUrls": ["https://github.com/owner/repo/pull/17"],
+    "branch": "corebot/feature",
+    "commit": "ef679b8e82820e3b567c265448ba61ebe79bd1aa",
+    "diff": { "files": 5, "additions": 161, "deletions": 15 }
+  }
+}
 ```
 
-A re-sent wake (see **Unread wakes are re-sent** below) carries the same fields plus `"resend": 1` … `6`.
+- `idleSec`, `idleSince`, `pendingTasks` (at most 5, descriptions cut to 120 characters): `stalled` only.
+- `result.lastMessage`: the last assistant message **of that turn** (`null` if the turn wrote none; never an older turn's). A `stalled` wake falls back to the thread's last message, as its turn may be a queued one with nothing written yet. Secrets are redacted with the same rules as error output (`Bearer …`, `token=…`, long random strings, which also hides full-length hex shas in the text), plus env-style and JSON names (`DB_PASSWORD=…`, `AWS_SECRET_ACCESS_KEY: …`, `"api_key": "…"`, quoted values whole), credentials in URLs (`https://user:pass@…`), `Authorization:` lines and private key blocks. Then the text is cut to 4,000 characters and 12 KB. `truncated` says whether it was cut, and `chars` is the full length.
+- `result.prUrls`: PRs T3 has linked to the thread first, then GitHub PR links found in the full message. Deduplicated, at most 5, and only scheme, host and path (a query or fragment is dropped).
+- `result.branch`: the thread's branch. `result.commit`: the tip of that branch in the thread's worktree (`git rev-parse`, 5 s timeout), or `null` (no worktree, or the branch is gone).
+- `result.diff`: files, additions and deletions of that turn, from T3's checkpoint. Left out when T3 has none.
+- `result.error`: on error and interrupt wakes, T3's `lastError` for the thread, redacted and cut to 500 characters.
+- `result.partial: true`: the thread projection couldn't be read within about 15 s (the whole lookup, ticket request included), so the block has only the branch, commit, PR URLs from T3 and the error. The wake is sent anyway; it never waits on the result.
+
+The whole payload stays under about 15 KB. The result is built just before the POST, and the thread is checked again afterwards, so a thread settled meanwhile still gets nothing. The last sent payload (with its result) is kept in `notify-state.json` for re-sends. `watch.log` never contains it.
+
+A re-sent wake (see **Unread wakes are re-sent** below) carries the same fields, result included, plus `"resend": 1` … `6`.
 
 **Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`) check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
 
 - `watch` — start it if needed and print status.
 - `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
 - `watch --stop` — stop it (the next command starts it again).
-- `watch --dry-run` (with `--status` / `--stop` too) — a separate watcher with its own files in `~/.t3/bots/watch-dry-run/`. It logs a `notify-dry-run` line with the payload for every tracked bot, webhook configured or not, and never POSTs. Use it to check the watcher end to end.
+- `watch --dry-run` (with `--status` / `--stop` too) — a separate watcher with its own files in `~/.t3/bots/watch-dry-run/`. It logs a `notify-dry-run` line with the payload (without the `result` block, so the log holds no thread content) for every tracked bot, webhook configured or not, and never POSTs. Use it to check the watcher end to end.
 - `T3BOT_WATCH_DIR=<dir>` moves the watcher's pid, lock, state and log files (not the webhook config), for running an isolated watcher. A watcher that a thread command starts lazily in such a dir is always a dry run, like `watch --dry-run`, so a test setup never POSTs to real webhooks. To run a real watcher there, start it explicitly with `watch`; replacing an outdated one keeps its mode.
 
 **How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` (active and archived threads) on start and every 60 s (10 s while the stream is down) as a safety net. When the stream drops, the watcher polls at once to catch up and then every 10 s until the stream is back. The stream reconnects after a drop or a T3 restart. A socket that has been silent (no Pong) for 60 s is treated as dead, and so is one whose subscription sends no data within 20 s of connecting, even if it answers pings. If T3 stays unreachable for 30 minutes the watcher exits; the next command starts it again.
 
-**Queued follow-ups:** while a run is going, T3 makes a queued follow-up the thread's latest run, so the shell never shows the earlier run ending. The watcher notices that run dropping out of view, looks up how it ended in the thread projection, and sends that state (with the run's own end time) before the queued run's. Each run's end is sent once. This also works when the watcher first sees the thread with a follow-up already queued (e.g. after a restart), and for a run still queued behind another one: it is looked up again until it has ended. A question or approval in the run that is still going is not held back by this.
+**Queued follow-ups:** while a run is going, T3 makes a queued follow-up the thread's latest run, so the shell never shows the earlier run ending. The watcher notices that run dropping out of view, looks up how it ended in the thread projection, and sends that state (with the run's own end time) before the queued run's. Each run's end is sent once. One whose end only turns up after a later run's state was already recorded (e.g. that run's `stalled`) is dropped (log: `hidden-end-superseded`), as recording it would send the later state again. A projection lookup gives up after 60 s and is retried. This also works when the watcher first sees the thread with a follow-up already queued (e.g. after a restart), and for a run still queued behind another one: it is looked up again until it has ended. A question or approval in the run that is still going is not held back by this.
 
 **Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>`, `approval:<requestId>`, `question:<requestId>` or `idle-unsettled:<runId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
 
@@ -385,7 +428,7 @@ Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user
 - `notify list` — configured bots (URL host and header name only) and the user name.
 - `notify user --name <name>` — the name used in "<name> stepped in".
 - `notify remove --bot <name>`
-- `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state; `--dry-run` prints it without sending, otherwise POSTs it once.
+- `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state, `result` block included (same stall window as the watcher); `--dry-run` prints it without sending, otherwise POSTs it once.
 
 ### `usage`
 
@@ -401,7 +444,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it). The stale keep-alive retry runs against a real server in another process while the event loop is blocked, and a failed `launch --worktree --repo-path` and its retry run end to end against a fake T3 and a real repo.
+Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task, the `stalled` wake after the stall window and its config, catch-up after a restart, and the wake's `result` block: run-scoped message, truncation, byte cap, redaction, PR URLs, commit lookup, a failed lookup), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it). The stale keep-alive retry runs against a real server in another process while the event loop is blocked, and a failed `launch --worktree --repo-path` and its retry run end to end against a fake T3 and a real repo.
 
 ## Verified vs inferred (no live T3 in CI)
 

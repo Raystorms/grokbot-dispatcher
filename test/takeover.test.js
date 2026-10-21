@@ -147,6 +147,7 @@ describe("watcher: takeover", () => {
         title: "CoreBot · T",
         projectId: "proj_1",
         status: "user-stepped-in",
+        reason: "user-stepped-in",
         at: mine.startedAt,
         user: "Alex",
         text: "Alex stepped in",

@@ -24,7 +24,7 @@ function thread(id, overrides = {}) {
 }
 
 /** Core with recording fakes. `post` resolves through `respond` (default: 200). */
-function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, respond } = {}) {
+function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, respond, now, ...rest } = {}) {
   const posts = [];
   const logs = [];
   let persists = 0;
@@ -41,6 +41,9 @@ function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, resp
     log: (event, fields) => logs.push({ event, ...fields }),
     canSend,
     dryRun,
+    // A fixed clock just after the fixtures' completions (inside the stall window).
+    now: now ?? (() => Date.parse(AFTER) + 60_000),
+    ...rest,
   });
   return { core, posts, logs, persists: () => persists };
 }
@@ -384,7 +387,7 @@ describe("watcher core: dry run", () => {
     assert.equal(posts.length, 0);
     const dry = logs.filter((l) => l.event === "notify-dry-run");
     assert.equal(dry.length, 1);
-    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "projectId", "status", "threadId", "title"]);
+    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "projectId", "reason", "status", "threadId", "title"]);
     assert.equal(state.threads.a.outcome, "dry-run");
   });
 });
