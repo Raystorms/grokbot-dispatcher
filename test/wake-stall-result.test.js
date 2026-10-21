@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 import { DEFAULT_STALL_MS, deriveNotifyState, isCoveredBy, pendingTaskSummary, resolveStallMs, wakeReason } from "../lib/notify-state.js";
-import { withTimeout } from "../lib/watcher.js";
+import { redactSecrets, redactStrict } from "../lib/output.js";
+import { formatLogLine, withTimeout } from "../lib/watcher.js";
 import {
   buildWakeResult,
   cutText,
@@ -547,5 +548,236 @@ describe("review fixes, round 2", () => {
     await second.core.evaluate();
     await flush();
     assert.deepEqual(second.posts.map((p) => p.status), ["stalled"]);
+  });
+});
+
+describe("redactStrict keeps full commit shas that are named as commits", () => {
+  const sha1 = "0123456789abcdef0123456789abcdef01234567";
+  const sha256 = sha1 + "89abcdef0123456789abcdef";
+  const keep = (text) => assert.equal(redactStrict(text), text, text);
+
+  it("keeps a 40- or 64-hex sha after a commit word or in a /commit/ URL", () => {
+    keep(`Squash-merged as commit ${sha1} on main`);
+    keep(`HEAD: ${sha1}`);
+    keep(`merged ${sha1}`);
+    keep(`reverted \`${sha1}\``);
+    keep(`https://github.com/o/r/commit/${sha1}`);
+    keep(`commit ${sha256}`);
+  });
+
+  it("still redacts the same hex when it is not named as a commit", () => {
+    for (const t of [sha1, `api key ${sha1}`, `the digest ${sha1} of the file`, `sha256 ${sha1}`, `token: ${sha1}`, `commit-key ${sha1}`]) {
+      assert.ok(!redactStrict(t).includes(sha1), t);
+    }
+    assert.equal(redactStrict(`secret=${sha1}`), "secret=[redacted]");
+  });
+
+  it("never exempts a non-sha-length run, and redactSecrets alone is unchanged", () => {
+    const hex32 = sha1.slice(0, 32);
+    assert.ok(!redactStrict(`commit ${hex32}`).includes(hex32));
+    assert.ok(!redactSecrets(`commit ${sha1}`).includes(sha1));
+  });
+
+  it("reaches the wake result's message text", () => {
+    const projection = {
+      visibleTurnItems: [{ item: { type: "assistant_message", runId: RUN, text: `Merged as commit ${sha1}.`, completedAt: T_DONE } }],
+    };
+    const r = buildWakeResult({ status: "completed", shellThread: shell(), projection, runId: RUN });
+    assert.ok(r.lastMessage.text.includes(sha1));
+  });
+});
+
+describe("Codex review round 3 fixes", () => {
+  const BS = String.fromCharCode(92);
+  const timed = (fn) => {
+    const t0 = performance.now();
+    const out = fn();
+    return { out, ms: performance.now() - t0 };
+  };
+
+  it("a held thread with no run times counts from when the hold was first seen, not its old creation", () => {
+    const done = Date.parse(T_DONE);
+    const old = "2026-09-01T00:00:00.000Z";
+    const bare = shell({ status: "queued", latestRunCompletedAt: null, latestRunStartedAt: null, latestRunRequestedAt: null, createdAt: old });
+    assert.equal(deriveNotifyState(bare, done + 10 * MIN, { heldSinceMs: done }), null);
+    const s = deriveNotifyState(bare, done + 20 * MIN, { heldSinceMs: done });
+    assert.equal(s?.status, "stalled");
+    assert.equal(s.idleSince, T_DONE);
+    // No first-seen time either: creation is all there is.
+    assert.equal(deriveNotifyState(bare, done, {})?.status, "stalled");
+  });
+
+  it("a timestamp in the future is ignored, so the stall can still fire", () => {
+    const done = Date.parse(T_DONE);
+    const future = new Date(done + 365 * 24 * 60 * MIN).toISOString();
+    const t = shell({ latestRunCompletedAt: future });
+    assert.equal(deriveNotifyState(t, done + 5 * MIN, { heldSinceMs: done }), null);
+    assert.equal(deriveNotifyState(t, done + 20 * MIN, { heldSinceMs: done })?.status, "stalled");
+    assert.equal(deriveNotifyState(t, done + 5 * MIN, { heldSinceMs: done + 6 * MIN })?.status, "stalled", "no usable time at all: fail open");
+    assert.equal(deriveNotifyState(t, done, {})?.status, "stalled", "nothing usable: fail open");
+  });
+
+  it("watcher: an old-created queued follow-up without run times still sends stalled (not recorded as baseline)", async () => {
+    const bare = shell({ status: "queued", latestRunCompletedAt: null, latestRunStartedAt: null, latestRunRequestedAt: null, createdAt: "2026-09-01T00:00:00.000Z" });
+    const { core, posts, tick, state } = setup();
+    core.applyHttpSnapshot({ threads: [bare] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0);
+    await tick(20 * MIN + 1000);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.notEqual(state.threads.a?.outcome, "baseline");
+  });
+
+  it("watcher: a completion stamped far in the future arms a sane timer and still stalls", async () => {
+    const future = new Date(Date.parse(T_DONE) + 365 * 24 * 60 * MIN).toISOString();
+    const { core, posts, timers, clock, tick } = setup();
+    core.applyHttpSnapshot({ threads: [shell({ latestRunCompletedAt: future })] });
+    await core.evaluate();
+    await flush();
+    assert.equal(timers.length, 1);
+    assert.ok(timers[0].due - clock.now <= 2 ** 31 - 1, "within setTimeout's range");
+    await tick(21 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+  });
+
+  it("redaction time is linear: long hostile inputs finish fast", () => {
+    const n = 100_000;
+    const inputs = {
+      "unbroken run": "a".repeat(n),
+      "dotted run": `${"a".repeat(20)}.`.repeat(n / 21),
+      "secret names": "token ".repeat(n / 6),
+      "quoted names": `password": "`.repeat(n / 12),
+      "bearer": "Bearer ".repeat(n / 7),
+      "hex": "0123456789abcdef".repeat(n / 16),
+      "spaces": `key${" ".repeat(n)}x`,
+      "url userinfo": `https://${"a".repeat(n)}`,
+      "private key": `-----BEGIN PRIVATE KEY-----${"A".repeat(n)}`,
+      "authorization": `authorization: ${"x".repeat(n)}`,
+    };
+    for (const [name, text] of Object.entries(inputs)) {
+      for (const fn of [redactStrict, redactSecrets]) {
+        const { ms } = timed(() => fn(text));
+        assert.ok(ms < 1500, `${name} via ${fn.name}: ${Math.round(ms)} ms`);
+      }
+    }
+  });
+
+  it("quoted secrets are redacted whole: escaped quotes and long values", () => {
+    const r = redactStrict(`{"password":"alpha${BS}"bravo charlie","ok":1}`);
+    assert.ok(!/alpha|bravo|charlie/.test(r), r);
+    assert.ok(r.includes('"ok":1'), r);
+    const long = `${"w ".repeat(400)}tail-word`;
+    const r2 = redactStrict(`{"api_key": "${long}", "after": "kept"}`);
+    assert.ok(!r2.includes("tail-word") && !r2.includes("w w w"), r2.slice(0, 80));
+    assert.ok(r2.includes('"after": "kept"'), r2);
+    const r3 = redactStrict(`password = 'it${BS}'s long secret' then more`);
+    assert.ok(!r3.includes("long secret"), r3);
+    assert.ok(r3.includes("then more"), r3);
+  });
+
+  it("a branch name is redacted like the message", () => {
+    const r = buildWakeResult({ status: "completed", shellThread: shell({ branch: "fix/token=hunter2" }), projection: projection(), runId: RUN });
+    assert.ok(!r.branch.includes("hunter2"), r.branch);
+    assert.equal(buildWakeResult({ status: "completed", shellThread: shell({ branch: "corebot/stall-payload-review-fixes" }), projection: projection(), runId: RUN }).branch, "corebot/stall-payload-review-fixes");
+  });
+
+  it("PR links: thousands of distinct ones cost no more than the cap, order kept", () => {
+    const text = Array.from({ length: 20_000 }, (_, i) => `https://github.com/o/r/pull/${i + 1}`).join(" ");
+    const { out, ms } = timed(() => pullRequestUrls(shell({ pullRequests: [{ url: "https://github.com/z/z/pull/7?x=1" }] }), text));
+    assert.ok(ms < 200, `${Math.round(ms)} ms`);
+    assert.equal(out.length, RESULT_PR_MAX);
+    assert.deepEqual(out.slice(0, 3), ["https://github.com/z/z/pull/7", "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"]);
+  });
+
+  it("the serialized wake body is bounded even when JSON escaping expands the text", async () => {
+    const nul = String.fromCharCode(0).repeat(RESULT_TEXT_MAX);
+    const projection2 = { visibleTurnItems: [{ item: { type: "assistant_message", runId: RUN, text: nul, completedAt: T_DONE } }] };
+    const r = buildWakeResult({ status: "completed", shellThread: shell(), projection: projection2, runId: RUN });
+    assert.ok(JSON.stringify(r.lastMessage.text).length - 2 <= RESULT_TEXT_MAX_BYTES);
+    assert.equal(r.lastMessage.truncated, true);
+    const { core, posts } = setup({ fetchResultProjection: async () => projection2 });
+    core.applyHttpSnapshot({ threads: [shell({ title: "T".repeat(5000), pendingBackgroundTasks: [] })] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 1);
+    assert.ok(posts[0].title.length <= 300);
+    assert.ok(JSON.stringify(posts[0]).length < 20_000, String(JSON.stringify(posts[0]).length));
+  });
+
+  it("log lines cut and redact a huge error quickly", () => {
+    const { out, ms } = timed(() => formatLogLine("poll-failed", { error: "a".repeat(2_000_000) }, T_DONE));
+    assert.ok(ms < 500, `${Math.round(ms)} ms`);
+    assert.ok(out.length < 10_000);
+  });
+});
+
+describe("Codex review round 3: future stamps never fall back to an older one", () => {
+  it("a completion a second ahead counts from the first-seen time, not the run's old start", async () => {
+    const now = Date.parse(T_DONE);
+    const skewed = shell({ latestRunStartedAt: at(-2 * 60 * MIN), latestRunCompletedAt: new Date(now + 1000).toISOString() });
+    // From the run's start the stall would already be due (and, before the watcher's first start, recorded as baseline).
+    assert.equal(deriveNotifyState(skewed, now, { heldSinceMs: now }), null);
+    assert.equal(deriveNotifyState(skewed, now + 21 * MIN, { heldSinceMs: now })?.status, "stalled");
+    assert.equal(deriveNotifyState(skewed, now, {})?.status, "stalled", "no first-seen time: fail open");
+
+    const { core, posts, tick, state } = setup({ state: { createdAt: at(-2 * MIN), threads: {} } });
+    core.applyHttpSnapshot({ threads: [{ ...skewed, latestRunCompletedAt: new Date(Date.parse(T_DONE) + MIN + 1000).toISOString() }] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0);
+    assert.equal(state.threads.a, undefined, "nothing recorded as baseline");
+    await tick(22 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+  });
+
+  it("a saved first-seen time in the future is replaced, so a queued thread with an old creation still stalls", async () => {
+    const bare = shell({ status: "queued", latestRunCompletedAt: null, latestRunStartedAt: null, latestRunRequestedAt: null, createdAt: "2026-09-01T00:00:00.000Z" });
+    const state = { createdAt: at(-2 * MIN), threads: {}, holdSeen: { a: { runId: RUN, at: Date.parse(T_DONE) + 3 * 60 * MIN } } };
+    const { core, posts, tick } = setup({ state });
+    core.applyHttpSnapshot({ threads: [bare] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0);
+    assert.ok(state.holdSeen.a.at <= Date.parse(T_DONE) + MIN, "reset to now");
+    await tick(21 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+  });
+});
+
+describe("Codex review round 4: no silent wait behind baseline or the idle reminder", () => {
+  const bareStamps = { latestRunCompletedAt: null, latestRunStartedAt: null, latestRunRequestedAt: null, createdAt: "2026-09-01T00:00:00.000Z" };
+
+  it("a completed hold with no run time and an old creation stalls instead of deriving idle-unsettled", () => {
+    const done = Date.parse(T_DONE);
+    const t = shell(bareStamps);
+    assert.equal(deriveNotifyState(t, done, { heldSinceMs: done }), null);
+    assert.equal(deriveNotifyState(t, done + 20 * MIN, { heldSinceMs: done })?.status, "stalled");
+    // With run times the idle reminder is unchanged.
+    assert.equal(deriveNotifyState(shell({ createdAt: bareStamps.createdAt }), done + 25 * 60 * MIN, { heldSinceMs: done })?.status, "idle-unsettled");
+  });
+
+  it("watcher: that thread's stall is sent, not baselined", async () => {
+    const { core, posts, tick, state } = setup({ state: { createdAt: at(-2 * MIN), threads: {} } });
+    core.applyHttpSnapshot({ threads: [shell(bareStamps)] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0);
+    await tick(21 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.notEqual(state.threads.a?.outcome, "baseline");
+  });
+
+  it("watcher: the clock set back before the saved start time does not baseline a new stall", async () => {
+    const state = { createdAt: at(3 * 60 * MIN), threads: {}, holdSeen: { a: { runId: RUN, at: Date.parse(T_DONE) + 3 * 60 * MIN } } };
+    const bare = shell({ status: "queued", ...bareStamps });
+    const { core, posts, tick } = setup({ state });
+    core.applyHttpSnapshot({ threads: [bare] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 0);
+    await tick(21 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.notEqual(state.threads.a?.outcome, "baseline");
   });
 });
