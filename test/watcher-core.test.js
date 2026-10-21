@@ -193,6 +193,41 @@ describe("watcher core: once per state change", () => {
     assert.equal(state.threads.a.key, "completed:run_a");
   });
 
+  it("drops a queued state when the thread was settled before it could be sent", async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const { core, posts, logs } = setup({
+      respond: (n) => (n === 1 ? gate : Promise.resolve()).then(() => ({ ok: true, status: 200, attempts: 1 })),
+    });
+    const running = { status: "running", latestRunCompletedAt: null };
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a")] });
+    const first = core.evaluate(); // completed:run_a in flight
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a", { ...running, latestRunId: "run_2", pendingRuntimeRequest: { id: "rq", kind: "user_input", createdAt: AFTER } }) },
+    ]);
+    await new Promise((r) => setImmediate(r)); // question-pending queued behind the delivery
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 3, location: "active", thread: thread("a", { latestRunId: "run_2", settledAt: AFTER, settledOverride: "settled" }) },
+    ]);
+    release();
+    await first;
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.ok(logs.some((l) => l.event === "skip-settled" && l.status === "question-pending"));
+  });
+
+  it("sends nothing when the settle arrives in the same stream chunk as the completion", async () => {
+    const { core, posts, logs } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a") },
+      { kind: "thread.updated", sequence: 3, location: "active", thread: thread("a", { settledAt: AFTER, settledOverride: "settled" }) },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(posts.length, 0);
+    assert.ok(logs.some((l) => l.event === "skip-settled" && l.status === "completed"));
+  });
+
   it("ignores an HTTP snapshot older than the stream for that thread", async () => {
     const { core, posts } = setup();
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });

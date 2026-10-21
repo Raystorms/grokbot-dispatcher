@@ -7,6 +7,7 @@ import {
   parseTimeoutSec,
   summarizeThreadTurn,
   trimAssistantText,
+  waitForThreadSettled,
 } from "../lib/thread-wait.js";
 
 describe("thread wait helpers", () => {
@@ -55,6 +56,27 @@ describe("thread wait helpers", () => {
     });
     assert.equal(summary.running, true);
     assert.equal(summary.lastAssistantMessage, "Please approve");
-    assert.deepEqual(summary.pendingApproval, { id: "req-1", kind: "permission" });
+    assert.deepEqual(summary.pendingApproval, { id: "req-1", kind: "permission", type: "approval" });
+  });
+
+  it("--wait returns when the running turn is waiting on a question", async () => {
+    let calls = 0;
+    const summary = await waitForThreadSettled("tok", "t1", {
+      timeoutSec: 5,
+      pollMs: 1,
+      getThreadSnapshot: async () => {
+        calls++;
+        return {
+          projection: {
+            runs: [{ id: "run-1", status: "running" }],
+            runtimeRequests: calls < 2 ? [] : [{ id: "q", kind: "user_input", status: "pending" }],
+            messages: [],
+          },
+        };
+      },
+    });
+    assert.equal(calls, 2);
+    assert.equal(summary.running, true);
+    assert.deepEqual(summary.pendingApproval, { id: "q", kind: "user_input", type: "question" });
   });
 });

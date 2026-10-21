@@ -6,7 +6,9 @@ import { join } from "node:path";
 import {
   isThreadBlockingWorktreeReuse,
   resolveBusyWorktreePaths,
+  worktreeHoldVerdict,
 } from "../lib/worktree-busy.js";
+import { normalizePathNative } from "../lib/worktree.js";
 
 function writeThreadLog(file, threads) {
   mkdirSync(join(file, ".."), { recursive: true });
@@ -56,7 +58,7 @@ describe("worktree busy resolution", () => {
       threadLogFile: logFile,
       claimsFile: join(dir, "appbot.worktree-claims.json"),
       getShellSnapshot: async () => ({
-        threads: [{ id: "th_old", status: "settled" }],
+        threads: [{ id: "th_old", status: "completed", settledAt: "2026-10-01T00:00:00.000Z", settledOverride: "settled" }],
       }),
       getThreadSnapshot: async () => {
         throw new Error("should not fetch settled thread");
@@ -126,5 +128,61 @@ describe("worktree busy resolution", () => {
     assert.equal(t3Reachable, false);
     assert.match(warning, /unreachable|network/i);
     assert.equal(busyPaths.size, 1);
+  });
+
+  it("an idle thread that is not settled keeps its worktree", () => {
+    const v = worktreeHoldVerdict({ id: "th", status: "completed", settledAt: null, settledOverride: null, archivedAt: null });
+    assert.equal(v.holds, true);
+    assert.match(v.reason, /not settled/);
+  });
+
+  it("settled, archived and deleted threads release the worktree", () => {
+    assert.equal(worktreeHoldVerdict({ id: "a", status: "completed", settledAt: "2026-10-01T00:00:00Z" }).holds, false);
+    assert.equal(worktreeHoldVerdict({ id: "b", status: "idle", settledOverride: "settled", settledAt: null }).holds, false);
+    assert.equal(worktreeHoldVerdict({ id: "c", status: "completed", archivedAt: "2026-10-01T00:00:00Z" }).holds, false);
+    assert.equal(worktreeHoldVerdict({ id: "d", status: "completed", deletedAt: "2026-10-01T00:00:00Z" }).holds, false);
+  });
+
+  it("an unsettled-by-user thread (settledOverride active) keeps the worktree", () => {
+    assert.equal(worktreeHoldVerdict({ id: "e", status: "completed", settledOverride: "active", settledAt: null }).holds, true);
+  });
+
+  it("a settled thread still waiting on a question or running keeps the worktree", () => {
+    assert.equal(
+      worktreeHoldVerdict({ id: "f", status: "completed", settledAt: "x", pendingRuntimeRequest: { id: "r", kind: "user_input" } }).holds,
+      true,
+    );
+    assert.equal(worktreeHoldVerdict({ id: "g", status: "running", activeRunId: "run", settledAt: "x" }).holds, true);
+  });
+
+  it("any thread pointing at the worktree counts, not only the bot's logged ones", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const { busyPaths, pathReasons } = await resolveBusyWorktreePaths("grok", {
+      token: "tok",
+      threadLogFile: join(dir, "grok.threads.json"),
+      claimsFile: join(dir, "grok.worktree-claims.json"),
+      shell: {
+        threads: [
+          { id: "user_thread", status: "completed", worktreePath: "C:/dev/repo-wt-grok-1", settledAt: null },
+          { id: "settled_one", status: "completed", worktreePath: "C:\\dev\\repo-wt-grok-2", settledAt: "2026-10-01T00:00:00Z" },
+        ],
+        archivedThreads: [{ id: "old", status: "completed", worktreePath: "C:\\dev\\repo-wt-grok-3", archivedAt: "2026-10-01T00:00:00Z" }],
+      },
+    });
+    assert.deepEqual([...busyPaths], [normalizePathNative("C:/dev/repo-wt-grok-1")]);
+    assert.match([...pathReasons.values()][0], /user_thread is not settled/);
+  });
+
+  it("a logged thread missing from the shell (deleted) releases its worktree", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const logFile = join(dir, "grok.threads.json");
+    writeThreadLog(logFile, [{ threadId: "gone", worktreePath: "C:\\dev\\repo-wt-grok-1" }]);
+    const { busyPaths } = await resolveBusyWorktreePaths("grok", {
+      token: "tok",
+      threadLogFile: logFile,
+      claimsFile: join(dir, "grok.worktree-claims.json"),
+      shell: { threads: [], archivedThreads: [] },
+    });
+    assert.equal(busyPaths.size, 0);
   });
 });

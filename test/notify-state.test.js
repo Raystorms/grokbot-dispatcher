@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   deriveNotifyState,
+  IDLE_UNSETTLED_MS,
   planNotifications,
   readNotifyState,
   readTrackedThreads,
@@ -55,6 +56,100 @@ describe("deriveNotifyState", () => {
     );
     assert.equal(d.status, "approval-pending");
     assert.equal(d.key, "approval:req_9");
+  });
+
+  it("reports a pending question separately from an approval", () => {
+    const d = deriveNotifyState(
+      shellThread({
+        status: "running",
+        pendingRuntimeRequest: { id: "req_q", kind: "user_input", createdAt: "2026-10-21T07:01:00.000Z" },
+      }),
+    );
+    assert.deepEqual(d, { status: "question-pending", key: "question:req_q", at: "2026-10-21T07:01:00.000Z" });
+  });
+
+  it("is null for a settled thread", () => {
+    assert.equal(deriveNotifyState(shellThread({ status: "completed", settledAt: "2026-10-21T08:00:00.000Z" })), null);
+    assert.equal(deriveNotifyState(shellThread({ status: "completed", settledOverride: "settled" })), null);
+  });
+
+  it("flags a thread idle and unsettled for more than a day", () => {
+    const done = "2026-10-20T07:00:00.000Z";
+    const t = shellThread({ status: "completed", latestRunCompletedAt: done });
+    const now = Date.parse(done);
+    assert.equal(deriveNotifyState(t, now + IDLE_UNSETTLED_MS - 1000).key, "completed:run_1");
+    assert.deepEqual(deriveNotifyState(t, now + IDLE_UNSETTLED_MS + 1000), {
+      status: "idle-unsettled",
+      key: "idle-unsettled:run_1",
+      at: "2026-10-21T07:00:00.000Z",
+    });
+    // Not while running, waiting on someone, archived, or settled.
+    assert.equal(deriveNotifyState({ ...t, status: "running", activeRunId: "run_2" }, now + 2 * IDLE_UNSETTLED_MS), null);
+    assert.equal(
+      deriveNotifyState({ ...t, pendingRuntimeRequest: { id: "r", kind: "command" } }, now + 2 * IDLE_UNSETTLED_MS).status,
+      "approval-pending",
+    );
+    assert.equal(deriveNotifyState({ ...t, archivedAt: done }, now + 2 * IDLE_UNSETTLED_MS).key, "completed:run_1");
+    assert.equal(deriveNotifyState({ ...t, settledAt: done }, now + 2 * IDLE_UNSETTLED_MS), null);
+  });
+});
+
+describe("planNotifications: takeover hold", () => {
+  it("records a paused thread's state without sending, and decides nothing while checking", () => {
+    const nowIso = "2026-10-21T08:10:00.000Z";
+    const t = shellThread({ status: "completed", latestRunCompletedAt: "2026-10-21T08:05:00.000Z" });
+    const plan = (hold) =>
+      planNotifications({ tracked, liveById: new Map([["th_1", t]]), state: { threads: {} }, baseline: false, isConfigured: yes, nowIso, hold: () => hold });
+    const paused = plan("paused");
+    assert.deepEqual(paused.send, []);
+    assert.equal(paused.record.th_1.outcome, "paused");
+    assert.deepEqual(plan("checking"), { send: [], record: {} });
+    assert.equal(plan(null).send.length, 1);
+  });
+});
+
+describe("planNotifications: idle reminder then archive / unarchive", () => {
+  it("does not resend the completion or the reminder", () => {
+    const done = "2026-10-19T07:00:00.000Z";
+    const nowIso = "2026-10-21T07:00:00.000Z";
+    const t = shellThread({ status: "completed", latestRunCompletedAt: done });
+    const state = { threads: { th_1: { key: "idle-unsettled:run_1" } } };
+    const plan = (thread) =>
+      planNotifications({ tracked, liveById: new Map([["th_1", thread]]), state, baseline: false, isConfigured: yes, nowIso });
+    assert.equal(plan({ ...t, archivedAt: nowIso }).send.length, 0, "archived: completed:run_1 is covered by the reminder");
+    assert.equal(plan(t).send.length, 0, "unarchived: same reminder, not sent twice");
+    // A new run after the reminder is a new state.
+    assert.equal(plan({ ...t, latestRunId: "run_2", latestRunCompletedAt: nowIso, archivedAt: nowIso }).send[0].key, "completed:run_2");
+  });
+});
+
+describe("planNotifications: questions, idle-unsettled, settled", () => {
+  it("sends question-pending through the same notify path", () => {
+    const state = { threads: {} };
+    const live = new Map([["th_1", shellThread({ pendingRuntimeRequest: { id: "rq", kind: "user_input" } })]]);
+    const out = planNotifications({ tracked, liveById: live, state, baseline: false, isConfigured: yes });
+    assert.equal(out.send[0].payload.status, "question-pending");
+  });
+
+  it("flags idle-unsettled once, after the completion was notified", () => {
+    const done = "2026-10-19T07:00:00.000Z";
+    const state = { threads: { th_1: { key: "completed:run_1" } } };
+    const live = new Map([["th_1", shellThread({ status: "completed", latestRunCompletedAt: done })]]);
+    const nowIso = "2026-10-21T07:00:00.000Z";
+    const first = planNotifications({ tracked, liveById: live, state, baseline: false, notBefore: "2026-10-01T00:00:00.000Z", isConfigured: yes, nowIso });
+    assert.equal(first.send.length, 1);
+    assert.equal(first.send[0].payload.status, "idle-unsettled");
+    state.threads.th_1 = { key: first.send[0].key };
+    const again = planNotifications({ tracked, liveById: live, state, baseline: false, isConfigured: yes, nowIso });
+    assert.equal(again.send.length, 0);
+  });
+
+  it("stops tracking settled threads", () => {
+    const state = { threads: {} };
+    const live = new Map([["th_1", shellThread({ status: "completed", settledAt: "2026-10-21T07:00:00.000Z" })]]);
+    const out = planNotifications({ tracked, liveById: live, state, baseline: false, isConfigured: yes });
+    assert.equal(out.send.length, 0);
+    assert.deepEqual(out.record, {});
   });
 });
 

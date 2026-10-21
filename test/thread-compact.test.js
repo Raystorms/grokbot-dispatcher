@@ -150,6 +150,25 @@ describe("thread compact helpers", () => {
     assert.equal(result.beforeTokenCount, 900);
     assert.equal(result.afterTokenCount, 200);
   });
+
+  it("reports the dispatched message even when the wait fails", async () => {
+    const dispatched = [];
+    await assert.rejects(
+      compactThreadContext("token", "th_1", {
+        wait: true,
+        timeoutRaw: "30",
+        getThreadProjectionOverWs: async () => idleProjection,
+        dispatchOrchestrationCommand: async () => ({ sequence: 1 }),
+        getThreadSnapshot: async () => {
+          throw new Error("socket closed");
+        },
+        beforeDispatch: (id) => dispatched.push(id),
+      }),
+      /socket closed/,
+    );
+    assert.equal(dispatched.length, 1);
+    assert.ok(dispatched[0]);
+  });
 });
 
 function PROVIDER_UNSUPPORTED() {

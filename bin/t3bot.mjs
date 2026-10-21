@@ -28,6 +28,26 @@ import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { prepareLocalBranchForLaunch } from "../lib/local-branch.js";
 import { dryRunWatchDir, expandHome } from "../lib/paths.js";
 import { addProject } from "../lib/project-add.js";
+import { buildReadView, parseLast, readReadState, saveReadCursor } from "../lib/thread-read.js";
+import {
+  answerThreadQuestion,
+  botTitle,
+  buildArchiveCommand,
+  buildRenameCommand,
+  buildSettleCommand,
+  buildUnarchiveCommand,
+  buildUnsettleCommand,
+  dispatchSimple,
+  forkThread,
+  isThreadSettled,
+  parseAnswersJson,
+  respondToApproval,
+  setThreadModel,
+} from "../lib/thread-manage.js";
+import { getThreadProjectionOverWs } from "../lib/thread-control.js";
+import { recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/sent-log.js";
+import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
+import { newMessageId } from "../lib/ws-rpc.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
 
@@ -41,7 +61,35 @@ const WATCHER_COMMANDS = new Set([
   "compact",
   "interrupt",
   "stop",
+  "read",
+  "settle",
+  "unsettle",
+  "answer",
+  "approve",
+  "model",
+  "fork",
+  "rename",
+  "archive",
+  "unarchive",
+  "takeover",
+  "handback",
 ]);
+
+/** settle / unsettle / archive / unarchive: one command each, same payload as T3's UI. */
+const SIMPLE_THREAD_COMMANDS = {
+  settle: buildSettleCommand,
+  unsettle: buildUnsettleCommand,
+  archive: buildArchiveCommand,
+  unarchive: buildUnarchiveCommand,
+};
+
+/** --bot and --thread (or the thread id as the first positional) for thread commands. */
+function botAndThread(cmd, parsed) {
+  const bot = parsed.values.bot;
+  const threadId = parsed.values.thread ?? parsed.positional[1];
+  if (!bot || !threadId) fail(`${cmd} requires --bot <name> and --thread <id>`);
+  return { bot, threadId };
+}
 
 async function main() {
   let parsed;
@@ -133,12 +181,16 @@ async function main() {
         }
         const log = readThreadLog(botName);
         const byId = new Map(shellThreads.map((t) => [t.id, t]));
+        for (const t of shell.archivedThreads ?? []) if (!byId.has(t.id)) byId.set(t.id, t);
+        const takeovers = readTakeovers().threads;
         const merged = log.map((rec) => {
           const live = byId.get(rec.threadId);
           return {
             ...rec,
             status: live?.status ?? "unknown",
             liveTitle: live?.title ?? null,
+            ...(live ? { settled: isThreadSettled(live), archived: live.archivedAt != null } : {}),
+            ...(HELD_STATES.has(takeovers[rec.threadId]?.state) ? { takeover: takeovers[rec.threadId].state } : {}),
           };
         });
         printJson({ ok: true, bot: botName, threads: merged });
@@ -163,6 +215,7 @@ async function main() {
             repoPath,
             branch: values.branch,
             explainOnly: Boolean(flags.explain),
+            skipLfs: Boolean(flags["skip-lfs"]),
           },
           { token },
         );
@@ -174,10 +227,10 @@ async function main() {
         const project = values.project;
         const instanceId = values.instance;
         const model = values.model;
-        const title = values.title;
-        if (!bot || !project || !instanceId || !model || !title) {
+        if (!bot || !project || !instanceId || !model || !values.title?.trim()) {
           fail("launch requires --bot --project --instance --model --title");
         }
+        const title = botTitle(bot, values.title);
         const promptText = readPromptForCommand(values, "launch");
         const manifest = readModelManifest();
         const validation = validateModelSelection({
@@ -190,6 +243,9 @@ async function main() {
         const runtimeMode = resolveRuntimeMode(values, flags);
         if (flags.local && flags.worktree) {
           fail("use only one of --local or --worktree");
+        }
+        if (flags["skip-lfs"] && !(flags.worktree && values["repo-path"])) {
+          fail("--skip-lfs needs --worktree with --repo-path (t3bot prepares that worktree without LFS content)");
         }
 
         let worktreeInfo = null;
@@ -206,10 +262,11 @@ async function main() {
                 botName: bot,
                 repoPath: values["repo-path"],
                 branch: values.branch,
+                skipLfs: Boolean(flags["skip-lfs"]),
               },
               { token: wtToken },
             );
-            worktreeInfo = { path: wt.path, branch: wt.branch };
+            worktreeInfo = { path: wt.path, branch: wt.branch, skipLfs: Boolean(wt.skipLfs) };
           } else {
             fail("--worktree requires --repo-path or both --worktree-path and --branch");
           }
@@ -242,6 +299,7 @@ async function main() {
           runtimeMode,
           workspaceStrategy,
           promptText,
+          messageId: newMessageId(),
         });
 
         const launched = await launchThreadOverWs(token, payload);
@@ -257,6 +315,7 @@ async function main() {
           title,
           createdAt: new Date().toISOString(),
         });
+        recordSentMessage(bot, launched.threadId, payload.initialMessage.messageId);
         if (worktreeInfo?.path) {
           consumeWorktreeClaim(bot, worktreeInfo.path);
         }
@@ -267,6 +326,7 @@ async function main() {
           resumed: launched.resumed,
           projectId: proj.id,
           workspaceStrategy,
+          ...(worktreeInfo?.skipLfs ? { skipLfs: true } : {}),
           ...(modelWarnings?.length ? { warnings: modelWarnings } : {}),
         };
         if (flags.wait) {
@@ -289,6 +349,7 @@ async function main() {
         const result = await compactThreadContext(token, threadId, {
           wait: Boolean(flags.wait),
           timeoutRaw: values.timeout,
+          beforeDispatch: (messageId) => recordSentMessage(bot, threadId, messageId),
         });
         printJson(result);
         break;
@@ -300,7 +361,9 @@ async function main() {
         assertBotMayUseThread(bot, threadId, flags);
         const promptText = readPromptForCommand(values, "send");
         const { token } = await resolveToken({ botName: bot });
-        const sent = await sendThreadFollowUp(token, threadId, promptText);
+        const sent = await sendThreadFollowUp(token, threadId, promptText, {
+          beforeDispatch: (messageId) => recordSentMessage(bot, threadId, messageId),
+        });
         const out = { ok: true, threadId, ...sent };
         if (flags.wait) {
           try {
@@ -333,6 +396,151 @@ async function main() {
         printJson({ ok: true, threadId, ...result });
         break;
       }
+      case "read": {
+        // Reading changes nothing in T3, so it works on any thread (no ownership check).
+        const threadId = values.thread ?? parsed.positional[1];
+        const bot = values.bot;
+        if (!bot || !threadId) fail("read requires a thread id and --bot <name> (read <id> --bot <name>)");
+        if (values.last !== undefined && flags.all) fail("use only one of --last or --all");
+        const last = parseLast(values.last);
+        const { token } = await resolveToken({ botName: bot });
+        const detail = await getThreadSnapshot(token, threadId);
+        const projection = detail?.projection ?? detail;
+        const cursor = readReadState(bot).threads[threadId];
+        const { view, cursor: next } = buildReadView(projection, cursor, {
+          last,
+          all: Boolean(flags.all),
+          steps: Boolean(flags.steps),
+          sent: sentByThread(threadId),
+        });
+        saveReadCursor(bot, threadId, next);
+        const held = takeoverState(threadId);
+        printJson({
+          ok: true,
+          threadId,
+          ...view,
+          ...(held && HELD_STATES.has(held.state) ? { takeover: { state: held.state, since: held.since ?? held.at } } : {}),
+        });
+        break;
+      }
+      case "takeover":
+      case "handback": {
+        // takeover: the user has the thread; notifications stay held (settling still ends tracking).
+        // handback: the bot has it again; the watcher resumes from the current state, no replay.
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        const now = new Date().toISOString();
+        const entry = updateTakeover(threadId, (prev) =>
+          cmd === "takeover"
+            ? { ...(prev ?? {}), bot, state: "taken-over", since: prev?.since ?? now, at: now }
+            : { bot, state: "handed-back", at: now },
+        );
+        printJson({ ok: true, threadId, action: cmd, takeover: entry });
+        break;
+      }
+      case "settle":
+      case "unsettle":
+      case "archive":
+      case "unarchive": {
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await dispatchSimple(token, SIMPLE_THREAD_COMMANDS[cmd](threadId));
+        printJson({ ok: true, threadId, action: cmd, ...result });
+        break;
+      }
+      case "rename": {
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        // The bot's own threads keep the "<bot> · " prefix; a thread renamed with --any-thread does not get it.
+        const own = readThreadLog(bot).some((r) => r.threadId === threadId);
+        const command = buildRenameCommand(threadId, own && values.title?.trim() ? botTitle(bot, values.title) : values.title);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await dispatchSimple(token, command);
+        printJson({ ok: true, threadId, title: command.title, ...result });
+        break;
+      }
+      case "fork": {
+        // --run is the watcher's yes/no flag; a run id given that way would be silently dropped.
+        if (flags.run) fail("fork takes the run as --from-run <runId>");
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const shell = await getShellSnapshot(token);
+        const source = [...(shell.threads ?? []), ...(shell.archivedThreads ?? [])].find((t) => t.id === threadId);
+        const forked = await forkThread(token, {
+          threadId,
+          runId: values["from-run"],
+          title: values.title,
+          shellTitle: source?.title,
+          botName: bot,
+        });
+        const logged = readThreadLog(bot).find((r) => r.threadId === threadId);
+        appendThreadRecord(bot, {
+          threadId: forked.forkThreadId,
+          projectId: source?.projectId ?? logged?.projectId,
+          projectTitle: logged?.projectTitle,
+          instanceId: source?.providerInstanceId ?? logged?.instanceId,
+          model: source?.modelSelection?.model ?? logged?.model,
+          workspace: logged?.workspace ?? (source?.worktreePath ? "worktree" : "local"),
+          worktreePath: source?.worktreePath ?? logged?.worktreePath,
+          branch: source?.branch ?? logged?.branch ?? null,
+          title: forked.title,
+          forkedFrom: threadId,
+          createdAt: new Date().toISOString(),
+        });
+        const { forkThreadId, ...rest } = forked;
+        printJson({ ok: true, sourceThreadId: threadId, threadId: forkThreadId, ...rest });
+        break;
+      }
+      case "model": {
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        if (!values.model) fail("model requires --model <id> (and --instance <id> to change provider)");
+        const { token } = await resolveToken({ botName: bot });
+        let instanceId = values.instance;
+        if (!instanceId) {
+          const projection = await getThreadProjectionOverWs(token, threadId);
+          instanceId = projection?.thread?.providerInstanceId;
+          if (!instanceId) fail("Could not read the thread's provider instance; pass --instance <id>");
+        }
+        const { modelSelection, warnings } = validateModelSelection({
+          manifest: readModelManifest(),
+          instanceId,
+          model: values.model,
+          effort: values.effort,
+        });
+        const result = await setThreadModel(token, { threadId, modelSelection });
+        printJson({ ok: true, threadId, ...result, ...(warnings?.length ? { warnings } : {}) });
+        break;
+      }
+      case "answer": {
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await answerThreadQuestion(token, {
+          threadId,
+          requestId: values.request,
+          answer: values.answer,
+          answers: parseAnswersJson(values.answers),
+        });
+        recordAnsweredRequest(bot, threadId, result.requestId, "answer");
+        printJson({ ok: true, threadId, ...result });
+        break;
+      }
+      case "approve": {
+        const { bot, threadId } = botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        const { token } = await resolveToken({ botName: bot });
+        const result = await respondToApproval(token, {
+          threadId,
+          requestId: values.request,
+          decision: values.decision,
+        });
+        recordAnsweredRequest(bot, threadId, result.requestId, "approve");
+        printJson({ ok: true, threadId, ...result });
+        break;
+      }
       case "usage": {
         const summary = readUsageFromCaches();
         printJson({ ok: true, ...summary });
@@ -342,7 +550,7 @@ async function main() {
         fail(`Unknown command "${cmd}"`, 1, { help: commandHelp() });
     }
   } catch (e) {
-    fail(e);
+    fail(e, 1, e?.code === "already-answered" ? { code: e.code } : {});
   }
 }
 

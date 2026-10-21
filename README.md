@@ -67,7 +67,7 @@ Register a folder as a T3 project. Sends the same `project.create` mutation as T
 
 Without `--bot`: all threads from the shell snapshot.
 
-With `--bot`: merges your local thread log (`~/.t3/bots/<bot>.threads.json`) with live status from the shell.
+With `--bot`: merges your local thread log (`~/.t3/bots/<bot>.threads.json`) with live status from the shell, plus `settled` and `archived` for each thread.
 
 ```powershell
 .\t3bot.ps1 threads
@@ -76,22 +76,57 @@ With `--bot`: merges your local thread log (`~/.t3/bots/<bot>.threads.json`) wit
 
 ### `thread <id>`
 
-`GET /api/orchestration/threads/<id>`.
+`GET /api/orchestration/threads/<id>`: the full snapshot, often 170 KB to 800 KB. Use `read` unless you really need it.
 
 ```powershell
 .\t3bot.ps1 thread th_abc123 --bot GuideBot
 ```
 
-### `worktree --bot <name> --repo-path <path> [--branch <name>]`
+### `read <id> --bot <name> [--last <n> | --all] [--steps]`
+
+A small view of a thread. By default it returns only the **user and assistant messages since this bot last read the thread**, plus:
+
+- `state` (the run: `running`, `completed`, `failed`, …, or `idle`), `settled`, `archived`, `model`, `instance`, `worktreePath`;
+- `waiting`: anything the thread is waiting on. A question lists its `requestId`, each question's `id`, `header`, `question` and option labels. An approval lists its `requestId`, `kind` (`command`, `file-change`, …), a short `detail` and the `decisions` it accepts.
+
+Options:
+
+- `--last <n>`: the last n messages, whatever was read before.
+- `--all`: every message.
+- `--steps`: also include tool steps (commands, tool calls, file edits, searches, subagents) as **one-line titles only**, never their output.
+
+**Who wrote each user message:** every user message has `from`: the bot's name when a bot sent it through t3bot, `user` when someone typed it in the T3 app (or anything else that isn't t3bot), or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so t3bot records the id of every message it sends: the launch prompt (t3bot picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.t3/bots/<bot>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's name. Messages sent before this existed show as `user`.
+
+**Answered while the bot was away:** `answered` lists questions and approvals that stopped waiting since this bot's last read (at most 5, newest first): `type`, `requestId`, `status` (`answered`, `cancelled`, `expired`), `resolvedAt`, `by` (the bot that answered through t3bot, otherwise `user`), and the `decision` or `answers`. When nothing is waiting any more, `note` says so in one line, e.g. `Nothing is waiting: the question was already answered by user at 2026-10-21T09:13:35Z.` A bot woken by a `question-pending` or `approval-pending` notify should `read` first and only answer if `waiting` still lists the request.
+
+Reasoning, tool output and internal items are never included. Long user messages (often the bot's own prompt) are cut to 600 characters and marked `truncated`; assistant text is kept whole. A message still being written is shown with `streaming: true` and shown again, finished, on the next read.
+
+The read position is stored per bot and per thread on this machine in `~/.t3/bots/<bot>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
+
+```powershell
+.\t3bot.ps1 read th_abc --bot GuideBot            # what's new
+.\t3bot.ps1 read th_abc --bot GuideBot --last 1   # just the latest reply
+.\t3bot.ps1 read th_abc --bot GuideBot --steps    # with tool step titles
+```
+
+On a real thread, the full snapshot was 317 KB and a first `read` 18.8 KB; `--last 1` was 2.7 KB, and a read with nothing new is about 350 bytes.
+
+### `worktree --bot <name> --repo-path <path> [--branch <name>] [--skip-lfs] [--explain]`
 
 Find or create this bot’s worktree `<repo>-wt-<bot>-<n>` next to the repo:
 
-- Reuses a **free** worktree only if the tree is **clean**, the branch is **merged** into `origin/<default>` (from `origin/HEAD`), and no logged thread marks it busy.
-- Safe reset: `git fetch origin --prune`, `git switch -c <branch> origin/<default>`, `git branch -d <old>` (no `-D`, no `worktree remove`, no force clean).
+- Reuses a **free** worktree only if the tree is **clean**, its branch is **merged** into `origin/<default>` (from `origin/HEAD`), and **no thread holds it**.
+- **Merged** means one of: the branch is an ancestor of `origin/<default>` (normal merge or fast-forward); or it was **squash-merged**, meaning its pull request is merged with the PR head equal to the local HEAD (checked with `gh pr list --head <branch> --state merged`), or its upstream branch was deleted (`[gone]`) and the branch's whole change is already in `origin/<default>` (same `git patch-id`). A commit added after the merge makes it unmerged again.
+- **Held by a thread:** any T3 thread pointing at the worktree (not only this bot's) holds it unless that thread is **settled, archived or deleted**. A thread that is not settled keeps its worktree even when idle, so a follow-up still sees the same code. A running thread, or one waiting on a question or approval, always holds it. A worktree prepared in the last 30 minutes is also held (claim).
+- Safe reset: `git fetch origin --prune`, `git switch -c <branch> origin/<default>`, `git branch -d <old>` (no `-D`, no `worktree remove`, no force clean). After a squash merge `git branch -d` refuses, so the old local branch is left in place.
 - On dirty or unmerged state: **error** and stop (never discard work).
+- `--explain`: list this bot's worktrees with `reusable` and the reason, without changing anything (except `git fetch`).
+
+**`--skip-lfs`:** the worktree is checked out with `GIT_LFS_SKIP_SMUDGE=1`, so Git LFS files stay as small pointer files and nothing is downloaded (for reading a big Unity repo). The worktree is remembered as skip-LFS in `~/.t3/bots/<bot>.worktrees.json` and stays that way on reuse: a normal request never reuses a skip-LFS worktree (it would be missing files), and a `--skip-lfs` request prefers skip-LFS worktrees, then takes a normal one (which is skip-LFS from then on). Git commands the agent runs itself later (`git pull`, `git checkout`) are not covered.
 
 ```powershell
 .\t3bot.ps1 worktree --bot GuideBot --repo-path C:\dev\myapp --branch feature\pr-42
+.\t3bot.ps1 worktree --bot GuideBot --repo-path D:\Projects\MyGame --branch read/levels --skip-lfs
 ```
 
 ### `launch`
@@ -104,6 +139,9 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 
 - `--local` (default): `workspaceStrategy: { "type": "root" }` (with `--branch <name>`, also `"branch": "<name>"` so T3’s thread record matches the checkout). With `--branch`, the CLI checks out that branch in the project’s `workspaceRoot` before launch: `git fetch origin`, then `git switch` if the branch already exists (local or on `origin`), otherwise `git switch -c <name> origin/<default>` where default comes from `origin/HEAD`. Refuses if the tree is dirty or any thread on that project still has an active turn (no force, reset, or discard).
 - `--worktree`: `existing_worktree` — either pass `--repo-path` (runs worktree prep first) or `--worktree-path` + `--branch`
+- `--skip-lfs` (with `--worktree --repo-path`): prepare the worktree without LFS content, as for `worktree --skip-lfs`.
+
+**Title:** the bot's name is put in front, e.g. `--title "Fix noisy auth token"` becomes `CoreBot · Fix noisy auth token`, so the sidebar shows which bot started a thread. A title that already starts with the bot's name is not prefixed twice.
 
 **Runtime:** always sends `runtimeMode` (default **`auto`**). `full-access` is refused unless `--allow-full-access`.
 
@@ -117,9 +155,9 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
   --title "Implement feature" --prompt-file C:\temp\prompt.txt --worktree --repo-path C:\dev\myapp
 ```
 
-Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch, worktree path, date).
+Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.t3/bots/<bot>.sent.json` (see `read`).
 
-**Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn settles, then includes a `turn` object (`state`, `lastAssistantMessage`, `pendingApproval`). `--timeout <sec>` defaults to 600.
+**Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn finishes **or stops to ask a question or for an approval**, then includes a `turn` object (`state`, `lastRunStatus`, `lastAssistantMessage`, `pendingApproval`). `pendingApproval` has `type: "question"` or `"approval"`; answer it with `answer` or `approve`. `lastRunStatus` says how the last run ended (`state` is `idle` for a failed run too). `--timeout <sec>` defaults to 600.
 
 ### `compact --bot <name> --thread <id> [--any-thread] [--wait] [--timeout <sec>]`
 
@@ -176,13 +214,99 @@ Stops the thread’s **provider session(s)** by dispatching `provider-session.de
 .\t3bot.ps1 stop --bot GuideBot --thread th_abc
 ```
 
+### Managing a bot's threads
+
+The commands below send the same orchestration command as T3's own UI (checked against the bundled T3 client and server, v0.1.0). Like `send`, they act only on the bot's own threads (`~/.t3/bots/<bot>.threads.json`) unless `--any-thread` is passed. The thread can be given as `--thread <id>` or as the first argument.
+
+#### `answer --bot <name> --thread <id> (--answer <text> | --answers <json>) [--request <id>] [--any-thread]`
+
+Answer a thread that is **asking a question** (a form from the agent, e.g. Claude's AskUserQuestion). Sends `runtime-request.respond` with `answers`, built the way the UI's answer form builds it: question id → the chosen option's value (or label), or your own text when the question allows it; an array for multi-select. Every question must be answered.
+
+- `--answer <text>`: for a request with one question. Matches an option label or value (case-insensitive); anything else is a custom answer.
+- `--answers '{"<question id or header or 1-based index>": "Red", "Extras": ["Ham","Cheese"]}'` for several questions.
+- `--request <id>` when more than one question is pending (`read` lists them).
+
+`answer` never touches an approval: if the thread is waiting on an approval it fails and says so.
+
+**Already answered:** the thread is read again right before sending. If the question is no longer pending (you answered it in the app, or T3 cancelled it), nothing is sent and the command fails with `"code":"already-answered"` and a message such as `Already answered: the question was already answered at …`. If the send itself is rejected because it was answered at that very moment, the result is the same. Passing the `--request` id from `read` makes sure the bot answers the question it actually saw. `approve` works the same way.
+
+```powershell
+.\t3bot.ps1 answer --bot GuideBot --thread th_abc --answer Blue
+```
+
+#### `approve --bot <name> --thread <id> --decision <decision> [--request <id>] [--any-thread]`
+
+Reply to a **permission or approval request** (`command`, `file-read`, `file-change`, `permission`, `mcp-elicitation`). A separate command on purpose, so answering a question can never approve something. `--decision` is required: `accept`, `acceptForSession`, `acceptAlways`, `decline` or `cancel`; when the request lists its choices, only those are accepted. Sends `runtime-request.respond` with `decision`. Fails if the thread is waiting on a question instead.
+
+```powershell
+.\t3bot.ps1 approve --bot GuideBot --thread th_abc --decision accept
+.\t3bot.ps1 approve --bot GuideBot --thread th_abc --decision decline
+```
+
+#### `model --bot <name> --thread <id> --model <id> [--instance <id>] [--effort <id>] [--any-thread]`
+
+Switch the thread's model for the next turn. Same validation as `launch` (model manifest + provider cache). `--instance` defaults to the thread's current provider instance. **Only between turns:** refused while a turn is running or the thread is waiting on a question or approval. Sends `thread.model-selection.set` (T3's UI sends this for a same- or cross-instance switch, because the server reports `serverResolvedCommandContext`).
+
+```powershell
+.\t3bot.ps1 model --bot GuideBot --thread th_abc --model claude-sonnet-5-5 --effort medium
+```
+
+#### `settle` / `unsettle --bot <name> --thread <id> [--any-thread]`
+
+Settle a thread, as T3 does when a thread's PR merges. Use it for review and question threads that never get a PR. `thread.settle` (`{ type, commandId, threadId }`) and `thread.unsettle` (`reason: "user"`). A settled thread releases its worktree for reuse and is no longer tracked by the watcher. Sending a new message to a settled thread unsettles it (T3 does that itself).
+
+#### `archive` / `unarchive --bot <name> --thread <id> [--any-thread]`
+
+`thread.archive` / `thread.unarchive`. An archived thread also releases its worktree.
+
+#### `rename --bot <name> --thread <id> --title <text> [--any-thread]`
+
+`thread.metadata.update` with only `title`. On the bot's own threads the `<bot> · ` prefix is kept (added if missing, never doubled); a thread renamed with `--any-thread` that the bot did not start gets the title as given.
+
+#### `fork --bot <name> --thread <id> [--title <text>] [--from-run <runId>] [--any-thread]`
+
+Fork the thread from its latest finished run (or `--from-run <runId>`), as the UI's "Fork from this response" does: `thread.fork` with `sourcePoint: { type: "run", runId }` and a new thread id. The title defaults to `<title> fork`, with the bot's name in front. The new thread is added to the bot's thread log, so the bot can use it like its own.
+
+Known T3 limitation (seen live on this machine with Claude Haiku 4.5, Haiku 5.5 and Sonnet 5.5): the fork is created with the source history, but its first follow-up turn fails with "Claude Agent SDK query failed" because T3's Claude adapter cannot run the native `session.fork`. T3's own fork tool fails the same way, so this is not caused by t3bot.
+
+Deliberately not included: undo, checkpoint rollback, delete, pin and snooze.
+
+#### When the user steps in: `takeover` / `handback --bot <name> --thread <id> [--any-thread]`
+
+If the user types a free-form message in a bot's thread while nothing is waiting on an answer, the watcher wakes that bot **once** with `status: "user-stepped-in"` and pauses that bot's notifications for the thread:
+
+```json
+{"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"user-stepped-in","at":"…","user":"Alex","text":"Alex stepped in"}
+```
+
+The bot should then ask the user whether they are taking over, and act on the reply:
+
+- `takeover`: the user has the thread. Notifications stay paused (`read` and `threads --bot` show `takeover: "taken-over"`). Settling the thread still ends tracking.
+- `handback`: the bot has it again. The watcher resumes from the thread's current state and replays nothing that happened in between; the next state change notifies as usual.
+
+What counts as stepping in:
+
+- A message a bot sent through t3bot is never stepping in. t3bot records each message id before it sends it (`<bot>.sent.json`).
+- Answering a question or approval in the app sends no message. A message typed while a question or approval is waiting answers it (T3 cancels the request and steers the message into the run), so it isn't stepping in either. The watcher notifies the next state as normal.
+- Messages T3 or an agent wrote (`createdBy` other than `user`) are never stepping in.
+- While paused or taken over, more user turns (and their completions) wake nobody; their states are recorded as seen. The pause is kept in `~/.t3/bots/takeover.json` (the watcher and the CLI take a lock file around each update), so it survives a watcher restart. A wake that could not be delivered is retried every 5 minutes, also after a restart, until it gets through.
+- A state reached after the `handback` (e.g. a run that completed just after it) is notified as usual; only what happened before it is skipped.
+- A bot with no `<bot>.sent.json` yet (a t3bot older than this) records nothing it sends, so its messages can't be told from the user's: stepping in is not detected for its threads until it uses this version.
+
+`notify user --name <name>` sets the name in `"<name> stepped in"` (default "The user").
+
 ### `watch [--status | --stop] [--dry-run]` — wake bots when their threads settle
 
 A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.t3/bots/<bot>.threads.json`):
 
 - finishes a turn (`completed`),
 - ends in `failed`, `interrupted`, `cancelled` or `rolled_back`,
-- or stops on a pending approval (`approval-pending`).
+- stops on a pending approval (`approval-pending`),
+- asks a question (`question-pending`),
+- or has been idle and unsettled for more than a day (`idle-unsettled`, sent once per idle spell). Settle it, archive it or follow up.
+- It also sends `user-stepped-in` once when the user types in the thread themselves, then holds that thread's notifications until `handback` (see [When the user steps in](#when-the-user-steps-in-takeover--handback---bot-name---thread-id---any-thread)).
+
+**Settled threads are not tracked.** Once a thread is settled (its PR merged, or `t3bot settle`) the watcher sends nothing more for it.
 
 Payload (ids and status only, never thread content):
 
@@ -190,7 +314,7 @@ Payload (ids and status only, never thread content):
 {"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"completed","at":"2026-10-21T08:00:00.000Z"}
 ```
 
-**Lazy start, not at system startup.** `projects`, `threads`, `thread`, `launch`, `send`, `compact`, `interrupt` and `stop` check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
+**Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`) check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
 
 - `watch` — start it if needed and print status.
 - `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
@@ -200,7 +324,7 @@ Payload (ids and status only, never thread content):
 
 **How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` (active and archived threads) on start and every 60 s (10 s while the stream is down) as a safety net. The stream reconnects after a drop or a T3 restart, and a socket that has been silent (no Pong) for 60 s is treated as dead. If T3 stays unreachable for 30 minutes the watcher exits; the next command starts it again.
 
-**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>` or `approval:<requestId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
+**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>`, `approval:<requestId>`, `question:<requestId>` or `idle-unsettled:<runId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
 
 **Delivery:** up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll, up to 3 rounds, then logged as `notify-gave-up`; a 4xx rejection (e.g. 401) is logged and not resent. One delivery per thread at a time, so an approval and the completion that follows arrive in order.
 
@@ -214,7 +338,8 @@ Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user
 .\t3bot.ps1 notify set --bot CoreBot
 ```
 
-- `notify list` — configured bots (URL host and header name only).
+- `notify list` — configured bots (URL host and header name only) and the user name.
+- `notify user --name <name>` — the name used in "<name> stepped in".
 - `notify remove --bot <name>`
 - `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state; `--dry-run` prints it without sending, otherwise POSTs it once.
 
@@ -232,7 +357,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover notify state/dedupe/catch-up, webhook config parsing and delivery retries, argv parsing, launch payload shape, manifest validation, thread compact guards, and worktree safety/planning with **mocked** git/HTTP (no live T3).
+Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing, launch payload shape, manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it).
 
 ## Verified vs inferred (no live T3 in CI)
 
@@ -245,6 +370,7 @@ Unit tests cover notify state/dedupe/catch-up, webhook config parsing and delive
 | `runtimeMode` default `auto`, refuse `full-access` without flag | **Enforced** per skill + `DEFAULT_RUNTIME_MODE` in contracts |
 | Provider cache paths `~/.t3/caches/<instanceId>.json` | **Verified** in `providerStatusCache.ts` |
 | `orchestration.subscribeShell` stream + `OrchestrationV2ThreadShell` fields (`status`, `latestRunId`, `pendingRuntimeRequest`) | **Verified** against `packages/contracts/src/orchestrationV2.ts` @ `81493efb` and tag `v0.1.0` |
+| `thread.settle` / `unsettle` / `archive` / `unarchive` / `fork` / `metadata.update` / `model-selection.set`, `runtime-request.respond` (`answers` / `decision`), settled = `settledAt` or `settledOverride: "settled"` | **Verified** against the T3 v0.1.0 desktop bundle on this machine (web client `EnvironmentCommands`, server dispatch) and **tested live** |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |
 | WebSocket success on a real Windows T3 desktop | **Not tested here** — run `auth` + `launch` once on your machine |
 
