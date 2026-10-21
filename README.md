@@ -32,6 +32,10 @@ cd $env:USERPROFILE\.t3\bots\t3GrokBot
 git pull
 ```
 
+## Rules for bots
+
+**Never kill Node processes by image name** (for example `taskkill /IM node.exe`, `Stop-Process -Name node` or `pkill node`). The thread watcher is a Node process shared by every bot, and killing it means every bot misses its wakes. Stop the watcher only with `watch --stop` (the next thread command starts it again), and stop any other process only by its pid.
+
 ## Commands
 
 All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the bot's session token (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `t3bot auth --bot <name>`.
@@ -137,6 +141,8 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 
 **Required:** `--bot`, `--project` (id, title, or workspace path), `--instance`, `--model`, `--title`, and `--prompt` or `--prompt-file`.
 
+**Optional:** `--attach <path>` (repeatable) gives the first message real attachments; see [Attachments](#attachments---attach-path).
+
 **Workspace:**
 
 - `--local` (default): `workspaceStrategy: { "type": "root" }` (with `--branch <name>`, also `"branch": "<name>"` so T3’s thread record matches the checkout). With `--branch`, the CLI checks out that branch in the project’s `workspaceRoot` before launch: `git fetch origin`, then `git switch` if the branch already exists (local or on `origin`), otherwise `git switch -c <name> origin/<default>` where default comes from `origin/HEAD`. Refuses if the tree is dirty or any thread on that project still has an active turn (no force, reset, or discard).
@@ -184,7 +190,7 @@ Same path as the T3 web app **Compact context** button: WebSocket `orchestration
 .\t3bot.ps1 compact --bot GuideBot --thread th_abc --wait --timeout 120
 ```
 
-### `send --bot <name> --thread <id> (--prompt <text> | --prompt-file <path>) [--wait] [--timeout <sec>] [--any-thread]`
+### `send --bot <name> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path>]... [--wait] [--timeout <sec>] [--any-thread]`
 
 Sends a follow-up user message on an existing thread via WebSocket RPC `orchestration.dispatchCommand` with a `message.dispatch` command (same contract as T3’s client runtime `startThreadTurn`).
 
@@ -194,11 +200,34 @@ Sends a follow-up user message on an existing thread via WebSocket RPC `orchestr
 
 `--wait` blocks until the turn finishes and returns the same short `turn` summary as `launch --wait`; as there, the watcher doesn't wake the bot for what that summary showed. An invalid `--timeout` fails before anything is sent.
 
+`--attach <path>` (repeatable) sends files with the message; see [Attachments](#attachments---attach-path).
+
 By default, `--thread` must appear in `~/.t3/bots/<bot>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
 
 ```powershell
 .\t3bot.ps1 send --bot GuideBot --thread th_abc --prompt "Continue with tests." --wait --timeout 300
 ```
+
+### Attachments: `--attach <path>`
+
+`launch` and `send` take `--attach <path>` (repeat it for several files) and give the turn real attachments, the same way you drop a file into a thread in T3's app. They show on that message as attachments and the agent can read them.
+
+```powershell
+.\t3bot.ps1 send --bot GuideBot --thread th_abc --prompt "Compare these." `
+  --attach C:\temp\before.png --attach C:\temp\after.png --attach C:\temp\report.csv
+```
+
+How each file is sent (T3's own flow, as the web app does it):
+
+1. WebSocket `attachments.createUploadUrl` with `{name, mimeType, sizeBytes}` (plus `type: "file"` for anything that isn't an image) returns a pending attachment id and a signed upload URL.
+2. The file's exact bytes are POSTed to that URL (`Content-Type` is the mime type, taken from the file extension; `application/octet-stream` if unknown).
+3. The pending ids ride on the message (`message.dispatch` for `send`; `launchThread` for `launch`, which then also sends a thread id chosen by t3bot, as T3's MCP launch does). T3 claims the files for the thread before dispatching anything.
+
+Types and limits are T3's own: PNG, JPEG, GIF and WebP go as **images** (up to 10 MiB each, 80 MiB together); every other file, SVG and BMP included, goes as a **file** (1 byte to 50 MiB); at most 100 per message. Names are the file's base name (up to 255 characters).
+
+**No turn without its files.** Paths are checked first, before a worktree, branch or thread is touched: a missing path, a folder, an empty file or a file over a limit fails the command with a readable `error` (for example `Attachment not found: C:\temp\x.png`). The uploads all happen before the message is dispatched; if T3 refuses any file the command fails with `Attachment <name> was rejected by T3: <reason>`, the files already uploaded are discarded, and nothing is sent. If T3 rejects the message itself (for example it can't claim a file), the uploads are discarded too. `send` checks first that the thread can take a follow-up, so a thread that is busy and can't queue fails before anything is uploaded. On success the output has `attachments` (`name`, `type`, `mimeType`, `sizeBytes`).
+
+`--attach` works with `launch` and `send` only; other commands refuse it.
 
 ### `interrupt --bot <name> --thread <id> [--any-thread]`
 
@@ -369,7 +398,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing, launch payload shape, manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it).
+Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it).
 
 ## Verified vs inferred (no live T3 in CI)
 
@@ -383,6 +412,7 @@ Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settle
 | Provider cache paths `~/.t3/caches/<instanceId>.json` | **Verified** in `providerStatusCache.ts` |
 | `orchestration.subscribeShell` stream + `OrchestrationV2ThreadShell` fields (`status`, `latestRunId`, `pendingRuntimeRequest`) | **Verified** against `packages/contracts/src/orchestrationV2.ts` @ `81493efb` and tag `v0.1.0` |
 | `thread.settle` / `unsettle` / `archive` / `unarchive` / `fork` / `metadata.update` / `model-selection.set`, `runtime-request.respond` (`answers` / `decision`), settled = `settledAt` or `settledOverride: "settled"` | **Verified** against the T3 v0.1.0 desktop bundle on this machine (web client `EnvironmentCommands`, server dispatch) and **tested live** |
+| `attachments.createUploadUrl` + signed `POST /api/attachments/upload/<token>` + pending ids claimed on `message.dispatch` / `launchThread` (limits: 10 MiB image, 80 MiB images total, 50 MiB file, 100 per message) | **Verified** against the T3 v0.1.x desktop server bundle on this machine (web client upload code, `AttachmentUpload`, `AttachmentClaims`) and **tested live** |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |
 | WebSocket success on a real Windows T3 desktop | **Not tested here** — run `auth` + `launch` once on your machine |
 

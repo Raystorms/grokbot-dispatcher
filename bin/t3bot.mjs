@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
+import { inspectAttachmentPaths, summarizeAttachments } from "../lib/attachments.js";
 import { printJson, fail } from "../lib/output.js";
 import { ensureBotToken } from "../lib/auth.js";
 import { resolveToken } from "../lib/token-pick.js";
@@ -8,7 +9,7 @@ import { readModelManifest } from "../lib/config.js";
 import { validateModelSelection } from "../lib/manifest.js";
 import {
   buildLaunchPayload,
-  launchThreadOverWs,
+  launchThreadWithAttachments,
   readPromptForCommand,
   resolveRuntimeMode,
   workspaceStrategyFromFlags,
@@ -152,6 +153,8 @@ async function main() {
   const cmd = parsed.positional[0];
   const { flags, values } = parsed;
 
+  if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
+
   if (WATCHER_COMMANDS.has(cmd)) ensureWatcherRunning();
 
   try {
@@ -277,6 +280,8 @@ async function main() {
         }
         const title = botTitle(bot, values.title);
         const promptText = readPromptForCommand(values, "launch");
+        // Checked before anything is created (worktree, branch, thread): a bad path fails the command.
+        const attachments = inspectAttachmentPaths(parsed.lists.attach ?? []);
         const manifest = readModelManifest();
         const validation = validateModelSelection({
           manifest,
@@ -348,7 +353,7 @@ async function main() {
           messageId: newMessageId(),
         });
 
-        const launched = await launchThreadOverWs(token, payload);
+        const launched = await launchThreadWithAttachments(token, payload, attachments);
         // Before the thread is tracked, so the watcher can't wake the bot for the run it waits on.
         let waitSec = null;
         if (flags.wait) {
@@ -390,6 +395,7 @@ async function main() {
           projectId: proj.id,
           workspaceStrategy,
           ...(worktreeInfo?.skipLfs ? { skipLfs: true } : {}),
+          ...(launched.attachments.length ? { attachments: summarizeAttachments(launched.attachments) } : {}),
           ...(modelWarnings?.length ? { warnings: modelWarnings } : {}),
         };
         if (launchWaitError) {
@@ -424,12 +430,14 @@ async function main() {
         if (!bot || !threadId) fail("send requires --bot <name> and --thread <id>");
         assertBotMayUseThread(bot, threadId, flags);
         const promptText = readPromptForCommand(values, "send");
+        const attachments = inspectAttachmentPaths(parsed.lists.attach ?? []);
         const waitSec = flags.wait ? parseTimeoutSec(values.timeout) : null;
         const { token } = await resolveToken({ botName: bot });
         let waitMarked = false;
         let sent;
         try {
           sent = await sendThreadFollowUp(token, threadId, promptText, {
+            attachments,
             beforeDispatch: (messageId) => {
               recordSentMessage(bot, threadId, messageId);
               if (waitSec !== null) {
