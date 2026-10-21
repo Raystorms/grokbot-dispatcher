@@ -176,7 +176,7 @@ Stops the thread’s **provider session(s)** by dispatching `provider-session.de
 .\t3bot.ps1 stop --bot GuideBot --thread th_abc
 ```
 
-### `watch [--status | --stop]` — wake bots when their threads settle
+### `watch [--status | --stop] [--dry-run]` — wake bots when their threads settle
 
 A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.t3/bots/<bot>.threads.json`):
 
@@ -190,19 +190,21 @@ Payload (ids and status only, never thread content):
 {"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"completed","at":"2026-10-21T08:00:00.000Z"}
 ```
 
-**Lazy start, not at system startup.** `projects`, `threads`, `thread`, `launch`, `send`, `compact`, `interrupt` and `stop` check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit). After a `git pull`, the next command replaces a watcher running old code.
+**Lazy start, not at system startup.** `projects`, `threads`, `thread`, `launch`, `send`, `compact`, `interrupt` and `stop` check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
 
 - `watch` — start it if needed and print status.
 - `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
 - `watch --stop` — stop it (the next command starts it again).
+- `watch --dry-run` (with `--status` / `--stop` too) — a separate watcher with its own files in `~/.t3/bots/watch-dry-run/`. It logs a `notify-dry-run` line with the payload for every tracked bot, webhook configured or not, and never POSTs. Use it to check the watcher end to end.
+- `T3BOT_WATCH_DIR=<dir>` moves the watcher's pid, lock, state and log files (not the webhook config), for running an isolated watcher.
 
-**How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` on start and every 60 s (10 s while the stream is down) as a safety net.
+**How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` (active and archived threads) on start and every 60 s (10 s while the stream is down) as a safety net. The stream reconnects after a drop or a T3 restart, and a socket that has been silent (no Pong) for 60 s is treated as dead. If T3 stays unreachable for 30 minutes the watcher exits; the next command starts it again.
 
-**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>` or `approval:<requestId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. The very first start only records current states (no flood of old completions). A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
+**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>` or `approval:<requestId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
 
-**Delivery:** up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll; a 4xx rejection (e.g. 401) is logged and not resent.
+**Delivery:** up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll, up to 3 rounds, then logged as `notify-gave-up`; a 4xx rejection (e.g. 401) is logged and not resent. One delivery per thread at a time, so an approval and the completion that follows arrive in order.
 
-**Log:** `~/.t3/bots/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content).
+**Log:** `~/.t3/bots/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content; error text is redacted).
 
 ### `notify set --bot <name> [--header <name>]`
 

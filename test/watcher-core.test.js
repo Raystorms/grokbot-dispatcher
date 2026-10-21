@@ -1,0 +1,311 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { createWatcherCore, MAX_DELIVERY_ROUNDS } from "../lib/watcher-core.js";
+import { formatLogLine, isReplaceableBy } from "../lib/watcher.js";
+import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
+
+const T0 = "2026-10-21T07:00:00.000Z";
+const BEFORE = "2026-10-21T06:00:00.000Z";
+const AFTER = "2026-10-21T08:00:00.000Z";
+const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
+
+function thread(id, overrides = {}) {
+  return {
+    id,
+    projectId: "proj_1",
+    title: `T ${id}`,
+    status: "completed",
+    latestRunId: `run_${id}`,
+    latestRunCompletedAt: AFTER,
+    pendingRuntimeRequest: null,
+    ...overrides,
+  };
+}
+
+/** Core with recording fakes. `post` resolves through `respond` (default: 200). */
+function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, respond } = {}) {
+  const posts = [];
+  const logs = [];
+  let persists = 0;
+  const core = createWatcherCore({
+    state: state ?? { createdAt: T0, threads: {} },
+    baseline,
+    persist: () => persists++,
+    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
+    post: async (entry, payload) => {
+      posts.push(payload);
+      return respond ? respond(posts.length) : { ok: true, status: 200, attempts: 1 };
+    },
+    log: (event, fields) => logs.push({ event, ...fields }),
+    canSend,
+    dryRun,
+  });
+  return { core, posts, logs, persists: () => persists };
+}
+
+describe("watcher core: first run and catch-up", () => {
+  it("is not wiped by subscribeShell's trailing empty snapshot and baselines without sending", async () => {
+    const { core, posts, logs } = setup({ tracked: ["a", "b"], baseline: true });
+    // Shape seen live: full snapshot, then an empty one in the same chunk.
+    core.applyStreamValues([
+      { kind: "snapshot", snapshot: { threads: [thread("a", { latestRunCompletedAt: BEFORE }), thread("b", { latestRunCompletedAt: BEFORE })] } },
+      { kind: "snapshot", snapshot: { threads: [], archivedThreads: [] } },
+    ]);
+    assert.equal(core.liveById.size, 2);
+    await core.evaluate();
+    assert.equal(posts.length, 0, "nothing is planned before the first HTTP snapshot");
+    core.applyHttpSnapshot({
+      threads: [thread("a", { latestRunCompletedAt: BEFORE }), thread("b", { latestRunCompletedAt: BEFORE })],
+    });
+    await core.evaluate();
+    assert.equal(posts.length, 0);
+    assert.deepEqual(logs.find((l) => l.event === "baseline"), { event: "baseline", threads: 2 });
+  });
+
+  it("does not flood old completions when the first snapshot missed them", async () => {
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts } = setup({ tracked: ["a", "b", "c"], baseline: true, state });
+    core.applyHttpSnapshot({ threads: [] }); // T3 still starting up
+    await core.evaluate();
+    core.applyHttpSnapshot({
+      threads: [thread("a", { latestRunCompletedAt: BEFORE }), thread("b", { latestRunCompletedAt: BEFORE })],
+    });
+    await core.evaluate();
+    assert.equal(posts.length, 0);
+    assert.equal(state.threads.a.outcome, "baseline");
+    // A real completion after the first start still notifies.
+    core.applyHttpSnapshot({ threads: [thread("c")] });
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.threadId), ["c"]);
+  });
+
+  it("still notifies a completion reached after the first start, on the baseline pass", async () => {
+    // e.g. the launch that lazy-started the watcher finishes before the first poll.
+    const { core, posts } = setup({ tracked: ["a", "b"], baseline: true });
+    core.applyHttpSnapshot({ threads: [thread("a", { latestRunCompletedAt: BEFORE }), thread("b")] });
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.threadId), ["b"]);
+  });
+
+  it("persists an empty baseline so a restart catches up instead of re-baselining", async () => {
+    const { core, persists } = setup({ baseline: true });
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    assert.equal(persists(), 1);
+  });
+
+  it("catches up on archived threads that finished while down", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ threads: [], archivedThreads: [thread("a")] });
+    await core.evaluate();
+    assert.equal(posts.length, 1);
+  });
+
+  it("keeps a thread that is archived as it completes", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    core.applyStreamValues([{ kind: "thread.updated", location: "archive", thread: thread("a") }]);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(posts.length, 1);
+    assert.ok(core.liveById.has("a"));
+  });
+});
+
+describe("watcher core: once per state change", () => {
+  it("sends a completion even when the next run starts in the same chunk", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    core.applyStreamValues([
+      { kind: "thread.updated", location: "active", thread: thread("a") },
+      {
+        kind: "thread.updated",
+        location: "active",
+        thread: thread("a", { status: "running", latestRunId: "run_next", latestRunCompletedAt: null }),
+      },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("posts once while a delivery is in flight and never again after it lands", async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const { core, posts } = setup({ respond: () => gate.then(() => ({ ok: true, status: 200, attempts: 1 })) });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    const first = core.evaluate();
+    core.evaluate();
+    core.applyStreamValues([{ kind: "thread.updated", location: "active", thread: thread("a") }]);
+    release();
+    await first;
+    await core.evaluate();
+    assert.equal(posts.length, 1);
+  });
+
+  it("delivers approval then completion in order, without resending the completion", async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts } = setup({
+      state,
+      respond: (n) => (n === 1 ? gate : Promise.resolve()).then(() => ({ ok: true, status: 200, attempts: 1 })),
+    });
+    const approval = thread("a", {
+      status: "running",
+      latestRunCompletedAt: null,
+      pendingRuntimeRequest: { id: "req_1", createdAt: AFTER },
+    });
+    core.applyHttpSnapshot({ threads: [approval] });
+    const first = core.evaluate();
+    core.applyHttpSnapshot({ threads: [thread("a")] }); // approved and finished while the POST ran
+    await core.evaluate();
+    assert.equal(posts.length, 1, "completion waits for the approval delivery");
+    release();
+    await first;
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.status), ["approval-pending", "completed"]);
+    assert.equal(state.threads.a.key, "completed:run_a");
+  });
+
+  it("still sends a state reached during a delivery after the thread has moved on", async () => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts } = setup({
+      state,
+      respond: (n) => (n === 1 ? gate : Promise.resolve()).then(() => ({ ok: true, status: 200, attempts: 1 })),
+    });
+    const running = { status: "running", latestRunCompletedAt: null };
+    core.applyHttpSnapshot({
+      snapshotSequence: 1,
+      threads: [thread("a", { ...running, pendingRuntimeRequest: { id: "req_1", createdAt: AFTER } })],
+    });
+    const first = core.evaluate();
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a") },
+      { kind: "thread.updated", sequence: 3, location: "active", thread: thread("a", { ...running, latestRunId: "run_2" }) },
+    ]);
+    release();
+    await first;
+    assert.deepEqual(posts.map((p) => p.status), ["approval-pending", "completed"]);
+    assert.equal(state.threads.a.key, "completed:run_a");
+  });
+
+  it("ignores an HTTP snapshot older than the stream for that thread", async () => {
+    const { core, posts } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 10, location: "active", thread: thread("a") }]);
+    await new Promise((r) => setImmediate(r));
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 12, location: "active", thread: thread("a", { latestRunId: "run_2" }) },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    // A poll that started before run_2 finished lands late and still shows run_a.
+    core.applyHttpSnapshot({ snapshotSequence: 11, threads: [thread("a")] });
+    await core.evaluate();
+    assert.deepEqual(posts.map((p) => p.key ?? p.status), ["completed", "completed"]);
+    assert.equal(core.liveById.get("a").latestRunId, "run_2");
+    // A newer snapshot does replace the view.
+    core.applyHttpSnapshot({ snapshotSequence: 20, threads: [] });
+    assert.equal(core.liveById.has("a"), false);
+  });
+
+  it("does not resurrect a removed thread from an older snapshot", () => {
+    const { core } = setup();
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a")] });
+    core.applyStreamValues([{ kind: "thread.removed", sequence: 5, threadId: "a" }]);
+    core.applyHttpSnapshot({ snapshotSequence: 4, threads: [thread("a")] });
+    assert.equal(core.liveById.has("a"), false);
+  });
+
+  it("does not send while another watcher owns the pid file", async () => {
+    const { core, posts, logs } = setup({ canSend: () => false });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    assert.equal(posts.length, 0);
+    assert.ok(logs.some((l) => l.event === "send-skipped-not-owner"));
+  });
+});
+
+describe("watcher core: delivery failures", () => {
+  it("retries a transient failure on later polls, then gives up", async () => {
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts, logs } = setup({ state, respond: () => ({ ok: false, status: 503, attempts: 4, error: "HTTP 503" }) });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    for (let i = 0; i < MAX_DELIVERY_ROUNDS + 2; i++) await core.evaluate();
+    assert.equal(posts.length, MAX_DELIVERY_ROUNDS);
+    assert.equal(state.threads.a.outcome, "failed");
+    assert.ok(logs.some((l) => l.event === "notify-gave-up"));
+  });
+
+  it("records a permanent rejection once", async () => {
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts } = setup({ state, respond: () => ({ ok: false, status: 401, attempts: 1, permanent: true, error: "HTTP 401" }) });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    await core.evaluate();
+    assert.equal(posts.length, 1);
+    assert.equal(state.threads.a.outcome, "rejected-401");
+  });
+
+  it("survives a throwing post", async () => {
+    const { core, logs } = setup({ respond: () => { throw new Error("boom"); } });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    assert.ok(logs.some((l) => l.event === "notify-failed"));
+  });
+});
+
+describe("watcher core: dry run", () => {
+  it("logs one would-be notify per state for a bot without webhook config, never POSTs", async () => {
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts, logs } = setup({ state, dryRun: true });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    await core.evaluate();
+    assert.equal(posts.length, 0);
+    const dry = logs.filter((l) => l.event === "notify-dry-run");
+    assert.equal(dry.length, 1);
+    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "projectId", "status", "threadId", "title"]);
+    assert.equal(state.threads.a.outcome, "dry-run");
+  });
+});
+
+describe("watcher process helpers", () => {
+  const bin = path.resolve("C:/x/t3GrokBot/bin/t3bot.mjs");
+
+  it("only replaces an outdated watcher from the same checkout", () => {
+    assert.equal(isReplaceableBy({ binPath: bin, codeStamp: 1 }, bin, 2), true);
+    assert.equal(isReplaceableBy({ binPath: bin, codeStamp: 2 }, bin, 2), false);
+    assert.equal(isReplaceableBy({ binPath: "C:/x/t3GrokBot-wt-A/bin/t3bot.mjs", codeStamp: 1 }, bin, 2), false);
+    assert.equal(isReplaceableBy({ codeStamp: 1 }, bin, 2), true, "legacy pid file without binPath");
+    assert.equal(isReplaceableBy(null, bin, 2), false);
+  });
+
+  it("keeps thread ids readable in the log and redacts error text", () => {
+    const id = "thread:project:aaaa0002-0000-4000-8000-000000000002:bbbb0002-0000-4000-8000-000000000002";
+    const line = JSON.parse(
+      formatLogLine("notify-failed", { threadId: id, error: "failed: Bearer abcdefghijklmnopqrstuvwxyz0123" }, T0),
+    );
+    assert.equal(line.threadId, id);
+    assert.ok(!line.error.includes("abcdefghijklmnopqrstuvwxyz0123"));
+    assert.equal(JSON.parse(formatLogLine("x", { at: "payload-time", event: "spoof" }, T0)).at, T0);
+  });
+
+  it("T3BOT_WATCH_DIR moves watcher runtime files but not the webhook config", () => {
+    const prev = process.env.T3BOT_WATCH_DIR;
+    const before = notifyConfigPath();
+    process.env.T3BOT_WATCH_DIR = path.resolve("C:/tmp/t3bot-watch-test");
+    try {
+      for (const p of [watcherPidPath(), watcherLogPath(), notifyStatePath()]) {
+        assert.equal(path.dirname(p), process.env.T3BOT_WATCH_DIR);
+      }
+      assert.equal(notifyConfigPath(), before);
+    } finally {
+      if (prev === undefined) delete process.env.T3BOT_WATCH_DIR;
+      else process.env.T3BOT_WATCH_DIR = prev;
+    }
+  });
+});

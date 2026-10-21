@@ -26,7 +26,7 @@ import { compactThreadContext } from "../lib/thread-compact.js";
 import { readUsageFromCaches } from "../lib/usage.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { prepareLocalBranchForLaunch } from "../lib/local-branch.js";
-import { expandHome } from "../lib/paths.js";
+import { dryRunWatchDir, expandHome } from "../lib/paths.js";
 import { addProject } from "../lib/project-add.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
@@ -64,8 +64,11 @@ async function main() {
   try {
     switch (cmd) {
       case "watch": {
+        // Dry run: its own pid/state/log dir, so it never clashes with (or marks states for) the real watcher.
+        const dryRun = Boolean(flags["dry-run"]);
+        if (dryRun && !process.env.T3BOT_WATCH_DIR) process.env.T3BOT_WATCH_DIR = dryRunWatchDir();
         if (flags.run) {
-          await runWatcher();
+          await runWatcher({ dryRun });
           break;
         }
         if (flags.stop) {
@@ -76,7 +79,7 @@ async function main() {
           printJson({ ok: true, ...watcherStatus() });
           break;
         }
-        const started = ensureWatcherRunning({ force: true });
+        const started = ensureWatcherRunning({ force: true, dryRun });
         if (started.started) await new Promise((r) => setTimeout(r, 1500));
         printJson({ ok: true, ensure: started, ...watcherStatus() });
         break;

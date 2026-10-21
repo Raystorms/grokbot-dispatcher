@@ -113,6 +113,25 @@ describe("planNotifications", () => {
     assert.equal(r.send[0].payload.status, "failed");
   });
 
+  it("never sends states older than the watcher's first start (notBefore)", () => {
+    const live = new Map([
+      ["th_1", shellThread({ status: "completed", latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })],
+    ]);
+    const args = { tracked, liveById: live, state: { threads: {} }, baseline: false, isConfigured: yes };
+    const old = planNotifications({ ...args, notBefore: "2026-10-21T07:00:00.000Z" });
+    assert.equal(old.send.length, 0);
+    assert.equal(old.record.th_1.outcome, "baseline");
+    const fresh = planNotifications({ ...args, notBefore: "2026-10-21T05:00:00.000Z" });
+    assert.equal(fresh.send.length, 1);
+  });
+
+  it("skips deleted threads", () => {
+    const live = new Map([["th_1", shellThread({ status: "completed", deletedAt: "2026-10-21T07:00:00.000Z" })]]);
+    const r = planNotifications({ tracked, liveById: live, state: { threads: {} }, baseline: false, isConfigured: yes });
+    assert.equal(r.send.length, 0);
+    assert.deepEqual(r.record, {});
+  });
+
   it("records unconfigured bots silently and ignores untracked or missing threads", () => {
     const live = new Map([
       ["th_1", shellThread({ status: "completed" })],
@@ -155,7 +174,11 @@ describe("notify state files", () => {
     assert.equal(read.exists, true);
     assert.equal(read.state.threads.a.key, "completed:r");
     writeFileSync(stateFile, "garbage");
-    assert.deepEqual(readNotifyState({ stateFile }), { exists: true, state: { version: 1, threads: {} } });
+    const corrupt = readNotifyState({ stateFile });
+    assert.equal(corrupt.exists, true);
+    assert.deepEqual(corrupt.state.threads, {});
+    // Cutoff = last write, so a corrupt file cannot replay every old completion.
+    assert.ok(Number.isFinite(Date.parse(corrupt.state.createdAt)));
   });
 });
 
