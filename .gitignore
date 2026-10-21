@@ -1,0 +1,7 @@
+node_modules/
+# Local secrets / runtime state never belong in the repo
+notify.json
+notify-state.json
+watch.pid.json
+watch.log*
+*.token

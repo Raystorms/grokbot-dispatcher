@@ -28,6 +28,20 @@ import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { prepareLocalBranchForLaunch } from "../lib/local-branch.js";
 import { expandHome } from "../lib/paths.js";
 import { addProject } from "../lib/project-add.js";
+import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
+import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
+
+/** Commands that lazily start the thread watcher (never on system startup). */
+const WATCHER_COMMANDS = new Set([
+  "projects",
+  "threads",
+  "thread",
+  "launch",
+  "send",
+  "compact",
+  "interrupt",
+  "stop",
+]);
 
 async function main() {
   let parsed;
@@ -45,8 +59,32 @@ async function main() {
   const cmd = parsed.positional[0];
   const { flags, values } = parsed;
 
+  if (WATCHER_COMMANDS.has(cmd)) ensureWatcherRunning();
+
   try {
     switch (cmd) {
+      case "watch": {
+        if (flags.run) {
+          await runWatcher();
+          break;
+        }
+        if (flags.stop) {
+          printJson({ ok: true, ...stopWatcher() });
+          break;
+        }
+        if (flags.status) {
+          printJson({ ok: true, ...watcherStatus() });
+          break;
+        }
+        const started = ensureWatcherRunning({ force: true });
+        if (started.started) await new Promise((r) => setTimeout(r, 1500));
+        printJson({ ok: true, ensure: started, ...watcherStatus() });
+        break;
+      }
+      case "notify": {
+        printJson(await runNotifyCommand(parsed.positional[1], { values, flags }));
+        break;
+      }
       case "auth": {
         const bot = values.bot;
         if (!bot) fail("auth requires --bot <name>");

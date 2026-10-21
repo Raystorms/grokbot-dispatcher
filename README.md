@@ -176,6 +176,46 @@ Stops the thread’s **provider session(s)** by dispatching `provider-session.de
 .\t3bot.ps1 stop --bot GuideBot --thread th_abc
 ```
 
+### `watch [--status | --stop]` — wake bots when their threads settle
+
+A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.t3/bots/<bot>.threads.json`):
+
+- finishes a turn (`completed`),
+- ends in `failed`, `interrupted`, `cancelled` or `rolled_back`,
+- or stops on a pending approval (`approval-pending`).
+
+Payload (ids and status only, never thread content):
+
+```json
+{"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"completed","at":"2026-10-21T08:00:00.000Z"}
+```
+
+**Lazy start, not at system startup.** `projects`, `threads`, `thread`, `launch`, `send`, `compact`, `interrupt` and `stop` check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit). After a `git pull`, the next command replaces a watcher running old code.
+
+- `watch` — start it if needed and print status.
+- `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
+- `watch --stop` — stop it (the next command starts it again).
+
+**How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` on start and every 60 s (10 s while the stream is down) as a safety net.
+
+**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>` or `approval:<requestId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. The very first start only records current states (no flood of old completions). A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
+
+**Delivery:** up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll; a 4xx rejection (e.g. 401) is logged and not resent.
+
+**Log:** `~/.t3/bots/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content).
+
+### `notify set --bot <name> [--header <name>]`
+
+Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). The key is sent verbatim in the `Authorization` header by default, so paste it exactly as the panel shows it (e.g. including `Bearer `). `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key.
+
+```powershell
+.\t3bot.ps1 notify set --bot CoreBot
+```
+
+- `notify list` — configured bots (URL host and header name only).
+- `notify remove --bot <name>`
+- `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state; `--dry-run` prints it without sending, otherwise POSTs it once.
+
 ### `usage`
 
 Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per account. Reports which **Codex** account has the highest minimum remaining % across windows.
@@ -190,7 +230,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover argv parsing, launch payload shape, manifest validation, thread compact guards, and worktree safety/planning with **mocked** git/HTTP (no live T3).
+Unit tests cover notify state/dedupe/catch-up, webhook config parsing and delivery retries, argv parsing, launch payload shape, manifest validation, thread compact guards, and worktree safety/planning with **mocked** git/HTTP (no live T3).
 
 ## Verified vs inferred (no live T3 in CI)
 
@@ -202,6 +242,7 @@ Unit tests cover argv parsing, launch payload shape, manifest validation, thread
 | `compact` via `message.dispatch` text `/compact` → adapter `compactThread` (no `OrchestrationV2Command` compact type) | **Verified** against `RunExecutionService.ts`, `ClaudeAdapterV2.ts`, `CodexAdapterV2.ts` @ `81493efb` |
 | `runtimeMode` default `auto`, refuse `full-access` without flag | **Enforced** per skill + `DEFAULT_RUNTIME_MODE` in contracts |
 | Provider cache paths `~/.t3/caches/<instanceId>.json` | **Verified** in `providerStatusCache.ts` |
+| `orchestration.subscribeShell` stream + `OrchestrationV2ThreadShell` fields (`status`, `latestRunId`, `pendingRuntimeRequest`) | **Verified** against `packages/contracts/src/orchestrationV2.ts` @ `81493efb` and tag `v0.1.0` |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |
 | WebSocket success on a real Windows T3 desktop | **Not tested here** — run `auth` + `launch` once on your machine |
 
