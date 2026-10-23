@@ -423,10 +423,17 @@ describe("review fixes: stall and result", () => {
   });
 
   it("the result lookup as a whole is bounded, ticket request included", async () => {
-    const started = Date.now();
-    await assert.rejects(withTimeout(new Promise(() => {}), 50, "result lookup timed out"), /result lookup timed out/);
-    assert.ok(Date.now() - started < 2000);
-    assert.equal(await withTimeout(Promise.resolve(7), 50), 7);
+    // withTimeout's timer is unref'd (it must not keep the CLI alive), so with a promise that never settles
+    // and nothing else open, Node sees an empty loop and cancels the test; hold the loop open like a socket does.
+    const keepAlive = setInterval(() => {}, 1000);
+    try {
+      const started = Date.now();
+      await assert.rejects(withTimeout(new Promise(() => {}), 50, "result lookup timed out"), /result lookup timed out/);
+      assert.ok(Date.now() - started < 2000);
+      assert.equal(await withTimeout(Promise.resolve(7), 50), 7);
+    } finally {
+      clearInterval(keepAlive);
+    }
   });
 
   it("redacts env-style secrets, URL credentials, auth headers and private keys from the message and the error", () => {

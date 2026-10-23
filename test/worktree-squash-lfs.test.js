@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assertSafeToReuseWithDefault, explainBotWorktrees, planBotWorktree } from "../lib/worktree.js";
@@ -9,6 +9,9 @@ import { detectSquashMerge, executeWorktreePlan, isSquashMergedInto, isUpstreamG
 import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/worktree-options.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 import { consumeWorktreeClaim } from "../lib/worktree-claims.js";
+
+/** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
+const real = (p) => realpathSync.native(p);
 
 const win = { caseInsensitive: true };
 const WT1 = "C:\\dev\\myrepo-wt-grok-1";
@@ -203,19 +206,19 @@ describe("skip LFS with real git-lfs", { skip: !hasGitLfs() && "git-lfs not inst
       assert.equal(isPointer(skip.path), true);
 
       const normal = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "b" }, {});
-      assert.notEqual(path.resolve(normal.path), path.resolve(skip.path));
+      assert.notEqual(real(normal.path), real(skip.path));
       assert.equal(isPointer(normal.path), false);
 
       // Release the claims, then a skip-LFS request reuses the skip-LFS worktree.
       for (const p of [skip.path, normal.path]) consumeWorktreeClaim("lfs", p);
       const again = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "c", skipLfs: true }, {});
       assert.equal(again.action, "reuse");
-      assert.equal(path.resolve(again.path), path.resolve(skip.path));
+      assert.equal(real(again.path), real(skip.path));
       assert.equal(isPointer(again.path), true);
       consumeWorktreeClaim("lfs", again.path);
       // A normal request never takes the skip-LFS one.
       const normal2 = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "d" }, {});
-      assert.equal(path.resolve(normal2.path), path.resolve(normal.path));
+      assert.equal(real(normal2.path), real(normal.path));
       assert.equal(isPointer(normal2.path), false);
     });
   });
@@ -280,7 +283,7 @@ describe("squash-merge detection (real git)", () => {
         { findMergedPullRequest: () => null },
       );
       assert.equal(out.action, "reuse");
-      assert.equal(path.resolve(out.path), path.resolve(wt));
+      assert.equal(real(out.path), real(wt));
       assert.deepEqual(out.reusedSquashMerged, { via: "upstream-deleted" });
       assert.equal(git(wt, "branch", "--show-current"), "feature/next");
     } finally {

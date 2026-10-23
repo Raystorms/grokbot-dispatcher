@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,9 +15,12 @@ import {
 } from "../lib/t3-client.js";
 import { fetchWebSocketTicket, orchestrationRpc } from "../lib/ws-rpc.js";
 import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/launch.js";
-import { planBotWorktree } from "../lib/worktree.js";
+import { normalizePathNative, pathsEqual, planBotWorktree } from "../lib/worktree.js";
 import { resolveBusyWorktreePaths } from "../lib/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
+
+/** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
+const real = (p) => realpathSync.native(p);
 
 const CLI = fileURLToPath(new URL("../bin/t3bot.mjs", import.meta.url));
 const serverRuntime = { baseUrl: "http://t3.test" };
@@ -341,8 +344,10 @@ describe("retrying worktree preparation for the same branch", () => {
   it("a non-resumable case still plans what it did before (a second worktree with -b)", () => {
     const plan = planBotWorktree(resumeInput({ threadPaths: new Set([WT1]) }));
     assert.equal(plan.action, "create");
-    assert.equal(plan.path, WT2);
-    assert.deepEqual(plan.steps[0].args, ["add", WT2, "-b", "feature/x", "origin/main"]);
+    // Planned paths are native to the platform (backslashes only on Windows).
+    const wt2 = normalizePathNative("C:/dev/game-wt-grok-2");
+    assert.equal(plan.path, wt2);
+    assert.deepEqual(plan.steps[0].args, ["add", wt2, "-b", "feature/x", "origin/main"]);
   });
 });
 
@@ -452,7 +457,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(first.code, 1, first.stdout + first.stderr);
       assert.equal(first.json.ok, false);
       const wtPath = first.json.worktreePath;
-      assert.equal(path.resolve(wtPath), path.resolve(path.join(root, "game-wt-grok-1")));
+      assert.equal(real(wtPath), real(path.join(root, "game-wt-grok-1")));
       assert.equal(first.json.branch, "feature/x");
       assert.equal(first.json.retry, `--worktree --worktree-path ${wtPath} --branch feature/x`);
       assert.match(first.json.error, /ticket unavailable/);
@@ -465,7 +470,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       const retry = await runCli(args, env);
       assert.equal(retry.code, 1);
       assert.doesNotMatch(retry.json.error, /already exists/);
-      assert.equal(path.resolve(retry.json.worktreePath), path.resolve(wtPath));
+      assert.equal(real(retry.json.worktreePath), real(wtPath));
       assert.equal(retry.json.branch, "feature/x");
       // Nothing was cleaned or reset.
       assert.equal(readFileSync(path.join(wtPath, "Big.fbx"), "utf8"), "binary changed by checkout\n");
@@ -513,7 +518,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
       ).catch((e) => e);
       assert.match(err.message, /^claims file is not valid JSON\. t3bot had prepared worktree /);
       const wt = path.join(root, "game-wt-grok-1");
-      assert.equal(path.resolve(err.preparedWorktree.worktreePath), path.resolve(wt));
+      assert.equal(real(err.preparedWorktree.worktreePath), real(wt));
       assert.equal(err.preparedWorktree.branch, "feature/x");
       assert.match(err.preparedWorktree.retry, /^--worktree --worktree-path .+ --branch feature\/x$/);
       assert.equal(git(wt, "branch", "--show-current"), "feature/x");
@@ -591,9 +596,22 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       assert.match(out.json.warnings.join(" "), /answer was lost .* created thread created/);
       const log = JSON.parse(readFileSync(path.join(t3, "bots", "grok.threads.json"), "utf8"));
       const records = Array.isArray(log) ? log : log.threads;
-      assert.ok(records.some((r) => r.threadId === "created" && path.resolve(r.worktreePath) === path.resolve(wt)));
+      assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
       server.close();
     }
+  });
+});
+
+describe("worktree paths compare through symlinks", { skip: process.platform === "win32" }, () => {
+  it("a path under a symlinked directory equals the real path git reports, existing or not yet created", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "t3bot-link-"));
+    const realDir = path.join(root, "real");
+    mkdirSync(path.join(realDir, "game-wt-grok-1"), { recursive: true });
+    const link = path.join(root, "link");
+    symlinkSync(realDir, link);
+    assert.equal(pathsEqual(path.join(link, "game-wt-grok-1"), path.join(realDir, "game-wt-grok-1")), true);
+    assert.equal(pathsEqual(path.join(link, "game-wt-grok-2"), path.join(realDir, "game-wt-grok-2")), true);
+    assert.equal(pathsEqual(path.join(link, "game-wt-grok-1"), path.join(realDir, "game-wt-grok-2")), false);
   });
 });
