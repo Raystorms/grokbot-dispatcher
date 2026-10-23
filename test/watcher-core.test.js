@@ -96,7 +96,8 @@ describe("watcher core: first run and catch-up", () => {
     const { core, persists } = setup({ baseline: true });
     core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
     await core.evaluate();
-    assert.equal(persists(), 1);
+    // The baseline, and the running thread's run (busyRuns).
+    assert.equal(persists(), 2);
   });
 
   it("catches up on archived threads that finished while down", async () => {

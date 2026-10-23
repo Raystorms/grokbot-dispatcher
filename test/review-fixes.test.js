@@ -7,6 +7,7 @@ import { breakStaleLock, withFileLock } from "../lib/json-store.js";
 import { setBotNotifyConfig } from "../lib/notify-config.js";
 import { updateTakeover } from "../lib/takeover.js";
 import { redactSecrets } from "../lib/output.js";
+import { readNotifyState, writeNotifyState } from "../lib/notify-state.js";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
 
 const tmp = () => mkdtempSync(path.join(tmpdir(), "t3bot-review-"));
@@ -69,15 +70,17 @@ const flush = async () => {
 };
 const shell = (o = {}) => ({ id: "a", projectId: "p", title: "T", status: "completed", latestRunId: "r6", activeRunId: null, latestRunCompletedAt: at(0), pendingRuntimeRequest: null, ...o });
 
-function setup() {
+/** With `file`: the state is read from and written to that state file, as the real watcher does. */
+function setup(saved, { file } = {}) {
   const clock = { now: Date.parse(at(0)) };
   const posts = [];
   const timers = [];
   const env = { runs: [], readAt: null, hold: null, onPost: null };
-  const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
+  const state = file ? readNotifyState({ stateFile: file }).state : (saved ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} });
+  if (file && !state.createdAt) state.createdAt = "2026-10-21T07:00:00.000Z";
   const core = createWatcherCore({
     state,
-    persist: () => {},
+    persist: file ? () => writeNotifyState(state, { stateFile: file }) : () => {},
     readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
     post: async (_e, payload) => {
@@ -125,6 +128,293 @@ describe("watcher review fixes", () => {
     core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunCompletedAt: null, pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: at(3) } }) }]);
     await core.evaluate();
     assert.deepEqual(posts.map((p) => p.status), ["question-pending"]);
+  });
+
+  it("a long run that finishes after a later run's cancelled wake still sends its completion, once", async () => {
+    // Seen live: run 2 kept going while follow-ups queued behind it were cancelled (the last, run 5,
+    // was sent as `cancelled`); then run 2 resumed and finished. Its completion is news, not stale.
+    const { core, posts, env, tick } = setup();
+    const r2 = "run:x:ordinal:2";
+    const r5 = "run:x:ordinal:5";
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: r2, activeRunId: r2, latestRunCompletedAt: null })] });
+    await core.evaluate();
+    env.runs = [{ id: r2, status: "running" }];
+    // Interrupted: the queued follow-up is cancelled and nothing shows as running.
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "cancelled", latestRunId: r5, activeRunId: null, latestRunCompletedAt: at(60_000) }) }]);
+    await core.evaluate();
+    await tick(0);
+    assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
+    // Run 2 resumes by itself and finishes after the cancelled wake went out.
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "cancelled", latestRunId: r5, activeRunId: r2, latestRunCompletedAt: at(60_000) }) }]);
+    await core.evaluate();
+    env.runs = [{ id: r2, status: "completed", completedAt: at(10 * 60_000) }];
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 4, thread: shell({ status: "cancelled", latestRunId: r5, activeRunId: null, latestRunCompletedAt: at(60_000) }) }]);
+    await core.evaluate();
+    await tick(0);
+    await core.evaluate();
+    await tick(0);
+    assert.deepEqual(posts.map((p) => [p.status, p.at]), [["cancelled", at(60_000)], ["completed", at(10 * 60_000)]]);
+    // Run 5's record stays: neither wake goes out again.
+    await tick(10 * 60_000);
+    await core.evaluate();
+    await tick(0);
+    assert.equal(posts.length, 2);
+  });
+
+  describe("a completion next to later follow-ups cancelled before they started (thread f00dcafe)", () => {
+    const r9 = "run:x:ordinal:9";
+    const r10 = "run:x:ordinal:10";
+    const r11 = "run:x:ordinal:11";
+    /** Run 9 runs; follow-ups 10 and 11 are queued behind it and cancelled unstarted (each sent as `cancelled`). */
+    async function cancelledFollowUps({ core, posts, env, tick }) {
+      core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: r9, activeRunId: r9, latestRunStartedAt: at(0), latestRunCompletedAt: null })] });
+      await core.evaluate();
+      env.runs = [{ id: r9, status: "running" }];
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "cancelled", latestRunId: r10, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(60_000) }) }]);
+      await core.evaluate();
+      await tick(0);
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(120_000) }) }]);
+      await core.evaluate();
+      await tick(0);
+      assert.deepEqual(posts.map((p) => p.status), ["cancelled", "cancelled"]);
+    }
+    const finish = async ({ core, env, tick }, completedAt) => {
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 4, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(120_000) }) }]);
+      await core.evaluate();
+      env.runs = [{ id: r9, status: "completed", completedAt }];
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 5, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(120_000) }) }]);
+      for (let i = 0; i < 3; i++) {
+        await core.evaluate();
+        await tick(0);
+      }
+    };
+
+    it("run 9's completion goes out, and the thread's recorded state is the completion, not the cancel", async () => {
+      const s = setup();
+      await cancelledFollowUps(s);
+      await finish(s, at(30 * 60_000));
+      assert.deepEqual(s.posts.map((p) => [p.status, p.at]).slice(2), [["completed", at(30 * 60_000)]]);
+      assert.equal(s.state.threads.a.key, `completed:${r9}`);
+      assert.equal(s.state.threads.a.status, "completed");
+      assert.equal(s.state.threads.a.covers, `cancelled:${r11}`);
+      // Neither the cancel nor the completion goes out again.
+      await s.tick(30 * 60_000);
+      await s.core.evaluate();
+      await s.tick(0);
+      assert.equal(s.posts.length, 3);
+    });
+
+    it("also when run 9 ended before the cancel's wake went out (an unstarted run never supersedes a completion)", async () => {
+      const s = setup();
+      await cancelledFollowUps(s);
+      await finish(s, at(90_000));
+      assert.deepEqual(s.posts.map((p) => p.status), ["cancelled", "cancelled", "completed"]);
+      assert.equal(s.state.threads.a.key, `completed:${r9}`);
+    });
+
+    /**
+     * Run 9 goes on behind the cancelled follow-ups, the watcher hears from T3 until minute 5 and stops,
+     * then run 9 completes at minute 30 while no watcher runs. The next watcher reads the same state file.
+     */
+    async function restartAfterRun9Ends(settledAt) {
+      const file = path.join(tmp(), "notify-state.json");
+      const s = setup(null, { file });
+      await cancelledFollowUps(s);
+      s.core.applyStreamValues([{ kind: "thread.updated", sequence: 4, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(120_000) }) }]);
+      await s.core.evaluate();
+      s.clock.now = Date.parse(at(5 * 60_000));
+      s.core.applyStreamValues([{ kind: "thread.updated", sequence: 5, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(120_000) }) }]);
+      await s.core.evaluate();
+      const saved = readNotifyState({ stateFile: file }).state;
+      assert.deepEqual(saved.hiddenRuns, { a: [r9] }, "the state file keeps the run still in flight");
+      assert.equal(saved.lastSeenAt, at(5 * 60_000));
+      const next = setup(null, { file });
+      next.clock.now = Date.parse(at(60 * 60_000));
+      next.env.readAt = at(5 * 60_000); // the bot read the cancels
+      next.env.runs = [{ id: r9, status: "completed", completedAt: at(30 * 60_000) }];
+      next.core.applyHttpSnapshot({
+        snapshotSequence: 1,
+        threads: [shell({ status: "cancelled", latestRunId: r11, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(120_000), ...(settledAt ? { settledAt } : {}) })],
+      });
+      for (let i = 0; i < 3; i++) {
+        await next.core.evaluate();
+        await next.tick(0);
+      }
+      return { next, file };
+    }
+
+    it("run 9 finishing while no watcher runs still wakes the bot after the restart (through the state file)", async () => {
+      const { next, file } = await restartAfterRun9Ends();
+      assert.deepEqual(next.posts.map((p) => [p.status, p.at]), [["completed", at(30 * 60_000)]]);
+      const after = readNotifyState({ stateFile: file }).state;
+      assert.equal(after.threads.a.key, `completed:${r9}`);
+      assert.equal(after.hiddenRuns, undefined, "looked up: no longer kept");
+    });
+
+    it("also when the thread was settled before the restart: run 9's completion is its final wake", async () => {
+      const { next, file } = await restartAfterRun9Ends(at(40 * 60_000));
+      assert.deepEqual(next.posts.map((p) => [p.status, p.at, p.final]), [["completed", at(30 * 60_000), true]]);
+      const after = readNotifyState({ stateFile: file }).state;
+      assert.equal(after.threads.a.key, `completed:${r9}`);
+      assert.equal(after.finalWatch, undefined, "the final wake is decided");
+      // Nothing more goes out for it.
+      await next.tick(30 * 60_000);
+      await next.core.evaluate();
+      await next.tick(0);
+      assert.equal(next.posts.length, 1);
+    });
+
+    /**
+     * The watcher last sees run 9 running as the latest run and stops at minute 5. While no watcher runs,
+     * follow-ups 10 and 11 are queued and cancelled before they start, and run 9 completes at minute 30.
+     * The next watcher reads the same state file and only sees cancel 11.
+     */
+    async function restartAfterDowntimeFollowUps(settledAt) {
+      const file = path.join(tmp(), "notify-state.json");
+      const s = setup(null, { file });
+      const running = shell({ status: "running", latestRunId: r9, activeRunId: r9, latestRunStartedAt: at(0), latestRunCompletedAt: null });
+      s.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [running] });
+      await s.core.evaluate();
+      s.clock.now = Date.parse(at(5 * 60_000));
+      s.core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: running }]);
+      await s.core.evaluate();
+      const saved = readNotifyState({ stateFile: file }).state;
+      assert.deepEqual(saved.busyRuns, { a: r9 }, "the state file keeps the run last seen busy");
+      assert.equal(saved.hiddenRuns, undefined, "nothing hidden yet");
+      assert.equal(saved.lastSeenAt, at(5 * 60_000));
+      const next = setup(null, { file });
+      next.clock.now = Date.parse(at(60 * 60_000));
+      next.env.runs = [{ id: r9, status: "completed", completedAt: at(30 * 60_000) }];
+      next.core.applyHttpSnapshot({
+        snapshotSequence: 1,
+        threads: [shell({ status: "cancelled", latestRunId: r11, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(12 * 60_000), ...(settledAt ? { settledAt } : {}) })],
+      });
+      for (let i = 0; i < 3; i++) {
+        await next.core.evaluate();
+        await next.tick(0);
+      }
+      return { next, file };
+    }
+
+    it("a run replaced by follow-ups while no watcher ran still sends its completion after the restart (through the state file)", async () => {
+      const { next, file } = await restartAfterDowntimeFollowUps();
+      assert.deepEqual(next.posts.map((p) => [p.status, p.at]), [["completed", at(30 * 60_000)]]);
+      const after = readNotifyState({ stateFile: file }).state;
+      assert.equal(after.threads.a.key, `completed:${r9}`);
+      assert.equal(after.threads.a.covers, `cancelled:${r11}`);
+      assert.equal(after.hiddenRuns, undefined, "looked up: no longer kept");
+      assert.equal(after.busyRuns, undefined, "nothing busy any more");
+    });
+
+    it("also when the thread settled meanwhile: run 9's completion is its final wake, once", async () => {
+      const { next, file } = await restartAfterDowntimeFollowUps(at(40 * 60_000));
+      assert.deepEqual(next.posts.map((p) => [p.status, p.at, p.final]), [["completed", at(30 * 60_000), true]]);
+      const after = readNotifyState({ stateFile: file }).state;
+      assert.equal(after.threads.a.key, `completed:${r9}`);
+      assert.equal(after.finalWatch, undefined, "the final wake is decided");
+      await next.tick(30 * 60_000);
+      await next.core.evaluate();
+      await next.tick(0);
+      assert.equal(next.posts.length, 1);
+    });
+
+    it("a follow-up cancelled unstarted after run 9 completed is covered too (it supersedes nothing)", async () => {
+      const { core, posts, env, state, tick } = setup();
+      core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: r9, activeRunId: r9, latestRunStartedAt: at(0), latestRunCompletedAt: null })] });
+      await core.evaluate();
+      env.runs = [{ id: r9, status: "running" }];
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "cancelled", latestRunId: r10, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(60_000) }) }]);
+      await core.evaluate();
+      await tick(0);
+      assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
+      // Run 9 completes at minute 30; follow-up 11, queued meanwhile, is cancelled unstarted at minute 31.
+      env.runs = [{ id: r9, status: "completed", completedAt: at(30 * 60_000) }];
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(31 * 60_000) }) }]);
+      for (let i = 0; i < 4; i++) {
+        await core.evaluate();
+        await tick(0);
+      }
+      assert.deepEqual(posts.map((p) => p.status), ["cancelled", "completed"]);
+      assert.equal(state.threads.a.key, `completed:${r9}`);
+      assert.equal(state.threads.a.covers, `cancelled:${r11}`);
+    });
+
+    it("a cancel whose wake was still going out when a newer follow-up became the latest run still never supersedes run 9", async () => {
+      const { core, posts, env, state, clock, tick } = setup();
+      core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: r9, activeRunId: r9, latestRunStartedAt: at(0), latestRunCompletedAt: null })] });
+      await core.evaluate();
+      env.runs = [{ id: r9, status: "running" }];
+      // Follow-up 10 is cancelled before it started; its wake is slow to go out.
+      let release;
+      env.hold = new Promise((r) => (release = r));
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "cancelled", latestRunId: r10, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(60_000) }) }]);
+      await core.evaluate();
+      await tick(0);
+      assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
+      // Meanwhile follow-up 11 is queued behind run 9: the latest run by the time cancel 10 is recorded.
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "queued", latestRunId: r11, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: null }) }]);
+      await core.evaluate();
+      clock.now = Date.parse(at(2 * 60_000));
+      env.hold = null;
+      release();
+      await tick(0);
+      assert.equal(state.threads.a.key, `cancelled:${r10}`);
+      assert.equal(state.threads.a.unstarted, true, "decided when the wake was planned");
+      // Run 9 completed at 90s, before cancel 10's wake went out, and follow-up 11 starts.
+      env.runs = [{ id: r9, status: "completed", completedAt: at(90_000) }];
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 4, thread: shell({ status: "running", latestRunId: r11, activeRunId: r11, latestRunStartedAt: at(100_000), latestRunCompletedAt: null }) }]);
+      for (let i = 0; i < 4; i++) {
+        await core.evaluate();
+        await tick(0);
+      }
+      assert.deepEqual(posts.map((p) => [p.status, p.at]), [["cancelled", at(60_000)], ["completed", at(90_000)]]);
+      assert.equal(state.threads.a.key, `completed:${r9}`);
+      assert.equal(state.threads.a.covers, `cancelled:${r10}`);
+    });
+
+    it("a third follow-up cancelled unstarted before run 9 ends is covered too: the thread ends on the completion", async () => {
+      const { core, posts, env, state, tick } = setup();
+      core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: r9, activeRunId: r9, latestRunStartedAt: at(0), latestRunCompletedAt: null })] });
+      await core.evaluate();
+      env.runs = [{ id: r9, status: "running" }];
+      // Follow-up 10 is queued behind run 9 and cancelled before it started: sent as `cancelled`.
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "cancelled", latestRunId: r10, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(60_000) }) }]);
+      await core.evaluate();
+      await tick(0);
+      assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
+      // Follow-up 11 the same, then run 9 ends; both show in the same update.
+      env.runs = [{ id: r9, status: "completed", completedAt: at(30 * 60_000) }];
+      core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(20 * 60_000) }) }]);
+      for (let i = 0; i < 4; i++) {
+        await core.evaluate();
+        await tick(0);
+      }
+      assert.deepEqual(posts.map((p) => p.status), ["cancelled", "completed"]);
+      assert.equal(state.threads.a.key, `completed:${r9}`);
+      assert.equal(state.threads.a.covers, `cancelled:${r11}`);
+    });
+  });
+
+  it("a hidden run that ended before a later run's state went out is still dropped", async () => {
+    const { core, posts, env, tick } = setup();
+    const r2 = "run:x:ordinal:2";
+    const r5 = "run:x:ordinal:5";
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: r2, activeRunId: r2, latestRunCompletedAt: null })] });
+    await core.evaluate();
+    env.runs = [{ id: r2, status: "running" }];
+    await tick(2 * 60_000);
+    // Run 5 started (it ran, then was cancelled): a later turn of its own, unlike a queued follow-up cancelled unstarted.
+    core.applyStreamValues([
+      { kind: "thread.updated", sequence: 2, thread: shell({ status: "cancelled", latestRunId: r5, activeRunId: null, latestRunStartedAt: at(40_000), latestRunCompletedAt: at(60_000) }) },
+    ]);
+    await core.evaluate();
+    await tick(0);
+    // The projection only now shows run 2's end, which came before run 5's wake.
+    env.runs = [{ id: r2, status: "completed", completedAt: at(30_000) }];
+    await tick(60_000);
+    await core.evaluate();
+    await tick(0);
+    assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
   });
 
   it("keeps a hidden run that hasn't started yet and sends its end once it has one", async () => {

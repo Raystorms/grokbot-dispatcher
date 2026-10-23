@@ -19,6 +19,7 @@ import {
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
 import { consumeWorktreeClaim } from "../lib/worktree-claims.js";
 import { assertBotMayUseThread } from "../lib/thread-access.js";
+import { resolveThreadId } from "../lib/thread-id.js";
 import {
   interruptThreadTurn,
   sendThreadFollowUp,
@@ -131,12 +132,20 @@ function recordCreatedThread(threadId, what, fn) {
   }
 }
 
+/**
+ * The full thread id for a --thread value (or the id positional): a short one (`f00dcafe`) is resolved
+ * from the bot's registry, else T3's threads, the same way for every command (see resolveThreadId).
+ */
+function fullThreadId(raw, bot) {
+  return resolveThreadId(raw, { botName: bot, fetchShell: async () => getShellSnapshot((await resolveToken({ botName: bot })).token) });
+}
+
 /** --bot and --thread (or the thread id as the first positional) for thread commands. */
-function botAndThread(cmd, parsed) {
+async function botAndThread(cmd, parsed) {
   const bot = parsed.values.bot;
-  const threadId = parsed.values.thread ?? parsed.positional[1];
-  if (!bot || !threadId) fail(`${cmd} requires --bot <name> and --thread <id>`);
-  return { bot, threadId };
+  const raw = parsed.values.thread ?? parsed.positional[1];
+  if (!bot || !raw) fail(`${cmd} requires --bot <name> and --thread <id>`);
+  return { bot, threadId: await fullThreadId(raw, bot) };
 }
 
 async function main() {
@@ -247,8 +256,8 @@ async function main() {
         break;
       }
       case "thread": {
-        const threadId = parsed.positional[1];
-        if (!threadId) fail("thread requires <id>");
+        if (!parsed.positional[1]) fail("thread requires <id>");
+        const threadId = await fullThreadId(parsed.positional[1], values.bot);
         const { token } = await resolveToken({ botName: values.bot });
         const detail = await getThreadSnapshot(token, threadId);
         printJson({ ok: true, threadId, snapshot: detail });
@@ -443,8 +452,8 @@ async function main() {
       }
       case "compact": {
         const bot = values.bot;
-        const threadId = values.thread;
-        if (!bot || !threadId) fail("compact requires --bot <name> and --thread <id>");
+        if (!bot || !values.thread) fail("compact requires --bot <name> and --thread <id>");
+        const threadId = await fullThreadId(values.thread, bot);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const result = await compactThreadContext(token, threadId, {
@@ -457,8 +466,8 @@ async function main() {
       }
       case "send": {
         const bot = values.bot;
-        const threadId = values.thread;
-        if (!bot || !threadId) fail("send requires --bot <name> and --thread <id>");
+        if (!bot || !values.thread) fail("send requires --bot <name> and --thread <id>");
+        const threadId = await fullThreadId(values.thread, bot);
         assertBotMayUseThread(bot, threadId, flags);
         const promptText = readPromptForCommand(values, "send");
         const attachments = inspectAttachmentPaths(parsed.lists.attach ?? []);
@@ -494,8 +503,8 @@ async function main() {
       }
       case "interrupt": {
         const bot = values.bot;
-        const threadId = values.thread;
-        if (!bot || !threadId) fail("interrupt requires --bot <name> and --thread <id>");
+        if (!bot || !values.thread) fail("interrupt requires --bot <name> and --thread <id>");
+        const threadId = await fullThreadId(values.thread, bot);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const result = await interruptThreadTurn(token, threadId);
@@ -504,8 +513,8 @@ async function main() {
       }
       case "stop": {
         const bot = values.bot;
-        const threadId = values.thread;
-        if (!bot || !threadId) fail("stop requires --bot <name> and --thread <id>");
+        if (!bot || !values.thread) fail("stop requires --bot <name> and --thread <id>");
+        const threadId = await fullThreadId(values.thread, bot);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const result = await stopThreadProviderSessions(token, threadId);
@@ -514,9 +523,9 @@ async function main() {
       }
       case "read": {
         // Reading changes nothing in T3, so it works on any thread (no ownership check).
-        const threadId = values.thread ?? parsed.positional[1];
         const bot = values.bot;
-        if (!bot || !threadId) fail("read requires a thread id and --bot <name> (read <id> --bot <name>)");
+        if (!bot || !(values.thread ?? parsed.positional[1])) fail("read requires a thread id and --bot <name> (read <id> --bot <name>)");
+        const threadId = await fullThreadId(values.thread ?? parsed.positional[1], bot);
         if (values.last !== undefined && flags.all) fail("use only one of --last or --all");
         const last = parseLast(values.last);
         const { token } = await resolveToken({ botName: bot });
@@ -543,7 +552,7 @@ async function main() {
       case "handback": {
         // takeover: the user has the thread; notifications stay held (settling still ends tracking).
         // handback: the bot has it again; the watcher resumes from the current state, no replay.
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         const now = new Date().toISOString();
         const entry = updateTakeover(threadId, (prev) =>
@@ -558,7 +567,7 @@ async function main() {
       case "unsettle":
       case "archive":
       case "unarchive": {
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const result = await dispatchSimple(token, SIMPLE_THREAD_COMMANDS[cmd](threadId));
@@ -566,7 +575,7 @@ async function main() {
         break;
       }
       case "rename": {
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         // The bot's own threads keep the "<bot> · " prefix; a thread renamed with --any-thread does not get it.
         const own = readThreadLog(bot).some((r) => r.threadId === threadId);
@@ -579,7 +588,7 @@ async function main() {
       case "fork": {
         // --run is the watcher's yes/no flag; a run id given that way would be silently dropped.
         if (flags.run) fail("fork takes the run as --from-run <runId>");
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const shell = await getShellSnapshot(token);
@@ -612,7 +621,7 @@ async function main() {
         break;
       }
       case "model": {
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         if (!values.model) fail("model requires --model <id> (and --instance <id> to change provider)");
         const { token } = await resolveToken({ botName: bot });
@@ -633,7 +642,7 @@ async function main() {
         break;
       }
       case "answer": {
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const result = await answerThreadQuestion(token, {
@@ -647,7 +656,7 @@ async function main() {
         break;
       }
       case "approve": {
-        const { bot, threadId } = botAndThread(cmd, parsed);
+        const { bot, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         const { token } = await resolveToken({ botName: bot });
         const result = await respondToApproval(token, {

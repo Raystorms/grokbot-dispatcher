@@ -81,7 +81,8 @@ function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, n
       return respond ? respond(payload, posts.length) : { ok: true, status: 200, attempts: 1 };
     },
     log: (event, fields) => logs.push({ event, ...fields }),
-    ...(now ? { now } : {}),
+    // A fixed clock unless the test brings one: the fixtures' dates must not age into idle reminders.
+    now: now ?? (() => Date.parse("2026-10-21T09:00:00.000Z")),
     fetchProjection: async () => {
       if (holder.fetchGate) await holder.fetchGate;
       return holder.projection;

@@ -43,15 +43,15 @@ describe("deriveNotifyState", () => {
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }, SUBAGENT] }), soon), null);
     // Released when the task is gone, and never held for tasks that don't hand a result back.
     for (const pendingBackgroundTasks of [[], undefined, null, [{ kind: "command", taskId: "c" }], [{ kind: "monitor", taskId: "pull-request-watch:1" }]]) {
-      assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks }))?.key, "completed:run_1");
+      assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks }), soon)?.key, "completed:run_1");
     }
     // Only a completed run waits: a failure or an interrupt is not followed by the task's result.
     for (const status of ["failed", "interrupted", "cancelled"]) {
-      assert.equal(deriveNotifyState(shellThread({ status, pendingBackgroundTasks: [SUBAGENT] }))?.key, `${status}:run_1`);
+      assert.equal(deriveNotifyState(shellThread({ status, pendingBackgroundTasks: [SUBAGENT] }), soon)?.key, `${status}:run_1`);
     }
     // The handback path can still see the held state.
     assert.equal(
-      deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), Date.now(), { ignoreDelegatedHold: true })?.key,
+      deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon, { ignoreDelegatedHold: true })?.key,
       "completed:run_1",
     );
     assert.equal(hasDelegatedTaskPending({ pendingBackgroundTasks: [SUBAGENT] }), true);
@@ -75,6 +75,7 @@ describe("deriveNotifyState", () => {
   it("keys terminal states by run id", () => {
     const d = deriveNotifyState(
       shellThread({ status: "completed", latestRunCompletedAt: "2026-10-21T07:00:00.000Z" }),
+      Date.parse("2026-10-21T08:00:00.000Z"),
     );
     assert.deepEqual(d, { status: "completed", key: "completed:run_1", at: "2026-10-21T07:00:00.000Z" });
     assert.equal(deriveNotifyState(shellThread({ status: "failed" })).key, "failed:run_1");
@@ -246,7 +247,7 @@ describe("planNotifications", () => {
     const live = new Map([
       ["th_1", shellThread({ status: "completed", latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })],
     ]);
-    const args = { tracked, liveById: live, state: { threads: {} }, baseline: false, isConfigured: yes };
+    const args = { tracked, liveById: live, state: { threads: {} }, baseline: false, isConfigured: yes, nowIso: "2026-10-21T08:00:00.000Z" };
     const old = planNotifications({ ...args, notBefore: "2026-10-21T07:00:00.000Z" });
     assert.equal(old.send.length, 0);
     assert.equal(old.record.th_1.outcome, "baseline");
