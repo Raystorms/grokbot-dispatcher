@@ -408,7 +408,44 @@ Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the 
 - `result.error`: on error and interrupt wakes, T3's `lastError` for the thread, redacted and cut to 500 characters.
 - `result.partial: true`: the thread projection couldn't be read within about 15 s (the whole lookup, ticket request included), so the block has only the branch, commit, PR URLs from T3 and the error. The wake is sent anyway; it never waits on the result.
 
-The whole payload stays under about 15 KB, or about 20 KB with a `jobs` list (each `cmd` is also cut to 600 bytes as sent). The result is built just before the POST, and the thread is checked again afterwards, so a thread settled meanwhile still gets nothing. The last sent payload (with its result) is kept in `notify-state.json` for re-sends. `watch.log` never contains it.
+**Usage left: `usage`.** Every POST the watcher sends (each wake, re-send and `user-stepped-in`) and `notify test` carries a `usage` block with the usage left on each T3 provider instance, the same numbers `t3bot usage` shows, so a bot can gate launches and pace its threads without a separate usage routine:
+
+```json
+"usage": {
+  "at": "2026-10-23T21:41:34.163Z",
+  "claude": {
+    "claudeAgent_secondary": {
+      "name": "Secondary", "email": "me@example.com", "checkedAt": "2026-10-23T21:40:14.000Z", "minPercentLeft": 72,
+      "windows": [
+        { "id": "five_hour", "label": "Session", "kind": "session", "percentLeft": 72, "resetsAt": "2026-10-24T01:30:00.232Z" },
+        { "id": "seven_day_fable", "label": "Weekly · Fable", "kind": "weekly", "percentLeft": 100, "resetsAt": "2026-10-27T01:00:00.000Z" }
+      ]
+    }
+  },
+  "codex": {
+    "codex": {
+      "name": "Codex-Main", "checkedAt": "2026-10-23T21:38:32.059Z", "minPercentLeft": 96,
+      "windows": [
+        { "id": "primary", "label": "Session", "kind": "session", "percentLeft": 96, "resetsAt": "2026-10-23T23:11:24.000Z" },
+        { "id": "secondary", "label": "Weekly", "kind": "weekly", "percentLeft": 99, "resetsAt": "2026-10-30T18:11:24.000Z" }
+      ]
+    }
+  },
+  "self": { "instanceId": "claudeAgent_secondary", "provider": "claude" }
+}
+```
+
+- `usage.at`: when the numbers were read (ISO 8601 UTC).
+- `usage.claude`, `usage.codex`: one entry per instance with known limits, keyed by its T3 `instanceId` (the same ids as `launch --instance`). An instance whose limits T3 can't read (`unsupported`, signed out, no cache) is left out, and so is a whole provider with none: a missing `codex` means no Codex usage is known, never 100 %. Any other driver that reports limits appears under its driver id.
+- Per instance: `name` (T3 display name), `email` (only when T3 has one, as in `t3bot usage`), `checkedAt` (when T3 last fetched the limits; `null` if unknown), `minPercentLeft` (the lowest `percentLeft` of all its current windows, `null` if none is current), `windows` (at most 4; when an instance has more, the ones with the least left are kept, in their original order).
+- Per window: `id`, `label`, `kind` (`session`, `weekly`, `monthly`, …), `percentLeft` (0–100, `100 − usedPercent` rounded, as `t3bot usage`'s `remainingPercent`), `resetsAt` (ISO 8601 UTC, `null` if unknown), and `expired: true` when `resetsAt` has already passed: its numbers predate the reset, so it is not counted in `minPercentLeft`.
+- `usage.self`: the instance this thread runs on (`instanceId`) and the key it is listed under (`provider`; `null` when that instance reports no limits). `self` itself is `null` when the thread's instance is unknown. Read `usage[self.provider][self.instanceId]` first.
+- `usage.more`: how many instances were left out to keep the block under 4 KB (at most 16 instances, text cut to 60 characters). The thread's own instance is always kept.
+- `usage.error`: instead of the instance entries when the caches couldn't be read: `"timeout"` (slower than 1.5 s) or `"unavailable"`. The wake is sent anyway; it never waits longer for usage.
+
+The numbers come from T3's provider caches (`~/.t3/caches/<instanceId>.json`), read asynchronously and reused for 30 s across wakes; a slow read that finishes after its wake fills the cache for the next one, and one still going after 30 s is abandoned for a fresh read. Usage is read before a wake's last checks, so a thread settled, handed back or paused while it was read gets nothing. Nothing else from those files is copied: no tokens, keys or auth details beyond the email `t3bot usage` already shows. `usage` is added as each POST goes out, so it is not stored with the payload in `notify-state.json` and a re-send carries fresh numbers. `watch --dry-run` logs payloads without it.
+
+The whole payload stays under about 15 KB plus at most 4 KB of `usage`, or about 20 KB with a `jobs` list (each `cmd` is also cut to 600 bytes as sent). The result is built just before the POST, and the thread is checked again afterwards, so a thread settled meanwhile still gets nothing. The last sent payload (with its result) is kept in `notify-state.json` for re-sends. `watch.log` never contains it.
 
 A re-sent wake (see **Unread wakes are re-sent** below) carries the same fields, result included, plus `"resend": 1` … `6`.
 
@@ -443,11 +480,11 @@ Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user
 - `notify list` — configured bots (URL host and header name only) and the user name.
 - `notify user --name <name>` — the name used in "<name> stepped in".
 - `notify remove --bot <name>`
-- `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state, `result` block included (same stall window as the watcher); `--dry-run` prints it without sending, otherwise POSTs it once.
+- `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state, `result` and `usage` blocks included (same stall window as the watcher); `--dry-run` prints it without sending, otherwise POSTs it once.
 
 ### `usage`
 
-Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per account. Reports which **Codex** account has the highest minimum remaining % across windows.
+Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per account. Reports which **Codex** account has the highest minimum remaining % across windows. Every wake carries the same numbers in its `usage` block (see **Usage left** under `watch`).
 
 ```powershell
 .\t3bot.ps1 usage
@@ -459,7 +496,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task, the `stalled` wake after the stall window and its config, catch-up after a restart, the completed wake held for background jobs and which processes count, the `job-running` cap and its config, the `stalled` wake for a turn left without one, the final wake after a restart, and the wake's `result` block: run-scoped message, truncation, byte cap, redaction, PR URLs, commit lookup, a failed lookup), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). On Windows, the process scan (working directory included) and the exit watcher (exit code) also run against a real child process. Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it). The stale keep-alive retry runs against a real server in another process while the event loop is blocked, and a failed `launch --worktree --repo-path` and its retry run end to end against a fake T3 and a real repo.
+Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task, the `stalled` wake after the stall window and its config, catch-up after a restart, the completed wake held for background jobs and which processes count, the `job-running` cap and its config, the `stalled` wake for a turn left without one, the final wake after a restart, and the wake's `result` block: run-scoped message, truncation, byte cap, redaction, PR URLs, commit lookup, a failed lookup), the wake's `usage` block (fields, expired windows, size caps, no secrets copied, the 30 s cache, the timeout and a failed read), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). On Windows, the process scan (working directory included) and the exit watcher (exit code) also run against a real child process. Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it). The stale keep-alive retry runs against a real server in another process while the event loop is blocked, and a failed `launch --worktree --repo-path` and its retry run end to end against a fake T3 and a real repo.
 
 ## Verified vs inferred (no live T3 in CI)
 
