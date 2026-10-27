@@ -2,10 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MOVED_NOTE, legacyStateFiles, migrateLegacyData } from "../lib/data-migrate.js";
+import { MIGRATION_RECORD, MOVED_NOTE, legacyStateFiles, migrateLegacyData } from "../lib/data-migrate.js";
 import { dataDir } from "../lib/paths.js";
 import { legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers, spawnWatcherDetached } from "../lib/watcher.js";
 import { cliEnv } from "./cli-env.js";
@@ -124,6 +124,10 @@ describe("data dir migration from ~/.t3/bots", () => {
     const copied = snapshot(h.to);
     const last = JSON.parse(copied["watch.last.json"]);
     delete copied["watch.last.json"];
+    // A record of the migration in the data dir.
+    const record = JSON.parse(copied[MIGRATION_RECORD]);
+    delete copied[MIGRATION_RECORD];
+    assert.deepEqual(record, { from: h.from, at: NOW.toISOString(), files: Object.keys(h.files).sort(), unsecured: [] });
     const expected = Object.fromEntries(Object.keys(h.files).sort().map((k) => [k, h.files[k]]));
     delete expected["watch.last.json"];
     assert.deepEqual(copied, expected);
@@ -172,10 +176,12 @@ describe("data dir migration from ~/.t3/bots", () => {
     const h = legacyHome({ "grok.token": "aaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbb\n", "watch.log": "x\n" }, { pid: false });
     const { result } = run(h);
     assert.equal(result.migrated, true);
-    assert.deepEqual(snapshot(h.to), h.files);
+    const copied = snapshot(h.to);
+    delete copied[MIGRATION_RECORD];
+    assert.deepEqual(copied, h.files);
   });
 
-  it("partial earlier run: an empty data dir counts as missing, and a dead run's staging folder is cleared", () => {
+  it("partial earlier run: an empty data dir counts as missing, and staging folders a dead run left (copied tokens) are removed", () => {
     const h = legacyHome();
     mkdirSync(h.to);
     const dead = `${h.to}.migrating-1-dead`;
@@ -190,8 +196,9 @@ describe("data dir migration from ~/.t3/bots", () => {
     const { result } = run(h);
     assert.equal(result.migrated, true);
     assert.equal(readFileSync(path.join(h.to, "grok.threads.json"), "utf8"), h.files["grok.threads.json"]);
-    assert.equal(existsSync(dead), false, "a staging folder older than 10 minutes is a dead run's");
-    assert.equal(existsSync(live), true, "a fresh one may belong to a migration still running");
+    // With the migration lock held, no other migration is running: every one is a dead run's.
+    assert.equal(existsSync(dead), false);
+    assert.equal(existsSync(live), false);
   });
 
   it("a failed copy leaves no data dir, no staging folder and no note; the next run starts over", () => {
@@ -259,7 +266,7 @@ describe("data dir migration from ~/.t3/bots", () => {
         return true;
       },
     });
-    assert.deepEqual(result, { migrated: false, reason: "exists", stopped: [] });
+    assert.deepEqual(result, { migrated: false, reason: "exists", stopped: [], startWatcher: false });
     assert.deepEqual(snapshot(h.to), { "winner.json": "{}" });
     assert.deepEqual(stagingLeft(h), []);
   });
@@ -277,7 +284,7 @@ describe("data dir migration from ~/.t3/bots", () => {
     }
   });
 
-  it("a failure after the old watcher was stopped keeps what it had seen where the next try copies it from", () => {
+  it("a stopped old watcher's catch-up point is kept at once, so a failure (or a killed command) doesn't lose it", () => {
     const h = legacyHome();
     const info = { ...PID_RECORD, lastPollAt: "2026-10-27T09:59:58.000Z" };
     const busy = () => {
@@ -590,14 +597,14 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.equal(JSON.parse(readFileSync(path.join(h.to, "watch.last.json"), "utf8")).pid, child.pid);
   });
 
-  it("a started watcher gets a relative GROKBOT_DISPATCHER_HOME resolved, so it uses the caller's data dir", () => {
+  it("a relative GROKBOT_DISPATCHER_HOME is taken from the home folder: every command and the watcher agree", () => {
     const prev = process.env.GROKBOT_DISPATCHER_HOME;
     process.env.GROKBOT_DISPATCHER_HOME = "botdata";
     try {
       let opts = null;
       spawnWatcherDetached({ spawn: (_exe, _args, o) => ((opts = o), { pid: 1, unref() {} }) });
-      assert.equal(opts.env.GROKBOT_DISPATCHER_HOME, path.resolve("botdata"));
-      assert.notEqual(path.resolve(opts.cwd, "botdata"), path.resolve("botdata"), "the watcher runs elsewhere");
+      assert.equal(dataDir(), path.join(homedir(), "botdata"));
+      assert.equal(opts.env.GROKBOT_DISPATCHER_HOME, path.join(homedir(), "botdata"));
     } finally {
       if (prev === undefined) delete process.env.GROKBOT_DISPATCHER_HOME;
       else process.env.GROKBOT_DISPATCHER_HOME = prev;
