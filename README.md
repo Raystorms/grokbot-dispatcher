@@ -93,7 +93,10 @@ With `--bot`: merges your local thread log (`~/.t3/bots/<bot>.threads.json`) wit
 A small view of a thread. By default it returns only the **user and assistant messages since this bot last read the thread**, plus:
 
 - `state` (the run: `running`, `completed`, `failed`, …, or `idle`), `settled`, `archived`, `model`, `instance`, `worktreePath`;
-- `waiting`: anything the thread is waiting on. A question lists its `requestId`, each question's `id`, `header`, `question` and option labels. An approval lists its `requestId`, `kind` (`command`, `file-change`, …), a short `detail` and the `decisions` it accepts.
+- `waiting`: anything the thread is waiting on. A question lists its `requestId`, each question's `id`, `header`, `question` and option labels. An approval lists its `requestId`, `kind` (`command`, `file-change`, …), a short `detail`, the `decisions` it accepts, and a risk hint: `risk` (`low`, `normal` or `high`) and `riskReasons` (see [Risk hint on approvals](#risk-hint-on-approvals));
+- `awaiting` (only when it applies): `plan-ready` when the thread proposed a plan that waits for review (T3's active proposed plan), or `asked-you` when the run is over, nothing is waiting, and the last assistant reply ends with a question (then `question` is that last line, at most 200 characters). A user message after the reply clears it;
+- `limit` (only when the latest run stopped on the account's usage limit): `resetAt` (when the limit resets, from T3's error; `null` if unknown) and `autoResume` (T3 resumes the thread then; see [`auto-resume`](#auto-resume---bot-name---thread-id---off---any-thread));
+- `pause` (only while a [low-usage pause](#low-usage-pause---pause-at) is under way): `phase` (`asked`, `compacting`, `paused`), `pauseAt`, `percentLeft` (when it was asked), `askedAt`, `resetAt`, and once `paused` also `resumeAt` and `compacted`.
 
 Options:
 
@@ -101,7 +104,7 @@ Options:
 - `--all`: every message.
 - `--steps`: also include tool steps (commands, tool calls, file edits, searches, subagents) as **one-line titles only**, never their output.
 
-**Who wrote each user message:** every user message has `from`: the bot's name when a bot sent it through t3bot, `user` when someone typed it in the T3 app (or anything else that isn't t3bot), or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so t3bot records the id of every message it sends: the launch prompt (t3bot picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.t3/bots/<bot>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's name. Messages sent before this existed show as `user`.
+**Who wrote each user message:** every user message has `from`: the bot's name when a bot sent it through t3bot (the watcher's low-usage pause messages count as the bot's), `user` when someone typed it in the T3 app (or anything else that isn't t3bot), `t3` for T3's own "Continue where you left off." after a usage limit resets, or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so t3bot records the id of every message it sends: the launch prompt (t3bot picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.t3/bots/<bot>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's name. Messages sent before this existed show as `user`.
 
 **Answered while the bot was away:** `answered` lists questions and approvals that stopped waiting since this bot's last read (at most 5, newest first): `type`, `requestId`, `status` (`answered`, `cancelled`, `expired`), `resolvedAt`, `by` (the bot that answered through t3bot, otherwise `user`), and the `decision` or `answers`. When nothing is waiting any more, `note` says so in one line, e.g. `Nothing is waiting: the question was already answered by user at 2026-10-21T09:13:35Z.` A bot woken by a `question-pending` or `approval-pending` notify should `read` first and only answer if `waiting` still lists the request.
 
@@ -143,6 +146,8 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 **Required:** `--bot`, `--project` (id, title, or workspace path), `--instance`, `--model`, `--title`, and `--prompt` or `--prompt-file`.
 
 **Optional:** `--attach <path>` (repeatable) gives the first message real attachments; see [Attachments](#attachments---attach-path).
+
+**Optional:** `--pause-at <percent>` (1–99) turns on the [low-usage pause](#low-usage-pause---pause-at) for this thread: once the usage left on its account drops below that percent, the thread is asked to wrap up, compacted, and resumed after the reset. `--pause-at off` turns it off for this thread even when the bot has a default (`notify pause-at`). Kept in the thread's record (`pauseAt`) and shown in the output; a `fork` keeps it.
 
 **Workspace:**
 
@@ -200,6 +205,24 @@ Sends a follow-up user message on an existing thread via WebSocket RPC `orchestr
 - If no turn is running: `dispatchMode: { "type": "start_immediately" }`.
 - If a turn is running and the provider supports queued messages: `dispatchMode: { "type": "queue_after_active" }`.
 - If a turn is running and the provider **cannot** queue: **error** (use `interrupt` or wait).
+
+**Where it landed: `landed`.** After the dispatch, `send` reads the thread back (for at most 3 s) and reports where the message ended up:
+
+| `landed` | Meaning |
+| --- | --- |
+| `started` | It started a new turn (`runId` is that run). |
+| `steered` | It went into the running turn (the provider took it mid-turn). |
+| `queued` | It waits behind the running turn, or behind a delegated task the thread waits on (`runId` is the queued run). |
+| `held` | It is queued but T3 holds the queue (after an `interrupt`, which holds it): it won't start until the queue is released, e.g. by a message typed in T3's app. |
+| `stuck` | T3 accepted it, but after 3 s it is queued with nothing ahead of it, or no run or message shows it. Look at the thread (`read`) before sending again. |
+| `cancelled` | Its run ended without ever starting (a queued message that was cancelled). |
+| `unknown` | The thread couldn't be read back (each read is cut off at the 3 s deadline). |
+
+```json
+{"ok":true,"threadId":"…","messageId":"…","queued":false,"followUpMode":"steer","dispatchMode":"steer_active","landed":"steered"}
+```
+
+`followUpMode` and `dispatchMode` still say what was asked of T3; `landed` says what happened.
 
 `--wait` blocks until the turn finishes and returns the same short `turn` summary as `launch --wait`; as there, the watcher doesn't wake the bot for what that summary showed. An invalid `--timeout` fails before anything is sent.
 
@@ -309,6 +332,19 @@ Known T3 limitation (seen live on this machine with Claude Haiku 4.5, Haiku 5.5 
 
 Deliberately not included: undo, checkpoint rollback, delete, pin and snooze.
 
+#### `auto-resume --bot <name> --thread <id> [--off] [--any-thread]`
+
+For a thread stopped by the account's usage limit (a `limit` wake, or `limit` in `read`): T3 resumes it by itself once the limit resets. This arms T3's own limit recovery: `thread.metadata.update` with `limitRecovery: { runId, resetAt, autoResume: true }` for the failed run and T3's reset time, the same as the "resume when the limit resets" choice in T3's app. At the reset T3 sends "Continue where you left off." to the thread (shown in `read` as `from: "t3"`; never taken for the user stepping in). The bot needs no schedule of its own. `--off` disarms it.
+
+```powershell
+.\t3bot.ps1 auto-resume --bot GuideBot --thread th_abc
+# {"ok":true,"threadId":"…","by":"t3","runId":"run:…:ordinal:4","resetAt":"2026-10-27T13:00:00.000Z","autoResume":true,"sequence":…}
+```
+
+Fails with `code: "not-limited"` when the thread's latest run did not stop on a usage limit, and `code: "no-reset-time"` when T3 has no reset time for it (then send a follow-up once the limit has reset). A thread in a [low-usage pause](#low-usage-pause---pause-at) is resumed by the watcher; `auto-resume` then reports `"by": "watcher"` with the pause and changes nothing.
+
+T3 can also arm every limited thread itself (its settings `autoResumeLimitedThreads` and `snoozeLimitedThreads`, both off by default). The `limit` wake's `autoResume` says whether a resume is armed when the wake goes out.
+
 #### When the user steps in: `takeover` / `handback --bot <name> --thread <id> [--any-thread]`
 
 If the user types a free-form message in a bot's thread while nothing is waiting on an answer, the watcher wakes that bot **once** with `status: "user-stepped-in"` and pauses that bot's notifications for the thread:
@@ -326,7 +362,7 @@ What counts as stepping in:
 
 - A message a bot sent through t3bot is never stepping in. t3bot records each message id before it sends it (`<bot>.sent.json`).
 - Answering a question or approval in the app sends no message. A message typed while a question or approval is waiting answers it (T3 cancels the request and steers the message into the run), so it isn't stepping in either. The watcher notifies the next state as normal.
-- Messages T3 or an agent wrote (`createdBy` other than `user`) are never stepping in.
+- Messages T3 or an agent wrote (`createdBy` other than `user`, or created by T3's server, such as its "Continue where you left off." after a usage limit) are never stepping in.
 - While paused or taken over, more user turns (and their completions) wake nobody; their states are recorded as seen. The pause is kept in `~/.t3/bots/takeover.json` (the watcher and the CLI take a lock file around each update), so it survives a watcher restart. A wake that could not be delivered is retried every 5 minutes, also after a restart, until it gets through.
 - A state reached after the `handback` (e.g. a run that completed just after it) is notified as usual; only what happened before it is skipped.
 - A bot with no `<bot>.sent.json` yet (a t3bot older than this) records nothing it sends, so its messages can't be told from the user's: stepping in is not detected for its threads until it uses this version.
@@ -341,6 +377,8 @@ A background watcher that POSTs a short note to a bot's Grok Bot routine webhook
 - finished a turn but is still waiting on a delegated task with no activity for the stall window (`stalled`, see below),
 - finished a turn but its background jobs (tests, a replay, a build) are still running at the job-hold cap (`job-running`, see below),
 - ends in `failed`, `interrupted`, `cancelled` or `rolled_back`,
+- stops on the account's usage limit (`limit`, with the reset time; see the payload fields below),
+- was paused for low usage (`paused-low-usage`, opt-in; see [Low-usage pause](#low-usage-pause---pause-at)),
 - stops on a pending approval (`approval-pending`),
 - asks a question (`question-pending`),
 - or has been idle and unsettled for more than a day (`idle-unsettled`, sent once per idle spell). Settle it, archive it or follow up.
@@ -375,6 +413,8 @@ Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the 
 | `approval-pending` | `approval` | no |
 | `idle-unsettled` | `idle` | no |
 | `job-running` | `job-running` | yes |
+| `limit` | `limit` | yes |
+| `paused-low-usage` | `paused-low-usage` | yes |
 | `user-stepped-in` | `user-stepped-in` | no |
 
 **Payload.** Ids, status and reason, plus a `result` block on the wakes marked above, so the bot needn't run `read` first:
@@ -400,6 +440,10 @@ Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the 
 - `idleSec`, `idleSince`, `pendingTasks` (at most 5, descriptions cut to 120 characters): `stalled` only. `unwoken: true`: a `stalled` for a turn that got no wake (empty `pendingTasks`).
 - `final: true`: the final wake of a thread settled while its turn ran across a watcher restart.
 - `jobs`: on a `completed` that waited for background jobs, and on `job-running`. One entry per job (a process and what it started), at most 5 (`jobsMore` counts the rest): `pid`, `name`, `cmd` (redacted like the result text, plus everything from the first secret-looking flag such as `--password`, `--token` or `-ApiKey` to the end of the command line, wherever it sits, quoted or not; cut to 300 characters), `startedAt`, `runSec`, `running`, `exitCode` (the job's own exit code, `null` when it couldn't be watched), `endedAt`, `processes` (how many processes the job had, its shells included), `shellPid` (when the job runs in a shell it started: that shell's pid; `pid` is then the job's first real command), and while running `cpuSec`, `cpuActive` (CPU time grew over the last `sampleSec`). `jobsHeldSec`: how long the wake has been held.
+- `resetAt`, `autoResume`: `limit` only. A run that stopped on the account's usage limit (T3 marks it `failed` with `lastErrorClass: "usage_limit"` and `usageLimitResetAt`) wakes as `limit` instead of `failed`, with `resetAt` (when the limit resets, ISO, `null` if T3 has none) and `autoResume` (whether T3 will resume it then; arm it with [`auto-resume`](#auto-resume---bot-name---thread-id---off---any-thread)). `result.error` has T3's limit message. It is still recorded under the run's `failed` key, so a `--wait` that returned the failure covers it.
+- `awaiting`: on `completed` (and `idle-unsettled`) wakes when it applies: `plan-ready` (the thread proposed a plan for review, T3's `hasActionableProposedPlan`) or `asked-you` (nothing pending, and the last assistant reply ends with a question). `status` stays `completed`.
+- `approval`: on `approval-pending` wakes: `kind`, `detail` (what is being approved, redacted like the result text, one line, at most 300 characters), and the [risk hint](#risk-hint-on-approvals) `risk` and `riskReasons`. Read from the thread projection with the same bounded lookup as a result block; if it can't be read, only `kind` and a hint from it, with `partial: true`.
+- `resetAt`, `resumeAt`, `pauseAt`, `percentLeft`, `compacted`: `paused-low-usage` only (see [Low-usage pause](#low-usage-pause---pause-at)).
 - `capWake` (1, 2, …) and `jobHoldMin`: `job-running` only. Its `result.lastMessage` falls back to the thread's last message, like `stalled`.
 - `result.lastMessage`: the last assistant message **of that turn** (`null` if the turn wrote none; never an older turn's). A `stalled` or `job-running` wake falls back to the thread's last message, as its turn may be a queued one with nothing written yet. Secrets are redacted with the same rules as error output (`Bearer …`, `token=…`, long random strings, which also hides full-length hex shas in the text), plus env-style and JSON names (`DB_PASSWORD=…`, `AWS_SECRET_ACCESS_KEY: …`, `"api_key": "…"`, quoted values whole), credentials in URLs (`https://user:pass@…`), `Authorization:` lines and private key blocks. Then the text is cut to 4,000 characters and 12 KB. `truncated` says whether it was cut, and `chars` is the full length.
 - `result.prUrls`: PRs T3 has linked to the thread first, then GitHub PR links found in the full message. Deduplicated, at most 5, and only scheme, host and path (a query or fragment is dropped).
@@ -449,7 +493,40 @@ The whole payload stays under about 15 KB plus at most 4 KB of `usage`, or about
 
 A re-sent wake (see **Unread wakes are re-sent** below) carries the same fields, result included, plus `"resend": 1` … `6`.
 
-**Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`) check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
+#### Low-usage pause: `--pause-at`
+
+Opt-in per thread (`launch --pause-at <percent>`) or per bot (`notify pause-at --bot <name> --percent <n>`, the default for its threads launched without `--pause-at`; `--pause-at off` opts a thread out). While such a thread runs, the watcher checks the usage left on the thread's own provider instance (the same numbers as the `usage` block, at most every 30 s). When a current window drops below the threshold:
+
+1. It sends the thread **one** short message: finish the step you are on, commit your work or note what is left, then stop. Steered into the running turn when the provider can do that without cutting off a running tool (Codex), else queued behind the turn (Claude: T3 reports that its steering interrupts the running tool, so the message waits for the turn's end and the thread then wraps up in a short turn of its own). A provider that can do neither isn't asked; the pause then starts when its turn ends. Only one per pause: it is recorded before it is sent (in `notify-state.json`, and in the bot's sent log so it is never taken for the user stepping in), and a retry reuses the same command id, which T3 applies once. Nothing is asked while a question or approval waits (a message would answer it), also on a retry; it is asked once that is resolved. Right before each message (the ask, the compaction, the resume) the watcher checks again that the pause still stands, that the user hasn't stepped in and that no new user message is still being sorted out (else it waits 10 s and looks again), and before the resume that nothing happened in the thread since the pause.
+2. It **never** interrupts or stops the thread. It waits for the turn to end, however long that takes. Questions and approvals in the meantime wake the bot as usual.
+3. When the turn ends `completed` (nothing pending, no delegated task out), it compacts the thread at once, while the provider's cache is warm (the same `/compact` as `t3bot compact`). The turn's `completed` wake and the compaction's are not sent: the pause wake stands for both.
+4. When the compaction ends (or after 5 minutes, or at once if the provider can't compact), it wakes the bot with `paused-low-usage`:
+
+```json
+{
+  "bot": "CoreBot", "threadId": "…", "title": "…", "projectId": "…",
+  "status": "paused-low-usage", "reason": "paused-low-usage", "at": "2026-10-27T09:42:10.000Z",
+  "resetAt": "2026-10-27T13:00:00.000Z", "resumeAt": "2026-10-27T13:01:00.000Z",
+  "pauseAt": 15, "percentLeft": 12, "compacted": true,
+  "result": { "reason": "paused-low-usage", "runId": "run:…:ordinal:6", "lastMessage": { "text": "Committed the parser fix (3f2a1c9). Left: wire the CLI flag and its tests.", "truncated": false, "chars": 74, "at": "…" }, "prUrls": [], "branch": "corebot/parser", "commit": "3f2a1c9…" },
+  "usage": { "…": "as on every wake" }
+}
+```
+
+   `resetAt`: when the low windows reset (the latest of them; `null` if one has no reset time). `resumeAt`: `resetAt` plus one minute. `percentLeft`: the usage left when it was asked; `pauseAt`: the threshold. `compacted`: `true`, `false` (the provider can't compact, or the compaction failed) or `"unknown"` (it hadn't ended after 5 minutes; the watcher then waits for it to end before the resume, and its end wakes nobody). A compaction that itself hits the usage limit ends the pause: the bot gets a `limit` wake instead (resume it with `auto-resume`). A question or approval that comes up meanwhile wakes the bot at once, as usual; the pause wake follows once it is answered. A compaction that fails otherwise gets the pause wake (`compacted: false`) and then its own `failed` wake; the resume still happens. `result` is the paused turn's, so `lastMessage` is what the thread said it finished and left. Re-sent like any unread wake.
+5. At `resumeAt` the watcher sends "Continue where you left off. (The usage limit has reset.)" to the thread (recorded in the bot's sent log). With no reset time known, it resumes once the usage shows the account at or above the threshold again. The bot needs no schedule of its own.
+
+What stops a pause: the user stepping in (`user-stepped-in`, `takeover`): nothing more is sent, compacted or resumed. The thread settled, archived or deleted. A turn that ends other than `completed`: its own wake goes out as usual (a usage limit as `limit`). A follow-up (from the bot or the user) while paused cancels the resume; its end wakes the bot as usual. All threads on one account may pause together. The pause is kept in `notify-state.json` (`pauses`), so a restart carries on; `read` shows it as `pause`. `watch --dry-run` logs `pause-dry-run` and sends nothing to T3. Log lines: `pause-low-usage`, `pause-asked`, `pause-compacting`, `pause-ready`, `pause-resumed`, `pause-dropped` (with the reason).
+
+#### Risk hint on approvals
+
+Approval wakes (`approval.risk`) and `read`'s `waiting` approvals (`risk`) carry a coarse hint: `high`, `normal` or `low`, plus `riskReasons` (the rules that matched, at most 3). It is a hint for the bot, never a gate: t3bot approves nothing on its own. The text matched is the approval's prompt and title and the command line (or file) of the step it is about. Rules, in [`lib/risk-hint.js`](lib/risk-hint.js); the first level that matches wins:
+
+- `high`: force push; `git reset --hard`; `git clean -f`; discarding changes (`git checkout -- .`, `git restore .`); deleting a branch; rewriting history (`rebase`, `filter-branch`, `stash drop`); recursive or plain deletes (`rm -rf`, `del /s`, `Remove-Item -Recurse`, `rimraf`, "delete …"); wiping disks; credentials (`.env`, SSH keys, `auth.json`, `.npmrc`, tokens, passwords, API keys); auth changes (`gh auth login`, `aws configure`); piping a download to a shell, `iex`; elevation and system changes (`sudo`, `Set-ExecutionPolicy`, `reg add`, `icacls`, `chmod 777`, shutdown); killing processes; publishing (`npm publish`, `gh release create`, `gh pr merge`, `docker push`).
+- `normal`: network installs (`npm install`, `npx`, `pip install`, `cargo install`, `winget install`, …); a normal `git push`; network fetches (`curl`, `Invoke-WebRequest`, `git clone/fetch/pull`); anything that matches no rule.
+- `low`: a `file-read` request, or a single read-only command (`git status/diff/log/show`, `ls`, `cat`, `rg`, `Get-ChildItem`, `npm test`, `node --test`, …). Chained commands are never `low`.
+
+**Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`, `auto-resume`) check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
 
 - `watch` — start it if needed and print status.
 - `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
@@ -479,6 +556,7 @@ Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user
 
 - `notify list` — configured bots (URL host and header name only) and the user name.
 - `notify user --name <name>` — the name used in "<name> stepped in".
+- `notify pause-at --bot <name> (--percent <1-99> | --off)` — the bot's default [low-usage pause](#low-usage-pause---pause-at) threshold, kept as `"pauseAt": { "<bot>": <n> }` in `notify.json`. It applies to the bot's threads launched without `--pause-at` (also ones already running). `notify list` shows the defaults.
 - `notify remove --bot <name>`
 - `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state, `result` and `usage` blocks included (same stall window as the watcher); `--dry-run` prints it without sending, otherwise POSTs it once.
 
@@ -496,7 +574,7 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 npm test
 ```
 
-Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task, the `stalled` wake after the stall window and its config, catch-up after a restart, the completed wake held for background jobs and which processes count, the `job-running` cap and its config, the `stalled` wake for a turn left without one, the final wake after a restart, and the wake's `result` block: run-scoped message, truncation, byte cap, redaction, PR URLs, commit lookup, a failed lookup), the wake's `usage` block (fields, expired windows, size caps, no secrets copied, the 30 s cache, the timeout and a failed read), takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). On Windows, the process scan (working directory included) and the exit watcher (exit code) also run against a real child process. Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it). The stale keep-alive retry runs against a real server in another process while the event loop is blocked, and a failed `launch --worktree --repo-path` and its retry run end to end against a fake T3 and a real repo.
+Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settled threads, the completed wake held for a delegated task, the `stalled` wake after the stall window and its config, catch-up after a restart, the completed wake held for background jobs and which processes count, the `job-running` cap and its config, the `stalled` wake for a turn left without one, the final wake after a restart, and the wake's `result` block: run-scoped message, truncation, byte cap, redaction, PR URLs, commit lookup, a failed lookup), the wake's `usage` block (fields, expired windows, size caps, no secrets copied, the 30 s cache, the timeout and a failed read), the low-usage pause (threshold settings, asking once and never again for the run, waiting hours without interrupting or stopping anything, no ask while an approval waits, compaction, the `paused-low-usage` wake standing for the turn's and the compaction's ends, steer vs queue, resume at the reset, takeover and follow-ups cancelling it, a limit mid-pause, dry run, restart), `limit` wakes and `auto-resume`, the risk hint rules and the approval block, `plan-ready` and `asked-you`, `send`'s `landed`, takeover detection (answers vs stepping in, pause across restart, handback), webhook config parsing and delivery retries, argv parsing (including a repeated `--attach`), launch payload shape, attachment checks, limits and the upload/claim flow against a fake T3 (a refused file means no turn), manifest validation, thread compact guards, the `read` view and read positions, every thread-management payload and the answer/approval split, and worktree safety/planning with **mocked** HTTP (no live T3). On Windows, the process scan (working directory included) and the exit watcher (exit code) also run against a real child process. Squash-merge detection and `--skip-lfs` also run against **real** temporary git repos (the LFS test needs `git lfs` and is skipped without it). The stale keep-alive retry runs against a real server in another process while the event loop is blocked, and a failed `launch --worktree --repo-path` and its retry run end to end against a fake T3 and a real repo.
 
 ## Verified vs inferred (no live T3 in CI)
 
@@ -511,6 +589,7 @@ Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settle
 | `orchestration.subscribeShell` stream + `OrchestrationV2ThreadShell` fields (`status`, `latestRunId`, `pendingRuntimeRequest`) | **Verified** against `packages/contracts/src/orchestrationV2.ts` @ `81493efb` and tag `v0.1.0` |
 | `thread.settle` / `unsettle` / `archive` / `unarchive` / `fork` / `metadata.update` / `model-selection.set`, `runtime-request.respond` (`answers` / `decision`), settled = `settledAt` or `settledOverride: "settled"` | **Verified** against the T3 v0.1.0 desktop bundle on this machine (web client `EnvironmentCommands`, server dispatch) and **tested live** |
 | `attachments.createUploadUrl` + signed `POST /api/attachments/upload/<token>` + pending ids claimed on `message.dispatch` / `launchThread` (limits: 10 MiB image, 80 MiB images total, 50 MiB file, 100 per message) | **Verified** against the T3 v0.1.x desktop server bundle on this machine (web client upload code, `AttachmentUpload`, `AttachmentClaims`) and **tested live** |
+| Usage-limit stops (`failed` + `lastErrorClass: "usage_limit"` + `usageLimitResetAt`; `error` turn item `failure: { class, code, message, resetAt }`), native resume (`thread.metadata.update` `limitRecovery: { runId, resetAt, autoResume }`, UsageLimitRecoveryWorker sending "Continue where you left off." with `creationSource: "server"`), `hasActionableProposedPlan`, `queueHeld` | **Verified** against the T3 desktop server bundle on this machine and its state database (real `usage_limit` failures from Claude and Codex threads) |
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |
 | WebSocket success on a real Windows T3 desktop | **Not tested here** — run `auth` + `launch` once on your machine |
 

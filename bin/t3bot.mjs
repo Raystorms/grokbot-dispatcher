@@ -62,6 +62,10 @@ import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../li
 import { newMessageId } from "../lib/ws-rpc.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
+import { observeLanding } from "../lib/send-landing.js";
+import { setLimitAutoResume } from "../lib/usage-limit.js";
+import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
+import { findShellThread } from "../lib/thread-id.js";
 
 /** Commands that lazily start the thread watcher (never on system startup). */
 const WATCHER_COMMANDS = new Set([
@@ -85,6 +89,7 @@ const WATCHER_COMMANDS = new Set([
   "unarchive",
   "takeover",
   "handback",
+  "auto-resume",
 ]);
 
 /** settle / unsettle / archive / unarchive: one command each, same payload as T3's UI. */
@@ -302,6 +307,8 @@ async function main() {
         });
         const { modelSelection, warnings: modelWarnings } = validation;
         const runtimeMode = resolveRuntimeMode(values, flags);
+        // Low-usage pause threshold for this thread (null = off even if the bot has a default).
+        const pauseAt = values["pause-at"] !== undefined ? parsePauseAt(values["pause-at"]) : undefined;
         if (flags.local && flags.worktree) {
           fail("use only one of --local or --worktree");
         }
@@ -413,6 +420,7 @@ async function main() {
             worktreePath: worktreeInfo?.path,
             branch: launchBranch,
             title,
+            ...(pauseAt !== undefined ? { pauseAt } : {}),
             createdAt: new Date().toISOString(),
           });
           recordSentMessage(bot, launched.threadId, payload.initialMessage.messageId);
@@ -431,6 +439,7 @@ async function main() {
           resumed: launched.resumed,
           projectId: proj.id,
           workspaceStrategy,
+          ...(pauseAt !== undefined ? { pauseAt } : {}),
           ...(worktreeInfo?.skipLfs ? { skipLfs: true } : {}),
           ...(launched.attachments.length ? { attachments: summarizeAttachments(launched.attachments) } : {}),
           ...(recoveredLaunchWarning ? { recoveredFromLostReply: true } : {}),
@@ -490,7 +499,9 @@ async function main() {
           if (waitMarked) endWait(bot, threadId);
           throw e;
         }
-        const out = { ok: true, threadId, ...sent };
+        // Where it ended up: a new turn, steered into the running one, queued, held or stuck.
+        const landing = await observeLanding(token, threadId, sent.messageId);
+        const out = { ok: true, threadId, ...sent, ...landing };
         if (waitSec !== null) {
           try {
             out.turn = await waitAndRecord(bot, threadId, token, waitSec);
@@ -540,10 +551,12 @@ async function main() {
         });
         saveReadCursor(bot, threadId, next);
         const held = takeoverState(threadId);
+        const pause = pauseView(threadId);
         printJson({
           ok: true,
           threadId,
           ...view,
+          ...(pause ? { pause } : {}),
           ...(held && HELD_STATES.has(held.state) ? { takeover: { state: held.state, since: held.since ?? held.at } } : {}),
         });
         break;
@@ -561,6 +574,22 @@ async function main() {
             : { bot, state: "handed-back", at: now },
         );
         printJson({ ok: true, threadId, action: cmd, takeover: entry });
+        break;
+      }
+      case "auto-resume": {
+        // T3 resumes a thread stopped by a usage limit once the limit resets (its own limit recovery).
+        const { bot, threadId } = await botAndThread(cmd, parsed);
+        assertBotMayUseThread(bot, threadId, flags);
+        const pause = pauseView(threadId);
+        if (pause && !flags.off) {
+          // Paused for low usage: the watcher resumes it, nothing to arm.
+          printJson({ ok: true, threadId, autoResume: true, by: "watcher", pause });
+          break;
+        }
+        const { token } = await resolveToken({ botName: bot });
+        const live = findShellThread(await getShellSnapshot(token), threadId);
+        const result = await setLimitAutoResume(token, live, { off: Boolean(flags.off) });
+        printJson({ ok: true, threadId, by: "t3", ...result });
         break;
       }
       case "settle":
@@ -601,6 +630,7 @@ async function main() {
           botName: bot,
         });
         const logged = readThreadLog(bot).find((r) => r.threadId === threadId);
+        const ownPauseAt = logged && Object.prototype.hasOwnProperty.call(logged, "pauseAt") ? { pauseAt: logged.pauseAt } : {};
         recordCreatedThread(forked.forkThreadId, "Fork", () =>
           appendThreadRecord(bot, {
             threadId: forked.forkThreadId,
@@ -613,6 +643,7 @@ async function main() {
             branch: source?.branch ?? logged?.branch ?? null,
             title: forked.title,
             forkedFrom: threadId,
+            ...ownPauseAt,
             createdAt: new Date().toISOString(),
           }),
         );
@@ -684,7 +715,8 @@ async function main() {
       if (values.bot) e.message = e.message.replace("--bot <name>", `--bot ${values.bot}`);
       fail(e, 1, { code: "auth-required", ...prepared });
     }
-    fail(e, 1, { ...(e?.code === "already-answered" ? { code: e.code } : {}), ...prepared });
+    const known = ["already-answered", "not-limited", "no-reset-time"].includes(e?.code);
+    fail(e, 1, { ...(known ? { code: e.code } : {}), ...prepared });
   }
 }
 

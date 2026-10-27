@@ -1,0 +1,592 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createWatcherCore } from "../lib/watcher-core.js";
+import { readNotifyState, writeNotifyState } from "../lib/notify-state.js";
+import {
+  pauseDispatchMode,
+  COMPACT_WAIT_MS,
+  lowUsage,
+  parsePauseAt,
+  PAUSE_CHECK_MS,
+  PAUSE_MESSAGE,
+  pauseView,
+  RESUME_MARGIN_MS,
+  RESUME_MESSAGE,
+  resolvePauseAt,
+} from "../lib/usage-pause.js";
+import { parseNotifyConfig } from "../lib/notify-config.js";
+
+const T0 = "2026-10-27T00:00:00.000Z";
+const START = Date.parse("2026-10-27T08:00:00.000Z");
+const RESET = "2026-10-27T13:00:00.000Z";
+const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
+
+const usageBlock = (percentLeft, { resetsAt = RESET, expired = false } = {}) => ({
+  at: new Date(START).toISOString(),
+  claude: {
+    claudeAgent: {
+      name: "Claude",
+      checkedAt: new Date(START).toISOString(),
+      minPercentLeft: expired ? null : percentLeft,
+      windows: [
+        { id: "five_hour", label: "Session", kind: "session", percentLeft, resetsAt, ...(expired ? { expired: true } : {}) },
+        { id: "seven_day", label: "Weekly", kind: "weekly", percentLeft: 80, resetsAt: "2026-11-01T00:00:00.000Z" },
+      ],
+    },
+  },
+  self: { instanceId: "claudeAgent", provider: "claude" },
+});
+
+describe("low-usage pause: settings and usage", () => {
+  it("parses --pause-at as a whole percent 1-99, or off", () => {
+    assert.equal(parsePauseAt("15"), 15);
+    assert.equal(parsePauseAt("15%"), 15);
+    assert.equal(parsePauseAt("off"), null);
+    assert.equal(parsePauseAt("0"), null);
+    for (const bad of ["", "100", "-3", "12.5", "abc"]) assert.throws(() => parsePauseAt(bad), /Invalid --pause-at/);
+  });
+
+  it("uses the thread's own threshold, else the bot's default (any case), else none", () => {
+    const config = { pauseAt: { corebot: 25 } };
+    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: 10 }, config), 10);
+    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: null }, config), null, "off at launch beats the default");
+    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, config), 25);
+    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config), null);
+    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, undefined), null);
+  });
+
+  it("keeps only valid per-bot defaults from notify.json", () => {
+    const config = parseNotifyConfig(JSON.stringify({ bots: {}, pauseAt: { CoreBot: 20, Bad: 150, Text: "10" } }));
+    assert.deepEqual(config.pauseAt, { CoreBot: 20 });
+  });
+
+  it("finds the thread's instance below the threshold, with the latest reset of the low windows", () => {
+    assert.deepEqual(lowUsage(usageBlock(12), 20), {
+      percentLeft: 12,
+      resetAt: RESET,
+      windows: [{ id: "five_hour", label: "Session", kind: "session", percentLeft: 12, resetsAt: RESET }],
+    });
+    assert.equal(lowUsage(usageBlock(20), 20), null, "at the threshold is not below it");
+    assert.equal(lowUsage(usageBlock(5, { expired: true }), 20), null, "a window past its reset doesn't count");
+    assert.equal(lowUsage(usageBlock(5, { resetsAt: null }), 20).resetAt, null);
+    assert.equal(lowUsage({ at: T0, error: "timeout" }, 20), null, "unknown usage never pauses");
+    assert.equal(lowUsage({ ...usageBlock(5), self: { instanceId: "codex", provider: null } }, 20), null);
+  });
+});
+
+/** A running thread, as the shell shows it. */
+function running(runId, extra = {}) {
+  return {
+    id: "a",
+    projectId: "p",
+    title: "CoreBot · work",
+    providerInstanceId: "claudeAgent",
+    status: "running",
+    activeRunId: runId,
+    latestRunId: runId,
+    latestRunStartedAt: new Date(START - 60_000).toISOString(),
+    latestRunCompletedAt: null,
+    pendingRuntimeRequest: null,
+    settledAt: null,
+    archivedAt: null,
+    ...extra,
+  };
+}
+function ended(runId, status = "completed", atMs = START, extra = {}) {
+  return { ...running(runId), status, activeRunId: null, latestRunCompletedAt: new Date(atMs).toISOString(), ...extra };
+}
+
+/** Projection whose provider can steer the active run (Claude and Codex both can). */
+function projectionFor(live, { steer = true, runs = [] } = {}) {
+  const active = live.activeRunId;
+  return {
+    thread: { id: "a" },
+    runs: [...runs, ...(active ? [{ id: active, status: "running", providerThreadId: "pt" }] : [])],
+    providerThreads: [{ id: "pt", providerSessionId: "ps" }],
+    providerSessions: [{ id: "ps", capabilities: { turns: { supportsActiveSteering: steer, supportsQueuedMessages: true } } }],
+    visibleTurnItems: [],
+    turnItems: [],
+    runtimeRequests: live.pendingRuntimeRequest?.id ? [{ id: live.pendingRuntimeRequest.id, kind: "command", status: "pending" }] : [],
+  };
+}
+
+function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false } = {}) {
+  /** Runs that ended, as the projection shows them (for a hidden run's end). */
+  const pastRuns = [];
+  let clock = START;
+  let live = running("run_1");
+  const posts = [];
+  const logs = [];
+  const dispatched = [];
+  const recorded = [];
+  const st = state ?? { createdAt: T0, threads: {} };
+  const core = createWatcherCore({
+    state: st,
+    baseline: false,
+    persist: () => {},
+    readTracked: () => [{ bot: "CoreBot", threadId: "a", ...(threshold === undefined ? { pauseAt } : {}) }],
+    readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY }, ...(threshold !== undefined ? { pauseAt: { CoreBot: threshold } } : {}) }),
+    post: async (entry, payload) => {
+      posts.push(payload);
+      return { ok: true, status: 200, attempts: 1 };
+    },
+    log: (event, fields) => logs.push({ event, ...fields }),
+    dryRun,
+    now: () => clock,
+    usageForWake: async () => {
+      if (usageGate?.promise) await usageGate.promise;
+      return usageBlock(percentLeft());
+    },
+    fetchProjection: async () => {
+      if (gate) await gate.promise;
+      return projectionFor(live, { steer, runs: pastRuns });
+    },
+    dispatchCommand: async (command) => {
+      if (failCompact && command.text === "/compact") throw new Error("This provider does not support context compaction.");
+      if (hangCompact && command.text === "/compact") {
+        dispatched.push(command);
+        return new Promise(() => {});
+      }
+      if (command.text === PAUSE_MESSAGE && failAsks > 0) {
+        failAsks--;
+        throw new Error("socket closed");
+      }
+      // The message must already be in the bot's sent log when it reaches T3.
+      if (command.type === "message.dispatch") assert.ok(recorded.includes(command.messageId), "recorded before dispatch");
+      dispatched.push(command);
+      return { sequence: dispatched.length };
+    },
+    recordSent: (bot, threadId, messageId) => recorded.push(messageId),
+    readSent: () => ({ messages: new Map(recorded.map((id) => [id, "CoreBot"])) }),
+    readTakeovers: () => ({ threads: takeovers }),
+    updateTakeover: () => null,
+    lastReadAt: lastReadAt ?? (() => null),
+    later: () => {},
+  });
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
+  const show = async (thread) => {
+    live = thread;
+    core.applyHttpSnapshot({ threads: [thread] });
+    await core.evaluate();
+    await flush();
+  };
+  /** Like show, without waiting for the deliveries it starts (they may wait on a gated usage read). */
+  const glance = async (thread) => {
+    live = thread;
+    core.applyHttpSnapshot({ threads: [thread] });
+    void core.evaluate();
+    await flush();
+  };
+  return {
+    core,
+    posts,
+    logs,
+    dispatched,
+    recorded,
+    state: st,
+    show,
+    glance,
+    flush,
+    advance: (ms) => (clock += ms),
+    now: () => clock,
+    pastRuns,
+  };
+}
+
+const texts = (dispatched) => dispatched.map((c) => c.text);
+
+describe("low-usage pause: the watcher", () => {
+  it("asks once, waits for the turn however long it takes, compacts, wakes paused-low-usage and resumes at the reset", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.deepEqual(t.dispatched[0].dispatchMode, { type: "steer_active", targetRunId: "run_1" }, "steered into the running turn");
+    assert.equal(t.state.pauses.a.phase, "asked");
+
+    // Hours go by with the turn still running and usage still low: nothing more is sent, nothing is stopped.
+    for (let i = 0; i < 6; i++) {
+      t.advance(60 * 60_000);
+      await t.show(running("run_1"));
+    }
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "asked only once");
+    assert.ok(t.dispatched.every((c) => c.type === "message.dispatch"), "never an interrupt or a session stop");
+    assert.equal(t.posts.length, 0);
+
+    // The turn ends: compacted at once, the completed wake waits for the pause wake.
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+    assert.deepEqual(t.dispatched[1].dispatchMode, { type: "start_immediately" });
+    assert.equal(t.posts.length, 0, "no completed wake for the paused turn");
+
+    // The compaction runs and ends.
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts.length, 1);
+    const wake = t.posts[0];
+    assert.equal(wake.status, "paused-low-usage");
+    assert.equal(wake.reason, "paused-low-usage");
+    assert.equal(wake.resetAt, RESET);
+    assert.equal(wake.resumeAt, new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString());
+    assert.equal(wake.pauseAt, 20);
+    assert.equal(wake.percentLeft, 12);
+    assert.equal(wake.compacted, true);
+    assert.equal(wake.result.runId, "run_1", "the result is the paused turn's");
+    assert.equal(t.state.threads.a.key, "paused-low-usage:run_1");
+    assert.equal(t.state.threads.a.covers, "completed:run_2");
+
+    // Nothing else goes out for the compaction's end.
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts.length, 1);
+
+    // At the reset (plus the margin) it is resumed, once.
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE]);
+    assert.equal(t.state.pauses.a, undefined);
+    assert.ok(t.recorded.length === 3, "every message the watcher sent is in the bot's sent log");
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.dispatched.length, 3);
+  });
+
+  it("does not ask again for the same run after a pause was dropped", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    // A failed end drops the pause (its own wake goes out).
+    await t.show(ended("run_1", "failed"));
+    assert.equal(t.state.pauses.a, undefined);
+    assert.equal(t.posts[0].status, "failed");
+    t.advance(PAUSE_CHECK_MS * 2);
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "one message per pause");
+  });
+
+  it("leaves a thread alone while usage is above the threshold, and when it has no threshold", async () => {
+    const t = setup({ percentLeft: () => 50 });
+    await t.show(running("run_1"));
+    assert.equal(t.dispatched.length, 0);
+    const off = setup({ pauseAt: null });
+    await off.show(running("run_1"));
+    assert.equal(off.dispatched.length, 0);
+  });
+
+  it("uses the bot's default threshold for a thread launched without one", async () => {
+    const t = setup({ threshold: 15, percentLeft: () => 10 });
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.equal(t.state.pauses.a.pauseAt, 15);
+  });
+
+  it("never asks while a question or approval is waiting (a message would answer it)", async () => {
+    const t = setup();
+    await t.show(running("run_1", { status: "waiting", pendingRuntimeRequest: { id: "req_1", kind: "command", createdAt: new Date(START).toISOString() } }));
+    assert.equal(t.dispatched.length, 0);
+    assert.equal(t.posts[0].status, "approval-pending", "the approval still wakes the bot");
+  });
+
+  it("does nothing when the user has the thread", async () => {
+    const t = setup({ takeovers: { a: { bot: "CoreBot", state: "taken-over" } } });
+    await t.show(running("run_1"));
+    assert.equal(t.dispatched.length, 0);
+  });
+
+  it("drops the pause when the user takes over after it was asked: no compaction, no wake, no resume", async () => {
+    const takeovers = {};
+    const t = setup({ takeovers });
+    await t.show(running("run_1"));
+    takeovers.a = { bot: "CoreBot", state: "taken-over" };
+    await t.show(running("run_1"));
+    assert.equal(t.state.pauses.a, undefined);
+    assert.ok(t.logs.some((l) => l.event === "pause-dropped" && l.reason === "takeover"));
+    await t.show(ended("run_1"));
+    t.advance(24 * 60 * 60_000);
+    await t.show(ended("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.equal(t.posts.length, 0);
+  });
+
+  it("cancels the resume when the thread is followed up while paused", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(ended("run_2", "completed", START + 10_000));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    await t.show(running("run_3"));
+    assert.equal(t.state.pauses.a, undefined);
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now() + 1000);
+    await t.show(ended("run_3", "completed", t.now()));
+    assert.ok(!texts(t.dispatched).includes(RESUME_MESSAGE));
+    assert.equal(t.posts.at(-1).status, "completed", "the follow-up's end wakes the bot as usual");
+  });
+
+  it("turns into a limit wake when the turn hits the usage limit before it wraps up", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1", "failed", START, { lastErrorClass: "usage_limit", usageLimitResetAt: RESET, lastError: "You've hit your session limit" }));
+    assert.equal(t.state.pauses.a, undefined);
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "no compaction");
+    assert.equal(t.posts[0].status, "limit");
+    assert.equal(t.posts[0].resetAt, RESET);
+  });
+
+  it("re-sends an unread pause wake like any other", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(ended("run_2", "completed", START + 10_000));
+    t.advance(31 * 60_000);
+    await t.show(ended("run_2", "completed", START + 10_000));
+    assert.deepEqual(t.posts.map((p) => [p.status, p.resend]), [["paused-low-usage", undefined], ["paused-low-usage", 1]]);
+  });
+
+  it("wakes anyway when the compaction doesn't end in time, or can't be sent", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    t.advance(COMPACT_WAIT_MS);
+    await t.show(ended("run_1"));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    assert.equal(t.posts[0].compacted, "unknown");
+  });
+
+  it("wakes with compacted: false when the provider can't compact", async () => {
+    const t = setup({ failCompact: true });
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    assert.equal(t.posts[0].compacted, false);
+    assert.equal(t.state.pauses.a.phase, "paused");
+  });
+
+  it("queues the message when the provider can't steer, and the earlier turn's end goes out as the pause wake only", async () => {
+    const t = setup({ steer: false });
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched[0].dispatchMode, { type: "queue_after_active" });
+    // T3 makes the queued message the latest run while run_1 still runs, then run_1 ends unseen.
+    await t.show({ ...running("run_2"), status: "queued", activeRunId: "run_1" });
+    t.pastRuns.push({ id: "run_1", status: "completed", completedAt: new Date(START + 5_000).toISOString() });
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", START + 20_000));
+    await t.show(running("run_3"));
+    await t.show(ended("run_3", "completed", START + 40_000));
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage"], "no completed wake for run_1 or run_2");
+    assert.ok(!t.logs.some((l) => l.event === "run-end-unknown"), "run_1's end was looked up, and stood for by the pause");
+    assert.equal(t.posts[0].result.runId, "run_2", "the turn that answered the pause");
+  });
+
+  it("never steers into a provider whose steering cuts off a running tool, and never restarts a turn", () => {
+    const live = running("run_1");
+    const caps = (turns) => ({ ...projectionFor(live), providerSessions: [{ id: "ps", capabilities: { turns } }] });
+    assert.deepEqual(pauseDispatchMode(caps({ supportsActiveSteering: true, supportsQueuedMessages: true })), {
+      mode: "steer",
+      dispatchMode: { type: "steer_active", targetRunId: "run_1" },
+    });
+    // Claude as T3 reports it: steering interrupts the running tool, so the message is queued.
+    assert.deepEqual(pauseDispatchMode(caps({ supportsActiveSteering: true, activeSteeringInterruptsTools: true, supportsQueuedMessages: true })), {
+      mode: "queue",
+      dispatchMode: { type: "queue_after_active" },
+    });
+    assert.deepEqual(pauseDispatchMode(caps({ supportsSteeringByInterruptRestart: true })), { mode: "none" });
+    assert.deepEqual(pauseDispatchMode({ runs: [] }), { mode: "idle" });
+  });
+
+  it("never retries the ask into a question or approval that came up after a failed attempt", async () => {
+    const t = setup({ failAsks: 1 });
+    await t.show(running("run_1"));
+    assert.equal(t.dispatched.length, 0);
+    const waiting = running("run_1", { status: "waiting", pendingRuntimeRequest: { id: "req_1", kind: "command", createdAt: new Date(START).toISOString() } });
+    t.advance(60_000);
+    await t.show(waiting);
+    t.advance(60_000);
+    await t.show(waiting);
+    assert.equal(t.dispatched.length, 0, "nothing sent while the approval waits");
+    t.advance(60_000);
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "asked once it was resolved");
+  });
+
+  it("sends nothing when the user takes over while the ask is on its way", async () => {
+    let release;
+    const gate = { promise: new Promise((r) => (release = r)) };
+    const takeovers = {};
+    const t = setup({ gate, takeovers });
+    await t.show(running("run_1"));
+    takeovers.a = { bot: "CoreBot", state: "paused" };
+    release();
+    await t.flush();
+    assert.equal(t.dispatched.length, 0);
+  });
+
+  it("lets a compaction that hits the usage limit wake as `limit`", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "failed", START + 5_000, { lastErrorClass: "usage_limit", usageLimitResetAt: RESET }));
+    assert.deepEqual(t.posts.map((p) => p.status), ["limit"]);
+    assert.equal(t.state.pauses.a, undefined);
+  });
+
+  it("lets a question that comes up while compacting wake the bot at once, and never stands for it", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    const asking = running("run_2", { status: "waiting", pendingRuntimeRequest: { id: "q_1", kind: "user_input", createdAt: new Date(t.now()).toISOString() } });
+    await t.show(asking);
+    assert.deepEqual(t.posts.map((p) => p.status), ["question-pending"], "not held until the compaction cap");
+    t.advance(COMPACT_WAIT_MS);
+    await t.show(asking);
+    assert.deepEqual(t.posts.map((p) => p.status), ["question-pending"], "the pause wake waits for the answer");
+    await t.show(running("run_2"));
+    assert.deepEqual(t.posts.map((p) => p.status), ["question-pending", "paused-low-usage"]);
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.equal(t.posts.length, 2, "the compaction's end is covered");
+  });
+
+  it("sends the pause wake once when the compaction fails, then the failure as usual", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "failed", START + 5_000, { lastError: "compaction failed" }));
+    for (let i = 0; i < 4; i++) {
+      t.advance(60_000);
+      await t.show(ended("run_2", "failed", START + 5_000, { lastError: "compaction failed" }));
+    }
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage", "failed"]);
+    assert.equal(t.posts[0].compacted, false);
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
+    await t.show(ended("run_2", "failed", START + 5_000, { lastError: "compaction failed" }));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE], "still resumed at the reset");
+  });
+
+  it("holds the ask while a new user message is still being classified", async () => {
+    let release;
+    const gate = { promise: new Promise((r) => (release = r)) };
+    const t = setup({ gate });
+    await t.show(running("run_1"));
+    // A user message arrives while the ask awaits the projection; it isn't classified yet.
+    await t.show(running("run_1", { latestUserMessageAt: new Date(t.now() + 1000).toISOString() }));
+    release();
+    await t.flush();
+    assert.equal(t.dispatched.length, 0, "nothing sent before the message is classified");
+  });
+
+  it("never resumes a thread that moved on while the usage was read", async () => {
+    const usageGate = {};
+    const t = setup({ usageGate, percentLeft: () => (usageGate.promise ? 90 : 12) });
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    // No reset time known: it resumes once the usage reads above the threshold.
+    t.state.pauses.a.resetAt = null;
+    await t.show(ended("run_2", "completed", START + 10_000));
+    assert.equal(t.state.pauses.a.resumeAt, null);
+    let release;
+    usageGate.promise = new Promise((r) => (release = r));
+    t.advance(PAUSE_CHECK_MS);
+    await t.glance(ended("run_2", "completed", START + 10_000));
+    // The bot's follow-up starts and ends while that read is out.
+    await t.glance(running("run_3"));
+    await t.glance(ended("run_3", "completed", t.now()));
+    release();
+    await t.flush();
+    assert.ok(!texts(t.dispatched).includes(RESUME_MESSAGE));
+  });
+
+
+  it("waits for a compaction that outlasts the cap, without asking again, then resumes", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(running("run_2"));
+    t.advance(COMPACT_WAIT_MS);
+    await t.show(running("run_2"));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    assert.equal(t.posts[0].compacted, "unknown");
+    for (let i = 0; i < 4; i++) {
+      t.advance(PAUSE_CHECK_MS * 2);
+      await t.show(running("run_2"));
+    }
+    assert.ok(t.state.pauses.a, "the pause is kept while the compaction runs");
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "no second wrap-up message");
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.equal(t.posts.length, 1, "the compaction's end is covered by the pause wake");
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE]);
+  });
+
+  it("keeps the compaction's ids before it goes out, so a restart re-sends the same command", async () => {
+    const t = setup({ hangCompact: true });
+    await t.show(running("run_1"));
+    await t.glance(ended("run_1"));
+    assert.equal(t.dispatched[1].text, "/compact");
+    assert.equal(t.state.pauses.a.compactCommandId, t.dispatched[1].commandId);
+    assert.equal(t.state.pauses.a.compactMessageId, t.dispatched[1].messageId);
+  });
+
+  it("keeps waiting for a long compaction that stops on a question", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(running("run_2"));
+    t.advance(COMPACT_WAIT_MS);
+    await t.show(running("run_2"));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    await t.show(running("run_2", { status: "waiting", pendingRuntimeRequest: { id: "q_1", kind: "user_input", createdAt: new Date(t.now()).toISOString() } }));
+    assert.ok(t.state.pauses.a, "the pause is kept");
+    assert.equal(t.posts.at(-1).status, "question-pending");
+    await t.show(ended("run_2", "completed", t.now()));
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.equal(texts(t.dispatched).at(-1), RESUME_MESSAGE);
+  });
+
+  it("marks the pause woken when its wake is recorded, so a record written over it never brings it back", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(ended("run_2", "completed", START + 10_000));
+    assert.equal(t.state.pauses.a.woken, true);
+    // e.g. a question's wake recorded right after the pause wake's POST.
+    t.state.threads.a = { bot: "CoreBot", key: "question:q_9", status: "question-pending", at: new Date(t.now()).toISOString(), outcome: "notified" };
+    await t.show(ended("run_2", "completed", START + 10_000));
+    assert.equal(t.posts.filter((p) => p.status === "paused-low-usage").length, 1);
+  });
+
+  it("asks nothing and sends nothing in a dry run", async () => {
+    const t = setup({ dryRun: true });
+    await t.show(running("run_1"));
+    assert.equal(t.dispatched.length, 0);
+    assert.ok(t.logs.some((l) => l.event === "pause-dry-run"));
+  });
+
+  it("carries on after a restart from the state file", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-pause-"));
+    try {
+      const first = setup();
+      await first.show(running("run_1"));
+      await first.show(ended("run_1"));
+      await first.show(ended("run_2", "completed", START + 10_000));
+      const file = path.join(dir, "notify-state.json");
+      writeNotifyState(first.state, { stateFile: file });
+      const saved = readNotifyState({ stateFile: file }).state;
+      assert.equal(saved.pauses.a.phase, "paused");
+      assert.equal(pauseView("a", { stateFile: file }).resumeAt, first.posts[0].resumeAt);
+      // A new watcher at the resume time resumes the thread.
+      // The bot read the pause wake (else it would be re-sent, like any unread wake).
+      const second = setup({ state: saved, lastReadAt: () => new Date(START + 20_000).toISOString() });
+      second.advance(Date.parse(RESET) + RESUME_MARGIN_MS - second.now());
+      await second.show(ended("run_2", "completed", START + 10_000));
+      assert.deepEqual(texts(second.dispatched), [RESUME_MESSAGE]);
+      assert.equal(second.posts.length, 0, "the pause wake is not sent twice");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

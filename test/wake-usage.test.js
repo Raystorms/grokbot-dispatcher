@@ -237,7 +237,7 @@ describe("wake usage: cache, timeout and failure", () => {
   it("shares one read between wakes that ask at the same time", async () => {
     let reads = 0;
     let release;
-    const reader = createUsageReader({ read: () => (reads++, new Promise((r) => (release = () => r(accountsOf(CODEX))))), timeoutMs: 5000 });
+    const reader = createUsageReader({ read: () => (reads++, new Promise((r) => (release = () => r(accountsOf(CODEX))))), timeoutMs: 5000, now: () => NOW });
     const both = Promise.all([reader.forWake("codex"), reader.forWake("codex")]);
     await new Promise((r) => setImmediate(r));
     release();
@@ -287,7 +287,7 @@ describe("wake usage: cache, timeout and failure", () => {
     const reader = createUsageReader({ read: async () => {
       if (fail) throw new Error("EACCES: permission denied, scandir");
       return accountsOf(CODEX);
-    } });
+    }, now: () => NOW });
     const usage = await reader.forWake("codex");
     assert.equal(usage.error, "unavailable");
     assert.equal(JSON.stringify(usage).includes("EACCES"), false, "no local error text in the payload");

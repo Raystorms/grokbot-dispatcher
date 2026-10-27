@@ -117,7 +117,15 @@ describe("read view", () => {
     const { view } = buildReadView(p, undefined, {});
     assert.deepEqual(view.waiting, [
       { type: "question", requestId: "rq", questions: [{ id: "q1", header: "H", question: "Pick?", options: ["A"] }] },
-      { type: "approval", requestId: "ra", kind: "command", detail: "rm -rf build", decisions: ["accept", "decline"] },
+      {
+        type: "approval",
+        requestId: "ra",
+        kind: "command",
+        detail: "rm -rf build",
+        decisions: ["accept", "decline"],
+        risk: "high",
+        riskReasons: ["recursive delete", "delete files"],
+      },
     ]);
   });
 
