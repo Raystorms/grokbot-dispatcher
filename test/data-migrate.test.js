@@ -138,7 +138,6 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.deepEqual(retired.map((r) => r.legacyPidFile), [path.join(h.from, "watch.pid.json"), path.join(h.from, "watch-dry-run", "watch.pid.json")]);
     for (const r of retired) {
       assert.ok(r.staged.includes("grok.token"));
-      assert.equal(r.recordLast, false);
       assert.equal(r.mayStop, true);
     }
     assert.deepEqual(result.stopped, [], "none was running");
@@ -208,9 +207,20 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.equal(run(h).result.migrated, true);
   });
 
-  it("a secret that can't be restricted to the user fails the migration rather than being published", () => {
+  it("a secret that can't be restricted to the user is still copied (with its home's ACL, as `auth` does) and reported", () => {
     const h = legacyHome();
-    assert.throws(() => run(h, { secureSecretFile: () => false }), /could not restrict .*grok\.token to the current user/);
+    const { result } = run(h, { secureSecretFile: () => false });
+    assert.equal(result.migrated, true);
+    assert.deepEqual(result.unsecured.sort(), ["grok.token", "notify.json"]);
+    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
+  });
+
+  it("a failing copy fails the migration, putting nothing in place", () => {
+    const h = legacyHome();
+    const boom = () => {
+      throw new Error("disk full");
+    };
+    assert.throws(() => run(h, { secureSecretFile: boom }), /Could not copy .*disk full\. Nothing was put in place and the files in .* are still there/);
     assert.equal(existsSync(h.to), false);
     assert.deepEqual(stagingLeft(h), []);
   });
@@ -219,7 +229,10 @@ describe("data dir migration from ~/.t3/bots", () => {
     // A failing copy: no watcher was asked to stop, so it keeps running.
     const failing = legacyHome();
     const asked = [];
-    assert.throws(() => run(failing, { secureSecretFile: () => false, onStop: (o) => asked.push(o) }));
+    const boom = () => {
+      throw new Error("disk full");
+    };
+    assert.throws(() => run(failing, { secureSecretFile: boom, onStop: (o) => asked.push(o) }));
     assert.deepEqual(asked, []);
     // A stopped watcher's last writes (made while it stopped) are in the copy.
     const h = legacyHome();
@@ -276,6 +289,25 @@ describe("data dir migration from ~/.t3/bots", () => {
     // The next try carries it into the new folder.
     run(h);
     assert.equal(JSON.parse(readFileSync(path.join(h.to, "watch.last.json"), "utf8")).lastPollAt, info.lastPollAt);
+  });
+
+  it("asks the caller to start the new watcher when the old version ran one, also after an earlier failed try", () => {
+    const stopped = legacyHome();
+    assert.equal(run(stopped, { stopResult: { retired: true, pid: 4242, info: PID_RECORD } }).result.startWatcher, true);
+    // An earlier try stopped it and failed: its pid file is gone, its record is in watch.last.json.
+    const retried = legacyHome(null, { pid: false });
+    assert.equal(run(retried).result.startWatcher, true);
+    // Never ran one (only the dry-run watcher's files): nothing to start.
+    const never = legacyHome({ "grok.token": "aaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbb\n" }, { pid: false });
+    assert.equal(run(never).result.startWatcher, false);
+  });
+
+  it("an isolated watch dir with an old watcher running fails before copying anything", () => {
+    const h = legacyHome();
+    let secured = 0;
+    const would = { retired: false, reason: "would-stop", pid: 4242 };
+    assert.throws(() => run(h, { mayStopWatcher: false, stopResult: would, secureSecretFile: () => ++secured > 0 }), /must stop first/);
+    assert.equal(secured, 0);
   });
 
   it("one migration at a time: another command's migration holds this one off", () => {
@@ -363,8 +395,12 @@ describe("data dir migration from ~/.t3/bots", () => {
       writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
       writeFileSync(path.join(h.from, "grok.token"), "cccccccccccccccccccc.dddddddddddddddddddd\n");
     };
-    // The changed token is copied again, and can't be restricted this time.
-    const { result } = run(h, { onStop, stopResult: { retired: true, pid: 4242 }, secureSecretFile: () => ++secured <= 2 });
+    // The changed token is copied again, and that copy fails.
+    const secureSecretFile = () => {
+      if (++secured > 2) throw new Error("disk full");
+      return true;
+    };
+    const { result } = run(h, { onStop, stopResult: { retired: true, pid: 4242 }, secureSecretFile });
     assert.equal(result.migrated, true);
     assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), h.files["notify-state.json"]);
     assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
@@ -574,7 +610,9 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.ok(retireAt > 0 && retireAt < src.indexOf("switch (cmd)"), "called in main before any command runs");
     // A stopped one is replaced at once, also for commands that don't start the watcher themselves.
     // Only for the real watcher: an old dry-run one is not replaced by one that POSTs real wakes.
-    assert.ok(src.includes('stoppedOld = migrateLegacyData().stopped?.includes("") ?? false;'));
+    assert.ok(src.includes("stoppedOld = moved.startWatcher ?? false;"));
+    // `watch` starts, runs or stops one itself; its --status (not for a dry run) leaves it to main.
+    assert.ok(src.includes('const replacesOld = stoppedOld && (cmd !== "watch" || (flags.status && !flags["dry-run"]));'));
     assert.ok(src.includes("if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();"));
   });
 });

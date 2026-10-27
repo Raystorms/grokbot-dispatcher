@@ -133,10 +133,11 @@ async function main() {
   const { flags, values } = parsed;
 
   // First run after the rename: copy the state from ~/.t3/bots (left in place) before anything reads it.
-  // Whether the old (non-dry-run) watcher was stopped here; an old dry-run one is not replaced.
+  // Whether the old (non-dry-run) watcher goes away here; an old dry-run one is not replaced.
   let stoppedOld = false;
   try {
-    stoppedOld = migrateLegacyData().stopped?.includes("") ?? false;
+    const moved = migrateLegacyData();
+    stoppedOld = moved.startWatcher ?? false;
   } catch (e) {
     fail(e, 1, { code: "data-migration-failed" });
   }
@@ -147,8 +148,9 @@ async function main() {
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
-  // An old watcher stopped here is replaced at once, whatever the command, unless it runs or stops one itself.
-  const replacesOld = stoppedOld && !(cmd === "watch" && (flags.run || flags.stop));
+  // An old watcher stopped here is replaced at once, whatever the command. `watch` starts, runs or stops
+  // one itself (only its --status, and not for a dry run, leaves that to this).
+  const replacesOld = stoppedOld && (cmd !== "watch" || (flags.status && !flags["dry-run"]));
   if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();
 
   try {
