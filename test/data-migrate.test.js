@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MIGRATION_RECORD, MOVED_NOTE, legacyStateFiles, migrateLegacyData } from "../lib/data-migrate.js";
 import { dataDir, watchDir } from "../lib/paths.js";
-import { legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers } from "../lib/watcher.js";
+import { legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers, spawnWatcherDetached } from "../lib/watcher.js";
 import { cliEnv } from "./cli-env.js";
 import { secureSecretFile } from "../lib/auth.js";
 
@@ -329,11 +329,27 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.equal(existsSync(h.to), false);
   });
 
-  it("goes on when an old watcher's pid file can't be removed: it keeps running on the old files", () => {
+  it("fails when an old watcher's pid file can't be removed: it would wake bots next to the new watcher", () => {
     const h = legacyHome();
-    const { result } = run(h, { stopResult: { retired: false, reason: "error: EPERM" } });
-    assert.equal(result.migrated, true);
-    assert.deepEqual(result.stopped, []);
+    assert.throws(() => run(h, { stopResult: { retired: false, reason: "error: EPERM" } }), /could not be stopped \(EPERM\); end it/);
+    assert.equal(existsSync(h.to), false);
+  });
+
+  it("a rename that keeps failing puts the user's empty data folder back", () => {
+    const h = legacyHome();
+    mkdirSync(h.to);
+    const busy = () => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    };
+    assert.throws(() => run(h, { renameSync: busy }), /busy/);
+    assert.equal(statSync(h.to).isDirectory(), true);
+  });
+
+  it("an old folder path that is a file holds no old data", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-migrate-file-"));
+    mkdirSync(path.join(home, ".t3"));
+    writeFileSync(path.join(home, ".t3", "bots"), "x");
+    assert.deepEqual(run({ from: path.join(home, ".t3", "bots"), to: path.join(home, ".grokbot-dispatcher") }).result, { migrated: false, reason: "no-legacy-data" });
   });
 
   it("copies again when a watcher that was running is stopped by another command meanwhile", () => {
@@ -553,6 +569,10 @@ describe("a watcher still running from ~/.t3/bots", () => {
 
   it("keepNewer: an older watcher's record does not set a newer catch-up point back", () => {
     const lastFile = path.join(mkdtempSync(path.join(tmpdir(), "gd-last-")), "watch.last.json");
+    // No seen time on either side: written (with its marker).
+    writeFileSync(lastFile, JSON.stringify({ pid: 7 }));
+    recordLastWatcher({ pid: 8 }, { lastFile, keepNewer: true, stoppedBy: "x" });
+    assert.equal(JSON.parse(readFileSync(lastFile, "utf8")).stoppedBy, "x");
     writeFileSync(lastFile, JSON.stringify({ pid: 9000, lastPollAt: "2026-10-27T09:59:59.000Z" }));
     recordLastWatcher({ pid: 1, lastPollAt: "2026-10-27T09:00:00.000Z" }, { lastFile, keepNewer: true });
     assert.equal(JSON.parse(readFileSync(lastFile, "utf8")).pid, 9000);
@@ -565,6 +585,10 @@ describe("a watcher still running from ~/.t3/bots", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-legacy-both-"));
     const from = path.join(dir, "old");
     const to = path.join(dir, "new");
+    // No old pid file: nothing to look at.
+    assert.deepEqual(retireLegacyWatchers({ from, to, retireOne: () => assert.fail("not called") }), []);
+    mkdirSync(path.join(from, "watch-dry-run"), { recursive: true });
+    writeFileSync(path.join(from, "watch.pid.json"), "{}");
     const seen = [];
     const results = retireLegacyWatchers({ from, to, retireOne: (o) => (seen.push(o), { retired: false, reason: "not-running" }) });
     assert.deepEqual(results.map((r) => [r.rel, r.dir]), [["", from], ["watch-dry-run", path.join(from, "watch-dry-run")]]);
@@ -602,14 +626,17 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.equal(JSON.parse(readFileSync(path.join(h.to, "watch.last.json"), "utf8")).pid, child.pid);
   });
 
-  it("a relative GROKBOT_DISPATCHER_HOME or watch dir is taken from the home folder: every command and the watcher agree", () => {
+  it("a relative GROKBOT_DISPATCHER_HOME is taken from the home folder; a relative watch dir (as before) from the caller's, passed on resolved", () => {
     const keys = ["GROKBOT_DISPATCHER_HOME", "GROKBOT_DISPATCHER_WATCH_DIR"];
     const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
     process.env.GROKBOT_DISPATCHER_HOME = "botdata";
     process.env.GROKBOT_DISPATCHER_WATCH_DIR = "botwatch";
     try {
       assert.equal(dataDir(), path.join(homedir(), "botdata"));
-      assert.equal(watchDir(), path.join(homedir(), "botwatch"));
+      assert.equal(watchDir(), path.resolve("botwatch"));
+      let opts = null;
+      spawnWatcherDetached({ spawn: (_exe, _args, o) => ((opts = o), { pid: 1, unref() {} }) });
+      assert.equal(opts.env.GROKBOT_DISPATCHER_WATCH_DIR, path.resolve("botwatch"));
     } finally {
       for (const [k, v] of Object.entries(prev)) {
         if (v === undefined) delete process.env[k];
@@ -635,8 +662,9 @@ describe("a watcher still running from ~/.t3/bots", () => {
     // A stopped one is replaced at once, also for commands that don't start the watcher themselves.
     // Only for the real watcher: an old dry-run one is not replaced by one that POSTs real wakes.
     assert.ok(src.includes("stoppedOld = moved.startWatcher ?? false;"));
-    // `watch` starts, runs or stops one itself; its --status (not for a dry run) leaves it to main.
-    assert.ok(src.includes('const replacesOld = stoppedOld && (cmd !== "watch" || (flags.status && !flags["dry-run"]));'));
+    // `watch` (not --dry-run) starts, runs or stops the real one itself; its --status leaves it to main.
+    assert.ok(src.includes('const realWatch = cmd === "watch" && !flags["dry-run"];'));
+    assert.ok(src.includes("const replacesOld = stoppedOld && (!realWatch || (flags.status && !flags.run && !flags.stop));"));
     assert.ok(src.includes("if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();"));
   });
 });

@@ -154,9 +154,10 @@ async function main() {
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
-  // An old watcher stopped here is replaced at once, whatever the command. `watch` starts, runs or stops
-  // one itself (only its --status, and not for a dry run, leaves that to this).
-  const replacesOld = stoppedOld && (cmd !== "watch" || (flags.status && !flags["dry-run"]));
+  // An old watcher stopped here is replaced at once, whatever the command. `watch` (not --dry-run, which is
+  // about the dry-run watcher) starts, runs or stops the real one itself; only its --status leaves that to this.
+  const realWatch = cmd === "watch" && !flags["dry-run"];
+  const replacesOld = stoppedOld && (!realWatch || (flags.status && !flags.run && !flags.stop));
   if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();
 
   try {
