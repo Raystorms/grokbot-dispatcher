@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
-import { codeStamp, killTrayOf, trayStatus, watcherStatus } from "../lib/watcher.js";
+import { codeStamp, killTrayOf, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher.js";
 import { readSettings } from "../lib/settings.js";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
@@ -225,6 +225,21 @@ describe("watch --status tray field", () => {
     assert.equal(killTrayOf({}, { kill }), false);
     assert.equal(killTrayOf({ tray: { running: true, pid: process.pid } }, { kill }), false, "never itself");
     assert.deepEqual(killed, [777]);
+  });
+
+  it("a tray's stop for a replaced watcher leaves the successor's pid file alone", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-only-"));
+    try {
+      const pidFile = path.join(dir, "watch.pid.json");
+      const successor = { pid: 999_999_999, heartbeatAt: new Date().toISOString() };
+      writeFileSync(pidFile, JSON.stringify(successor));
+      const r = stopWatcher({ pidFile, lastFile: path.join(dir, "watch.last.json"), onlyPid: process.pid });
+      assert.equal(r.notOwner, true);
+      assert.equal(r.pid, successor.pid);
+      assert.deepEqual(JSON.parse(readFileSync(pidFile, "utf8")), successor);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("watcherStatus includes it", () => {
