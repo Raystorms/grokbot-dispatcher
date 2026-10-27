@@ -1026,6 +1026,24 @@ describe("gatherStatus", () => {
     assert.equal(out.t3.error, "not-installed");
   });
 
+  it("T3 reachability fetch uses redirect:manual so a redirect response is not followed and is counted as reachable", async () => {
+    let capturedOpts;
+    const actions = makeActions({
+      fetch: async (_url, opts) => { capturedOpts = opts; return { status: 200, ok: true }; },
+    });
+    await actions.gatherStatus();
+    assert.equal(capturedOpts?.redirect, "manual", "fetch must include redirect:manual");
+  });
+
+  it("T3 redirect (opaque, status 0): classified as reachable", async () => {
+    // With redirect:manual, a 302 response becomes an opaque redirect (status 0).
+    // It must be treated as reachable because T3 did respond.
+    const actions = makeActions({ fetch: fakeFetchT3Up(0) });
+    const out = await actions.gatherStatus();
+    assert.equal(out.t3.reachable, true);
+    assert.equal(out.t3.status, 0);
+  });
+
   it("no bots: returns empty bots array", async () => {
     const actions = makeActions();
     const out = await actions.gatherStatus();
@@ -1297,9 +1315,6 @@ describe("status mode server", () => {
   });
 
   it("PAGE_JS: openSetup does not call initSetupMode (handlers registered once at bootstrap only)", () => {
-    // Extract the openSetup function body from PAGE_JS to confirm it no longer
-    // calls initSetupMode, which would accumulate duplicate event listeners on
-    // the test and save buttons every time the user navigates Back then reopens.
     const openSetupMatch = PAGE_JS.match(/function openSetup\(botName\)\s*\{([\s\S]*?)\n    \}/);
     assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
     assert.ok(!openSetupMatch[1].includes("initSetupMode"), "openSetup must not call initSetupMode");
@@ -1313,5 +1328,16 @@ describe("status mode server", () => {
     assert.ok(setupPos !== -1, "status branch calls initSetupMode");
     assert.ok(statusPos !== -1, "status branch calls initStatusMode");
     assert.ok(setupPos < statusPos, "initSetupMode called before initStatusMode in status branch");
+  });
+
+  it("PAGE_JS: openSetup increments testEpoch so in-flight test results from a previous bot are discarded", () => {
+    // openSetup must increment testEpoch to invalidate any pending fetch callback.
+    const openSetupMatch = PAGE_JS.match(/function openSetup\(botName\)\s*\{([\s\S]*?)\n    \}/);
+    assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
+    assert.ok(openSetupMatch[1].includes("testEpoch"), "openSetup must reference testEpoch");
+
+    // The test button handler must capture testEpoch at click time and check it before rendering.
+    assert.ok(PAGE_JS.includes("var myEpoch = ++testEpoch"), "test handler captures testEpoch per click");
+    assert.ok(PAGE_JS.includes("if (testEpoch !== myEpoch) return"), "test handler discards stale results");
   });
 });
