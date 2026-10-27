@@ -137,7 +137,7 @@ describe("data dir migration from ~/.t3/bots", () => {
       assert.equal(r.recordLast, false);
       assert.equal(r.mayStop, true);
     }
-    assert.equal(result.stopped, 0, "none was running");
+    assert.deepEqual(result.stopped, [], "none was running");
     // The old folder: every file as it was, plus the note naming the new place.
     const after = snapshot(h.from);
     const note = after[MOVED_NOTE];
@@ -224,7 +224,7 @@ describe("data dir migration from ~/.t3/bots", () => {
     };
     const stopResult = { retired: true, pid: 4242 };
     const { result } = run(h, { onStop, stopResult });
-    assert.equal(result.stopped, 2);
+    assert.deepEqual(result.stopped, ["", "watch-dry-run"]);
     assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
     assert.deepEqual(stagingLeft(h), []);
   });
@@ -242,15 +242,13 @@ describe("data dir migration from ~/.t3/bots", () => {
         return true;
       },
     });
-    assert.deepEqual(result, { migrated: false, reason: "exists", stopped: 0 });
+    assert.deepEqual(result, { migrated: false, reason: "exists", stopped: [] });
     assert.deepEqual(snapshot(h.to), { "winner.json": "{}" });
     assert.deepEqual(stagingLeft(h), []);
   });
 
-  it("fails, putting nothing in place, when the old watcher must stop first and can't or may not", () => {
+  it("fails, putting nothing in place, when the old watcher may not be stopped, or another command is stopping it", () => {
     for (const [stopResult, re] of [
-      [{ retired: false, reason: "could-not-stop", pid: 4242, error: "EPERM" }, /watcher running from .* \(pid 4242\) could not be stopped \(EPERM\)/],
-      [{ retired: false, reason: "error: EACCES" }, /could not be stopped \(error: EACCES\)/],
       [{ retired: false, reason: "would-stop", pid: 4242 }, /must stop first; run a command without GROKBOT_DISPATCHER_WATCH_DIR once/],
       [{ retired: false, reason: "stopping", pid: 4242 }, /\(pid 4242\) is still stopping; run the command again/],
     ]) {
@@ -263,11 +261,47 @@ describe("data dir migration from ~/.t3/bots", () => {
     }
   });
 
-  it("a dry-run watcher that can't be stopped fails it too", () => {
+  it("goes on when an old watcher can't be stopped: it keeps running on the old files, like another checkout's", () => {
+    for (const stopResult of [
+      { retired: false, reason: "could-not-stop", pid: 4242, error: "EPERM" },
+      { retired: false, reason: "error: EACCES" },
+    ]) {
+      const h = legacyHome();
+      const { result } = run(h, { stopResult });
+      assert.equal(result.migrated, true);
+      assert.deepEqual(result.stopped, []);
+    }
+  });
+
+  it("once one watcher is stopped here, another one still stopping elsewhere doesn't hold it up", () => {
     const h = legacyHome();
-    const retire = (opts) => (opts.legacyPidFile.includes("watch-dry-run") ? { retired: false, reason: "could-not-stop", pid: 77 } : { retired: false, reason: "not-running" });
-    assert.throws(() => run(h, { retireLegacyWatcher: retire }), /watch-dry-run \(pid 77\) could not be stopped/);
-    assert.equal(existsSync(h.to), false);
+    const retire = (o) => (o.legacyPidFile.includes("watch-dry-run") ? { retired: false, reason: "stopping", pid: 77 } : { retired: true, pid: 4242 });
+    const { result } = run(h, { retireLegacyWatcher: retire });
+    assert.equal(result.migrated, true);
+    assert.deepEqual(result.stopped, [""]);
+  });
+
+  it("copies again when another command already stopped the watcher (its copy may be from before)", () => {
+    const h = legacyHome();
+    const onStop = (o) => {
+      if (!o.legacyPidFile.includes("watch-dry-run")) writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
+    };
+    const { result } = run(h, { onStop, stopResult: { retired: false, reason: "already-retired", pid: 4242 } });
+    assert.deepEqual(result.stopped, []);
+    assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
+  });
+
+  it("keeps the first copy when the copy after the stop fails: complete, only without the last writes", () => {
+    const h = legacyHome();
+    let secured = 0;
+    const onStop = (o) => {
+      if (!o.legacyPidFile.includes("watch-dry-run")) writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
+    };
+    const { result } = run(h, { onStop, stopResult: { retired: true, pid: 4242 }, secureSecretFile: () => ++secured <= 2 });
+    assert.equal(result.migrated, true);
+    assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), h.files["notify-state.json"]);
+    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
+    assert.deepEqual(stagingLeft(h), []);
   });
 
   it("carries a dry-run watcher's last-seen times into its folder", () => {
@@ -531,10 +565,11 @@ describe("a watcher still running from ~/.t3/bots", () => {
 
   it("the CLI stops it (and the dry-run one) on any command (also `watch --run`), unless an isolated watch dir is set", () => {
     const src = readFileSync(path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "utf8");
-    const retireAt = src.indexOf('if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired) || stoppedOld;');
+    const retireAt = src.indexOf('if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired && r.rel === "") || stoppedOld;');
     assert.ok(retireAt > 0 && retireAt < src.indexOf("switch (cmd)"), "called in main before any command runs");
     // A stopped one is replaced at once, also for commands that don't start the watcher themselves.
-    assert.ok(src.includes("stoppedOld = migrateLegacyData().stopped > 0;"));
+    // Only for the real watcher: an old dry-run one is not replaced by one that POSTs real wakes.
+    assert.ok(src.includes('stoppedOld = migrateLegacyData().stopped?.includes("") ?? false;'));
     assert.ok(src.includes("if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();"));
   });
 });

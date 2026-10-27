@@ -133,15 +133,16 @@ async function main() {
   const { flags, values } = parsed;
 
   // First run after the rename: copy the state from ~/.t3/bots (left in place) before anything reads it.
+  // Whether the old (non-dry-run) watcher was stopped here; an old dry-run one is not replaced.
   let stoppedOld = false;
   try {
-    stoppedOld = migrateLegacyData().stopped > 0;
+    stoppedOld = migrateLegacyData().stopped?.includes("") ?? false;
   } catch (e) {
     fail(e, 1, { code: "data-migration-failed" });
   }
   // Every command (also `watch --run`): the watchers this checkout started from ~/.t3/bots (main and
   // dry run) go away, so there is never one per folder. An isolated watch dir (a test setup) never stops them.
-  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired) || stoppedOld;
+  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired && r.rel === "") || stoppedOld;
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
