@@ -1,0 +1,213 @@
+// The macOS tray (menu bar) helper, started by lib/tray/index.js as
+// `osascript -l JavaScript tray-mac.jxa <dataDir> <watcherPid> <version>`.
+// Plain JXA through the ObjC bridge: no compiled code, no other tools.
+//
+// stdout lines (one write each, so nothing waits in a buffer): `ready` once the icon is up,
+// `action:open-setup`, `action:stop` (then it exits), `error:<text>`. It reads only
+// `watch.pid.json` in the data folder, never notify.json or keys.
+//
+// It exits 0 by itself once the watcher is gone: when its parent changes (it was started by the
+// watcher, so a new parent means the watcher died; immune to pid reuse), when `kill(pid, 0)` fails
+// for the watcher pid, or when the pid file names another watcher.
+//
+// `--self-test` (anywhere in the arguments): build the app, icon and menu, print `ready`, exit 0.
+
+ObjC.import("Cocoa");
+ObjC.import("stdlib");
+ObjC.import("unistd");
+ObjC.import("signal");
+
+const POLL_SECONDS = 2;
+const SYMBOL = "antenna.radiowaves.left.and.right";
+const TEXT_TITLE = "GD";
+const TEMPLATE_IMAGE = "../../assets/logo/mark-template.png";
+const ERROR_MAX = 300;
+const STATUS_ERROR_MAX = 60;
+
+function out(line) {
+  try {
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData($(`${line}\n`).dataUsingEncoding($.NSUTF8StringEncoding));
+  } catch (e) {
+    $.exit(0); // nobody reads us any more
+  }
+}
+
+function oneLine(text, max) {
+  const s = String(text).replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+let lastErrorLine = null;
+function reportError(e) {
+  const line = `error:${oneLine(e && e.message ? e.message : e, ERROR_MAX)}`;
+  if (line === lastErrorLine) return;
+  lastErrorLine = line;
+  out(line);
+}
+
+/** This script's path, from the process arguments (`osascript -l JavaScript <file> …`). */
+function scriptPath() {
+  const args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments) || [];
+  const file = args.find((a) => /\.jxa$/.test(a));
+  if (!file) return null;
+  const abs = file.startsWith("/") ? file : `${ObjC.unwrap($.NSFileManager.defaultManager.currentDirectoryPath)}/${file}`;
+  return ObjC.unwrap($(abs).stringByStandardizingPath);
+}
+
+/** The repo's menu-bar mark (assets/logo, when the checkout has it), else an SF Symbol, else null. */
+function iconImage() {
+  const self = scriptPath();
+  if (self) {
+    const file = ObjC.unwrap($(self).stringByDeletingLastPathComponent.stringByAppendingPathComponent(TEMPLATE_IMAGE).stringByStandardizingPath);
+    if ($.NSFileManager.defaultManager.fileExistsAtPath(file)) {
+      const img = $.NSImage.alloc.initWithContentsOfFile(file);
+      if (!img.isNil()) {
+        const retina = $.NSBitmapImageRep.imageRepWithContentsOfFile(file.replace(/\.png$/, "@2x.png"));
+        if (!retina.isNil()) {
+          retina.size = img.size;
+          img.addRepresentation(retina);
+        }
+        img.template = true;
+        img.accessibilityDescription = "grokbot-dispatcher";
+        return img;
+      }
+    }
+  }
+  // macOS 11+; older systems get the text title.
+  if (typeof $.NSImage.imageWithSystemSymbolNameAccessibilityDescription === "function") {
+    const img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(SYMBOL, "grokbot-dispatcher");
+    if (!img.isNil()) {
+      img.template = true;
+      return img;
+    }
+  }
+  return null;
+}
+
+/** watch.pid.json as an object; null when missing, undefined when unreadable (e.g. caught mid-write). */
+function readPidFile(dataDir) {
+  if (!dataDir) return null;
+  const file = $(dataDir).stringByAppendingPathComponent("watch.pid.json");
+  const text = $.NSString.stringWithContentsOfFileEncodingError(file, $.NSUTF8StringEncoding, null);
+  if (text.isNil()) return $.NSFileManager.defaultManager.fileExistsAtPath(file) ? undefined : null;
+  try {
+    const value = JSON.parse(ObjC.unwrap(text));
+    return value && typeof value === "object" ? value : undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+
+function statusText(info) {
+  if (!info) return { line: "Watcher running", tip: null };
+  const n = Number.isInteger(info.trackedThreads) ? info.trackedThreads : 0;
+  const watching = `Watching ${n} thread${n === 1 ? "" : "s"}`;
+  if (info.lastError) {
+    return { line: `Last error: ${oneLine(info.lastError, STATUS_ERROR_MAX)}`, tip: `${watching}\nLast error: ${oneLine(info.lastError, ERROR_MAX)}` };
+  }
+  return { line: watching, tip: watching };
+}
+
+function run(argv) {
+  try {
+    main(argv);
+  } catch (e) {
+    reportError(e);
+    $.exit(1);
+  }
+}
+
+function main(argv) {
+  const selfTest = argv.includes("--self-test");
+  const [dataDir = "", pidArg = "", version = ""] = argv.filter((a) => a !== "--self-test");
+  const watcherPid = /^\d+$/.test(pidArg) ? Number(pidArg) : NaN;
+  // kill(0 or -1, 0) would test whole process groups.
+  if (!selfTest && !(watcherPid > 1)) throw new Error(`bad watcher pid: ${oneLine(pidArg, 40)}`);
+  // Started by the watcher itself (the normal case): a changed parent pid means it is gone.
+  const viaParent = $.getppid() === watcherPid;
+
+  const watcherGone = () => (viaParent && $.getppid() !== watcherPid) || $.kill(watcherPid, 0) !== 0;
+  if (!selfTest && watcherGone()) $.exit(0);
+
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory); // no Dock icon
+
+  let statusLine;
+  let item;
+  ObjC.registerSubclass({
+    name: "GrokbotDispatcherTray",
+    methods: {
+      "openSetup:": {
+        types: ["void", ["id"]],
+        implementation: () => out("action:open-setup"),
+      },
+      "stopWatcher:": {
+        types: ["void", ["id"]],
+        implementation: () => {
+          out("action:stop");
+          $.exit(0);
+        },
+      },
+      "tick:": {
+        types: ["void", ["id"]],
+        implementation: () => {
+          try {
+            refresh();
+          } catch (e) {
+            reportError(e);
+          }
+        },
+      },
+    },
+  });
+  const target = $.GrokbotDispatcherTray.alloc.init;
+
+  const menu = $.NSMenu.alloc.init;
+  menu.autoenablesItems = false;
+  statusLine = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("Watcher running", $(), "");
+  statusLine.enabled = false;
+  menu.addItem(statusLine);
+  const open = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("Open setup…", "openSetup:", "");
+  open.target = target;
+  menu.addItem(open);
+  menu.addItem($.NSMenuItem.separatorItem);
+  const stop = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("Stop watcher", "stopWatcher:", "");
+  stop.target = target;
+  menu.addItem(stop);
+
+  item = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
+  const button = item.button;
+  if (button.isNil()) throw new Error("no status item button");
+  const img = iconImage();
+  if (img) button.image = img;
+  else button.title = TEXT_TITLE;
+  item.menu = menu;
+
+  const name = version ? `grokbot-dispatcher ${version}` : "grokbot-dispatcher";
+  function show(info) {
+    const { line, tip } = statusText(info);
+    statusLine.title = line;
+    button.toolTip = tip ? `${name}\n${tip}` : name;
+  }
+
+  function refresh() {
+    if (watcherGone()) $.exit(0);
+    const info = readPidFile(dataDir);
+    if (info === undefined) return; // keep the last status
+    if (info && Number.isInteger(info.pid) && info.pid !== watcherPid) $.exit(0); // replaced
+    show(info);
+  }
+
+  if (selfTest) {
+    show(readPidFile(dataDir) || null);
+    out("ready");
+    $.exit(0);
+  }
+
+  refresh();
+  // Common modes: the checks go on while the menu is open (event tracking), not only when idle.
+  const timer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(POLL_SECONDS, target, "tick:", $(), true);
+  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSRunLoopCommonModes);
+  out("ready");
+  app.run;
+}
