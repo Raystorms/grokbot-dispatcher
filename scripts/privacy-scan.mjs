@@ -40,9 +40,15 @@ export function scanText(text, file = null, firstLine = 1) {
 }
 
 /**
- * The added lines of a unified diff (`git diff -U0 --no-prefix` or with a/ b/ prefixes) as
- * `{ file, line, text }`, with new-file line numbers.
+ * The file name of a "diff --git a/<path> b/<path>" line of a `--no-renames` diff (both halves are the
+ * same), unquoted if git quoted it. git writes this line also for empty and binary files.
  */
+function diffGitName(raw) {
+  const rest = raw.slice("diff --git ".length);
+  return rest.slice(0, (rest.length - 1) / 2).replace(/^"(.*)"$/, "$1").replace(/^a\//, "");
+}
+
+/** The added lines of a `--no-renames` unified diff with a/ b/ prefixes as `{ file, line, text }`, with new-file line numbers. */
 export function addedLines(diff) {
   const out = [];
   let file = null;
@@ -51,18 +57,11 @@ export function addedLines(diff) {
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("diff --git ")) {
       inHeader = true;
-      file = null;
+      file = diffGitName(raw);
       continue;
     }
-    if (inHeader) {
-      if (raw.startsWith("+++ ")) {
-        const name = raw.slice(4).replace(/\t$/, "");
-        file = name === "/dev/null" ? null : name.replace(/^b\//, "");
-        continue;
-      } else if (raw.startsWith("@@ ")) {
-        inHeader = false;
-      } else continue;
-    }
+    if (inHeader && !raw.startsWith("@@ ")) continue;
+    inHeader = false;
     if (raw.startsWith("@@ ")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
       line = m ? Number(m[1]) : 0;
@@ -76,30 +75,23 @@ export function addedLines(diff) {
   return out;
 }
 
-/**
- * The file names of a `--no-renames` diff with a/ b/ prefixes, from the "diff --git a/<path> b/<path>"
- * lines (git writes no +++ line for an empty or binary file).
- */
+/** The file names of a diff (see addedLines). */
 export function diffFiles(diff) {
-  const files = [];
-  for (const raw of diff.split("\n")) {
-    if (!raw.startsWith("diff --git ")) continue;
-    const rest = raw.slice("diff --git ".length);
-    files.push(rest.slice(0, (rest.length - 1) / 2).replace(/^"(.*)"$/, "$1").replace(/^a\//, ""));
-  }
-  return files;
+  return diff.split("\n").filter((raw) => raw.startsWith("diff --git ")).map(diffGitName);
 }
 
-/** Findings `{ file, path: true, rule, masked }` for a file name; `masked` is the name with each match replaced by ***. */
+/** The file name with every personal-looking match replaced by ***. */
+export function maskPath(file) {
+  let masked = file;
+  for (const g of scanLine(file, { file }).sort((a, b) => b.column - a.column)) {
+    masked = masked.slice(0, g.column - 1) + "***" + masked.slice(g.column - 1 + g.length);
+  }
+  return masked;
+}
+
+/** Findings `{ file, path: true, rule }` for a file name. */
 export function scanPath(file) {
-  const found = scanLine(file, { file });
-  return found.map((f) => {
-    let masked = file;
-    for (const g of [...found].sort((a, b) => b.column - a.column)) {
-      masked = masked.slice(0, g.column - 1) + "***" + masked.slice(g.column - 1 + g.length);
-    }
-    return { file, path: true, rule: f.rule, masked };
-  });
+  return scanLine(file, { file }).map((f) => ({ file, path: true, rule: f.rule }));
 }
 
 /** Findings for the added lines and the file names of a unified diff. */
@@ -118,8 +110,8 @@ export function scanMessage(message, commit) {
 }
 
 export function formatFinding(f) {
-  if (f.path) return `file name ${f.masked}: looks like personal info (${f.rule})`;
-  const where = f.commit ? `commit ${f.commit.slice(0, 10)} message line ${f.line}` : `${f.file}:${f.line}:${f.column}`;
+  if (f.path) return `file name ${maskPath(f.file)}: looks like personal info (${f.rule})`;
+  const where = f.commit ? `commit ${f.commit.slice(0, 10)} message line ${f.line}` : `${maskPath(f.file)}:${f.line}:${f.column}`;
   return `${where}: looks like personal info (${f.rule})`;
 }
 
@@ -173,13 +165,18 @@ export function scanTree(cwd = process.cwd()) {
   return out;
 }
 
+/** A workflow command property value, escaped as GitHub requires. */
+function escapeProperty(value) {
+  return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+
 function main(argv) {
   const arg = (name) => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
   };
   let findings;
-  if (argv.includes("--all")) findings = scanTree();
+  if (argv.includes("--all")) findings = scanTree(git(["rev-parse", "--show-toplevel"]).trim());
   else if (arg("--head")) findings = scanRange(arg("--base"), arg("--head"));
   else {
     console.error("usage: privacy-scan.mjs --base <rev> --head <rev> | --all");
@@ -187,7 +184,8 @@ function main(argv) {
   }
   const annotate = process.env.GITHUB_ACTIONS === "true";
   for (const f of findings) {
-    const at = f.file && !f.path ? `file=${f.file},line=${f.line},col=${f.column}` : "";
+    // A file whose name itself looks personal gets no file= property, so the log only shows it masked.
+    const at = f.file && !f.path && maskPath(f.file) === f.file ? `file=${escapeProperty(f.file)},line=${f.line},col=${f.column}` : "";
     console.log(annotate ? `::error ${at}::${formatFinding(f)}` : formatFinding(f));
   }
   if (findings.length) {

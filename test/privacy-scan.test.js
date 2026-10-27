@@ -24,6 +24,8 @@ describe("public personal-info scan", () => {
     assert.deepEqual(rules(`"/home/${realName}/.config"`), ["home-path"]);
     assert.deepEqual(rules(`/mnt/c/Users/${realName}/repo`), ["home-path"]);
     assert.deepEqual(rules(`/var/home/${realName}`), ["home-path"]);
+    assert.deepEqual(rules(`/Volumes/Data/Users/${realName}`), ["home-path"]);
+    assert.deepEqual(rules(`file:///Users/${realName}/x`), ["home-path"]);
   });
 
   it("allows the neutral example home paths and placeholders", () => {
@@ -37,6 +39,9 @@ describe("public personal-info scan", () => {
       "C:\\Users\\<name>\\x",
       "/Users/$USER/x",
       "https://example.com/home/page",
+      "import x from './components/users/list.js'",
+      "http://localhost:3000/users/42",
+      "docs/home/guide.md",
     ]) {
       assert.deepEqual(rules(ok), [], ok);
     }
@@ -123,6 +128,27 @@ describe("public personal-info scan", () => {
   it("masks every match in a file name", () => {
     assert.deepEqual(scanPath(`a/${realName}${at}gmail.com/C_Users/b.txt`).map(formatFinding), ["file name a/***/C_Users/b.txt: looks like personal info (email)"]);
     assert.deepEqual(scanPath("lib/ok.js"), []);
+  });
+
+  it("masks a personal-looking file name in findings about its contents, and reads quoted names", () => {
+    const diff = [
+      `diff --git a/notes/${realName}${at}gmail.com.md b/notes/${realName}${at}gmail.com.md`,
+      "--- /dev/null",
+      `+++ b/notes/${realName}${at}gmail.com.md`,
+      "@@ -0,0 +1 @@",
+      `+id ${THREAD_UUID}`,
+      'diff --git "a/test/x\\"y.js" "b/test/x\\"y.js"',
+      "--- /dev/null",
+      '+++ "b/test/x\\"y.js"',
+      "@@ -0,0 +1 @@",
+      `+id ${THREAD_UUID}`,
+    ].join("\n");
+    const out = scanDiff(diff).map(formatFinding);
+    assert.deepEqual(out, [
+      "file name notes/***: looks like personal info (email)",
+      "notes/***:1:4: looks like personal info (uuid)",
+      'test/x\\"y.js:1:4: looks like personal info (uuid)',
+    ]);
   });
 
   it("scans the names of empty and binary new files, which get no +++ line", () => {

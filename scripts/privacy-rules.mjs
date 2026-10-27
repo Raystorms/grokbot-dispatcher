@@ -24,8 +24,9 @@ export const RULES = [
   {
     id: "home-path",
     // C:\Users\<name> (any number of backslashes, or slashes), /Users/<name>, /home/<name>, also nested
-    // (/mnt/c/Users/<name>, /var/home/<name>), but not a URL path (example.com/home/page).
-    re: /(?:(?<![\p{L}\p{N}_])[a-z]:(?:\\+|\/)users|(?<!\.[a-z]{2,63})\/(?:users|home))(?:\\+|\/)([\p{L}\p{N}_-](?:[\p{L}\p{N}._-]*[\p{L}\p{N}_-])?)/giu,
+    // under the usual mount points (/mnt/c/Users/<name>, /var/home/<name>, /Volumes/Data/Users/<name>),
+    // but not a relative or URL path (./components/users/list.js, example.com/home/page).
+    re: /(?:(?<![\p{L}\p{N}_])[a-z]:(?:\\+|\/)users|(?:(?<![\p{L}\p{N}_.~\/-])|(?<=\/mnt\/[a-z]|^\/var|[\s"'`=(]\/var|\/Volumes\/[^\/\s"'`]+|file:\/\/))\/(?:users|home))(?:\\+|\/)([\p{L}\p{N}_-](?:[\p{L}\p{N}._-]*[\p{L}\p{N}_-])?)/giu,
     allow: (m) => NEUTRAL_USERS.has(m[1].toLowerCase()),
   },
   {
