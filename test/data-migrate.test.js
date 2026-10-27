@@ -1,13 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MOVED_NOTE, legacyStateFiles, migrateLegacyData } from "../lib/data-migrate.js";
 import { dataDir } from "../lib/paths.js";
-import { LEGACY_STOP_MARK_PREFIX, legacyStopMarkPath, legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers, spawnWatcherDetached } from "../lib/watcher.js";
+import { legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers, spawnWatcherDetached } from "../lib/watcher.js";
 import { cliEnv } from "./cli-env.js";
 import { secureSecretFile } from "../lib/auth.js";
 
@@ -91,6 +91,10 @@ const run = (h, deps = {}) => {
       retired.push({ ...opts, staged });
       deps.onStop?.(opts);
       return deps.stopResult ?? { retired: false, reason: "not-running" };
+    },
+    // No pid is alive (so nothing is waited for) unless a test says otherwise.
+    kill: () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
     },
     ...deps,
   });
@@ -247,10 +251,9 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.deepEqual(stagingLeft(h), []);
   });
 
-  it("fails, putting nothing in place, when the old watcher may not be stopped, or another command is stopping it", () => {
+  it("fails, putting nothing in place, when the old watcher may not be stopped (an isolated watch dir)", () => {
     for (const [stopResult, re] of [
-      [{ retired: false, reason: "would-stop", pid: 4242 }, /must stop first; run a command without GROKBOT_DISPATCHER_WATCH_DIR once/],
-      [{ retired: false, reason: "stopping", pid: 4242 }, /\(pid 4242\) is still stopping; run the command again/],
+      [{ retired: false, reason: "would-stop", pid: 4242 }, /\(pid 4242\) must stop first; run a command without GROKBOT_DISPATCHER_WATCH_DIR once/],
     ]) {
       const h = legacyHome();
       const before = snapshot(h.from);
@@ -261,32 +264,21 @@ describe("data dir migration from ~/.t3/bots", () => {
     }
   });
 
-  it("goes on when an old watcher can't be stopped: it keeps running on the old files, like another checkout's", () => {
-    for (const stopResult of [
-      { retired: false, reason: "could-not-stop", pid: 4242, error: "EPERM" },
-      { retired: false, reason: "error: EACCES" },
-    ]) {
-      const h = legacyHome();
-      const { result } = run(h, { stopResult });
-      assert.equal(result.migrated, true);
-      assert.deepEqual(result.stopped, []);
-    }
-  });
-
-  it("once one watcher is stopped here, another one still stopping elsewhere doesn't hold it up", () => {
+  it("goes on when an old watcher's pid file can't be removed: it keeps running on the old files", () => {
     const h = legacyHome();
-    const retire = (o) => (o.legacyPidFile.includes("watch-dry-run") ? { retired: false, reason: "stopping", pid: 77 } : { retired: true, pid: 4242 });
-    const { result } = run(h, { retireLegacyWatcher: retire });
+    const { result } = run(h, { stopResult: { retired: false, reason: "error: EPERM" } });
     assert.equal(result.migrated, true);
-    assert.deepEqual(result.stopped, [""]);
+    assert.deepEqual(result.stopped, []);
   });
 
-  it("copies again when another command already stopped the watcher (its copy may be from before)", () => {
+  it("copies again when a watcher that was running is stopped by another command meanwhile", () => {
     const h = legacyHome();
+    writeFileSync(path.join(h.from, "watch.pid.json"), JSON.stringify({ ...PID_RECORD, heartbeatAt: new Date().toISOString() }));
     const onStop = (o) => {
       if (!o.legacyPidFile.includes("watch-dry-run")) writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
     };
-    const { result } = run(h, { onStop, stopResult: { retired: false, reason: "already-retired", pid: 4242 } });
+    // Alive when checked before the copy; the other command's stop is what this one finds.
+    const { result } = run(h, { onStop, kill: () => {}, exitWaitMs: 0 });
     assert.deepEqual(result.stopped, []);
     assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
   });
@@ -352,10 +344,9 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.equal(existsSync(path.join(h.from, MOVED_NOTE)), false);
   });
 
-  it("lists only state files: no locks, temp files, pid files, stop marks, note or other folders", () => {
+  it("lists only state files: no locks, temp files, pid files, note or other folders", () => {
     const h = legacyHome();
     addNoise(h.from);
-    writeFileSync(path.join(h.from, `${LEGACY_STOP_MARK_PREFIX}0123456789abcdef.json`), "");
     writeFileSync(path.join(h.from, "watch-dry-run", "watch.pid.json"), "{}");
     writeFileSync(path.join(h.from, MOVED_NOTE), "x");
     assert.deepEqual(legacyStateFiles(h.from), Object.keys(h.files).sort());
@@ -385,103 +376,73 @@ describe("data dir migration from ~/.t3/bots", () => {
 });
 
 describe("a watcher still running from ~/.t3/bots", () => {
-  const bin = path.resolve("C:/x/grokbot-dispatcher/bin/grokbot-dispatcher.mjs");
   const NOW_MS = Date.parse("2026-10-27T10:00:00.000Z");
-  const OURS = "C:/x/grokbot-dispatcher/bin/t3bot.mjs";
-  const setup = (info, { survives = false, killError = null } = {}) => {
+  const setup = (info = {}) => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-legacy-watch-"));
     const legacyPidFile = path.join(dir, "watch.pid.json");
-    const record = { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z", heartbeatAt: new Date(NOW_MS - 5000).toISOString(), lastPollAt: "2026-10-27T09:59:50.000Z", ...info };
+    const record = { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z", heartbeatAt: new Date(NOW_MS - 5000).toISOString(), lastPollAt: "2026-10-27T09:59:50.000Z", binPath: "C:/x/old-checkout/bin/t3bot.mjs", ...info };
     for (const k of Object.keys(record)) if (record[k] === undefined) delete record[k];
     writeFileSync(legacyPidFile, JSON.stringify(record));
-    const killed = [];
-    const alive = new Set([4242]);
-    const s = { killed, alive, legacyPidFile, mark: legacyStopMarkPath(legacyPidFile, record) };
-    s.deps = {
+    const signals = [];
+    const deps = {
       legacyPidFile,
       lastFile: path.join(dir, "new", "watch.last.json"),
-      binPath: bin,
       nowMs: NOW_MS,
-      exitWaitMs: 100,
+      // Only probes: nothing is ever killed.
       kill: (pid, sig) => {
-        if (sig === 0) {
-          if (!alive.has(pid)) throw Object.assign(new Error("gone"), { code: "ESRCH" });
-          return;
-        }
-        // The mark is the claim: written before the kill, so a lost kill can't lead to a second one on a reused pid.
-        assert.ok(existsSync(s.mark), "stop mark written before the kill");
-        killed.push(pid);
-        if (killError) throw Object.assign(new Error(killError), { code: killError });
-        if (!survives) alive.delete(pid);
+        signals.push(sig);
+        if (sig !== 0) throw new Error("killed");
       },
     };
-    s.before = readFileSync(legacyPidFile, "utf8");
-    return s;
+    return { dir, legacyPidFile, record, signals, deps };
   };
 
-  it("is stopped when this checkout started it (legacy t3bot entry), and the new watcher catches up from it", () => {
-    const s = setup({ binPath: OURS });
-    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: true, pid: 4242 });
-    assert.deepEqual(s.killed, [4242]);
-    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).lastPollAt, "2026-10-27T09:59:50.000Z");
-    assert.equal(readFileSync(s.legacyPidFile, "utf8"), s.before, "the old pid file is left as it was");
-    assert.ok(existsSync(s.mark), "its stop mark stays next to the old pid file");
+  it("is stopped like `watch --stop`: its pid file is removed (it then exits on its own), nothing is killed", () => {
+    const s = setup();
+    writeFileSync(path.join(s.dir, "notify-state.json"), "{}");
+    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: true, pid: 4242, info: s.record });
+    assert.equal(existsSync(s.legacyPidFile), false);
+    assert.ok(s.signals.every((sig) => sig === 0), "only liveness probes");
+    // The new watcher catches up from what it had seen; the old folder's other files stay.
+    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).lastPollAt, s.record.lastPollAt);
+    assert.equal(readFileSync(path.join(s.dir, "notify-state.json"), "utf8"), "{}");
   });
 
-  it("is stopped only once: a reused pid with the old, still fresh pid file is not killed again (with or without a start time)", () => {
-    for (const startedAt of ["2026-10-27T08:00:00.000Z", undefined]) {
-      const s = setup({ binPath: OURS, startedAt });
-      retireLegacyWatcher(s.deps);
-      s.alive.add(4242); // Windows gave the pid to another process within the heartbeat window.
-      assert.deepEqual(retireLegacyWatcher(s.deps), { retired: false, reason: "already-retired", pid: 4242 });
-      assert.deepEqual(s.killed, [4242]);
+  it("works for a watcher from any checkout, also one whose pid file doesn't name it", () => {
+    for (const binPath of ["C:/elsewhere/bin/t3bot.mjs", undefined]) {
+      const s = setup({ binPath });
+      assert.equal(retireLegacyWatcher(s.deps).retired, true);
     }
   });
 
-  it("only the process that creates the stop mark kills: another one claimed it and is stopping it", () => {
-    const s = setup({ binPath: OURS });
-    writeFileSync(s.mark, "");
-    // Still alive after the wait: not reported as gone (the migration must not copy yet).
-    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: false, reason: "stopping", pid: 4242 });
-    // It exits while this one waits.
-    let probes = 0;
-    const exiting = {
-      ...s.deps,
-      kill: (pid, sig) => {
-        if (sig === 0 && ++probes > 1) s.alive.delete(pid);
-        return s.deps.kill(pid, sig);
-      },
-    };
-    assert.deepEqual(retireLegacyWatcher(exiting), { retired: false, reason: "already-retired", pid: 4242 });
-    assert.deepEqual(s.killed, []);
+  it("a second command finds nothing to stop, and a reused pid is never at risk", () => {
+    const s = setup();
+    retireLegacyWatcher(s.deps);
+    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: false, reason: "not-running" });
+    assert.ok(s.signals.every((sig) => sig === 0));
   });
 
-  it("follows a claim whose process died before recording how the stop went with a new attempt", () => {
-    const s = setup({ binPath: OURS });
-    writeFileSync(s.mark, "");
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(s.mark, old, old);
-    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: true, pid: 4242 });
-    assert.deepEqual(s.killed, [4242]);
-    assert.equal(existsSync(s.mark), false, "the dead claim is removed once the new attempt recorded its outcome");
-    assert.ok(JSON.parse(readFileSync(legacyStopMarkPath(s.legacyPidFile, { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z" }, 1), "utf8")).stoppedAt);
+  it("is left alone when it is not running", () => {
+    const s = setup({ heartbeatAt: new Date(NOW_MS - 10 * 60_000).toISOString() });
+    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: false, reason: "not-running" });
+    assert.ok(existsSync(s.legacyPidFile), "a stale pid file stays");
   });
 
-  it("leaves a watcher alone whose pid file doesn't name its checkout (from before that was recorded)", () => {
-    const s = setup({});
-    assert.equal(retireLegacyWatcher(s.deps).reason, "other-checkout");
-    assert.deepEqual(s.killed, []);
+  it("with mayStop false only says it would stop it", () => {
+    const s = setup();
+    assert.deepEqual(retireLegacyWatcher({ ...s.deps, mayStop: false }), { retired: false, reason: "would-stop", pid: 4242 });
+    assert.ok(existsSync(s.legacyPidFile));
   });
 
-  it("two commands retrying at once: only the one that creates the next mark kills", () => {
-    const s = setup({ binPath: OURS });
-    const old = new Date(Date.now() - 60_000);
-    writeFileSync(s.mark, JSON.stringify({ failedAt: old.toISOString() }));
-    utimesSync(s.mark, old, old);
-    // The other command has just claimed the next attempt (and is stopping it).
-    writeFileSync(legacyStopMarkPath(s.legacyPidFile, { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z" }, 1), "");
-    assert.equal(retireLegacyWatcher({ ...s.deps, retryAfterMs: 0 }).reason, "stopping");
-    assert.deepEqual(s.killed, []);
+  it("does not set the new watcher's catch-up back: a newer watch.last.json stays", () => {
+    const s = setup();
+    mkdirSync(path.dirname(s.deps.lastFile), { recursive: true });
+    writeFileSync(s.deps.lastFile, JSON.stringify({ pid: 9000, lastPollAt: "2026-10-27T09:59:59.000Z" }));
+    assert.equal(retireLegacyWatcher(s.deps).retired, true);
+    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).pid, 9000);
+    // Without keepNewer (`watch --stop` of the current watcher) it is written as before.
+    recordLastWatcher({ pid: 1, lastPollAt: "2026-01-01T00:00:00.000Z" }, { lastFile: s.deps.lastFile });
+    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).pid, 1);
   });
 
   it("retires both old watchers, naming each one's folder, and lists the ones still running", () => {
@@ -490,7 +451,7 @@ describe("a watcher still running from ~/.t3/bots", () => {
     const to = path.join(dir, "new");
     const seen = [];
     const results = retireLegacyWatchers({ from, to, retireOne: (o) => (seen.push(o), { retired: false, reason: "not-running" }) });
-    assert.deepEqual(results.map((r) => r.dir), [from, path.join(from, "watch-dry-run")]);
+    assert.deepEqual(results.map((r) => [r.rel, r.dir]), [["", from], ["watch-dry-run", path.join(from, "watch-dry-run")]]);
     assert.deepEqual(seen.map((o) => [o.legacyPidFile, o.lastFile]), [
       [path.join(from, "watch.pid.json"), path.join(to, "watch.last.json")],
       [path.join(from, "watch-dry-run", "watch.pid.json"), path.join(to, "watch-dry-run", "watch.last.json")],
@@ -498,7 +459,34 @@ describe("a watcher still running from ~/.t3/bots", () => {
     mkdirSync(path.join(from, "watch-dry-run"), { recursive: true });
     const beat = new Date().toISOString();
     writeFileSync(path.join(from, "watch-dry-run", "watch.pid.json"), JSON.stringify({ pid: process.pid, heartbeatAt: beat, binPath: "C:/elsewhere/bin/t3bot.mjs" }));
-    assert.deepEqual(legacyWatchersRunning({ from, to }), [{ dir: path.join(from, "watch-dry-run"), pid: process.pid, binPath: "C:/elsewhere/bin/t3bot.mjs", sameCheckout: false }]);
+    assert.deepEqual(legacyWatchersRunning({ from, to }), [{ dir: path.join(from, "watch-dry-run"), pid: process.pid, binPath: "C:/elsewhere/bin/t3bot.mjs" }]);
+  });
+
+  it("a real old watcher stops sending, exits, and the copy is what it left", async () => {
+    // Behaves like the watcher before the rename: heartbeats into its pid file, exits once that is gone.
+    const h = legacyHome(null, { pid: false });
+    const pidFile = path.join(h.from, "watch.pid.json");
+    const script = `
+      const fs = require("node:fs");
+      const pidFile = ${JSON.stringify(pidFile)};
+      const beat = () => fs.writeFileSync(pidFile, JSON.stringify({ pid: process.pid, heartbeatAt: new Date().toISOString(), lastPollAt: new Date().toISOString(), binPath: "C:/elsewhere/bin/t3bot.mjs" }));
+      beat();
+      setInterval(() => {
+        if (!fs.existsSync(pidFile)) {
+          fs.writeFileSync(${JSON.stringify(path.join(h.from, "notify-state.json"))}, '{"final":true}\\n');
+          process.exit(0);
+        }
+        beat();
+      }, 100);
+    `;
+    const child = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
+    const exited = new Promise((r) => child.on("exit", r));
+    while (!existsSync(pidFile)) await new Promise((r) => setTimeout(r, 20));
+    const result = migrateLegacyData({ from: h.from, to: h.to, now: () => NOW, secureSecretFile: () => true, exitWaitMs: 10_000 });
+    assert.deepEqual(result.stopped, [""]);
+    await exited;
+    assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
+    assert.equal(JSON.parse(readFileSync(path.join(h.to, "watch.last.json"), "utf8")).pid, child.pid);
   });
 
   it("a started watcher gets a relative GROKBOT_DISPATCHER_HOME resolved, so it uses the caller's data dir", () => {
@@ -513,54 +501,6 @@ describe("a watcher still running from ~/.t3/bots", () => {
       if (prev === undefined) delete process.env.GROKBOT_DISPATCHER_HOME;
       else process.env.GROKBOT_DISPATCHER_HOME = prev;
     }
-  });
-
-  it("reports a watcher it could not stop, and leaves it alone for a while instead of waiting on every command", () => {
-    const denied = setup({ binPath: OURS }, { survives: true, killError: "EPERM" });
-    const t0 = Date.now();
-    assert.deepEqual(retireLegacyWatcher({ ...denied.deps, exitWaitMs: 5000 }), { retired: false, reason: "could-not-stop", pid: 4242, error: "EPERM" });
-    assert.ok(Date.now() - t0 < 2000, "a refused kill is not waited on");
-    assert.deepEqual(retireLegacyWatcher(denied.deps), { retired: false, reason: "could-not-stop", pid: 4242, error: "EPERM" }, "reported again");
-    assert.deepEqual(denied.killed, [4242], "without another try");
-    // Once the hold-off is over, a later command tries again, under a new mark: a claim is never replaced.
-    assert.equal(retireLegacyWatcher({ ...denied.deps, retryAfterMs: 0 }).reason, "could-not-stop");
-    assert.deepEqual(denied.killed, [4242, 4242]);
-    // Only the latest mark stays: the marks don't pile up while it keeps failing.
-    const marks = () => readdirSync(path.dirname(denied.legacyPidFile)).filter((n) => n.startsWith(LEGACY_STOP_MARK_PREFIX));
-    assert.deepEqual(marks(), [path.basename(legacyStopMarkPath(denied.legacyPidFile, { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z" }, 1))]);
-    retireLegacyWatcher({ ...denied.deps, retryAfterMs: 0 });
-    assert.equal(marks().length, 1);
-    const survivor = setup({ binPath: OURS }, { survives: true });
-    assert.equal(retireLegacyWatcher(survivor.deps).reason, "could-not-stop");
-    assert.equal(retireLegacyWatcher(survivor.deps).reason, "could-not-stop");
-    assert.deepEqual(survivor.killed, [4242]);
-    assert.equal(existsSync(survivor.deps.lastFile), false);
-  });
-
-  it("does not set the new watcher's catch-up back: a newer watch.last.json stays", () => {
-    const s = setup({ binPath: OURS });
-    mkdirSync(path.dirname(s.deps.lastFile), { recursive: true });
-    writeFileSync(s.deps.lastFile, JSON.stringify({ pid: 9000, lastPollAt: "2026-10-27T09:59:59.000Z" }));
-    assert.equal(retireLegacyWatcher(s.deps).retired, true);
-    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).pid, 9000);
-    // Without keepNewer (a watcher stopped by its own checkout) it is written as before.
-    recordLastWatcher({ pid: 1, lastPollAt: "2026-01-01T00:00:00.000Z" }, { lastFile: s.deps.lastFile });
-    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).pid, 1);
-  });
-
-  it("with mayStop false only says it would stop it", () => {
-    const s = setup({ binPath: OURS });
-    assert.deepEqual(retireLegacyWatcher({ ...s.deps, mayStop: false }), { retired: false, reason: "would-stop", pid: 4242 });
-    assert.deepEqual(s.killed, []);
-    assert.equal(existsSync(s.mark), false);
-  });
-
-  it("is left alone when another checkout started it, or when it is not running", () => {
-    const other = setup({ binPath: "C:/elsewhere/bin/t3bot.mjs" });
-    assert.equal(retireLegacyWatcher(other.deps).reason, "other-checkout");
-    const stale = setup({ binPath: OURS, heartbeatAt: new Date(NOW_MS - 10 * 60_000).toISOString() });
-    assert.equal(retireLegacyWatcher(stale.deps).reason, "not-running");
-    assert.deepEqual([...other.killed, ...stale.killed], []);
   });
 
   it("the CLI stops it (and the dry-run one) on any command (also `watch --run`), unless an isolated watch dir is set", () => {
