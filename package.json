@@ -8,7 +8,9 @@
     "t3bot": "./bin/t3bot.mjs"
   },
   "scripts": {
-    "test": "node --test test/**/*.test.js"
+    "test": "node --test test/**/*.test.js",
+    "setup-hooks": "git config core.hooksPath .githooks",
+    "privacy-scan": "node scripts/privacy-scan.mjs --all"
   },
   "engines": {
     "node": ">=22"
