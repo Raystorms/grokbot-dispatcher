@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
 import { inspectAttachmentPaths, summarizeAttachments } from "../lib/attachments.js";
-import { printJson, fail } from "../lib/output.js";
+import { addNotice, printJson, fail } from "../lib/output.js";
 import { openWorker } from "../lib/backends/index.js";
 import { readPromptForCommand, resolveRuntimeMode, withPreparedWorktree } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
@@ -138,6 +138,12 @@ async function main() {
   try {
     const moved = migrateLegacyData();
     stoppedOld = moved.startWatcher ?? false;
+    if (moved.migrated) {
+      addNotice(`Copied this tool's data from ${moved.from} to ${moved.to} (the old files stay where they were).`);
+      if (moved.unsecured?.length) {
+        addNotice(`Could not restrict ${moved.unsecured.join(", ")} in ${moved.to} to the current user; they keep the folder's inherited access.`);
+      }
+    }
   } catch (e) {
     fail(e, 1, { code: "data-migration-failed" });
   }

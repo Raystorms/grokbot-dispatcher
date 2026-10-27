@@ -6,8 +6,8 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MIGRATION_RECORD, MOVED_NOTE, legacyStateFiles, migrateLegacyData } from "../lib/data-migrate.js";
-import { dataDir } from "../lib/paths.js";
-import { legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers, spawnWatcherDetached } from "../lib/watcher.js";
+import { dataDir, watchDir } from "../lib/paths.js";
+import { legacyWatchersRunning, recordLastWatcher, retireLegacyWatcher, retireLegacyWatchers } from "../lib/watcher.js";
 import { cliEnv } from "./cli-env.js";
 import { secureSecretFile } from "../lib/auth.js";
 
@@ -301,9 +301,13 @@ describe("data dir migration from ~/.t3/bots", () => {
   it("asks the caller to start the new watcher when the old version ran one, also after an earlier failed try", () => {
     const stopped = legacyHome();
     assert.equal(run(stopped, { stopResult: { retired: true, pid: 4242, info: PID_RECORD } }).result.startWatcher, true);
-    // An earlier try stopped it and failed: its pid file is gone, its record is in watch.last.json.
+    // An earlier try stopped it and failed: its pid file is gone, its (marked) record is in watch.last.json.
     const retried = legacyHome(null, { pid: false });
+    writeFileSync(path.join(retried.from, "watch.last.json"), JSON.stringify({ ...PID_RECORD, stoppedBy: "grokbot-dispatcher-migration" }));
     assert.equal(run(retried).result.startWatcher, true);
+    // The user stopped it (`watch --stop` of the old version): it stays stopped.
+    const userStopped = legacyHome(null, { pid: false });
+    assert.equal(run(userStopped).result.startWatcher, false);
     // Never ran one (only the dry-run watcher's files): nothing to start.
     const never = legacyHome({ "grok.token": "aaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbb\n" }, { pid: false });
     assert.equal(run(never).result.startWatcher, false);
@@ -449,7 +453,7 @@ describe("data dir migration from ~/.t3/bots", () => {
   it("a data dir path that can't be read as a folder fails clearly instead of being skipped", () => {
     const h = legacyHome();
     writeFileSync(h.to, "not a folder");
-    assert.throws(() => run(h), /Could not copy this tool's data .*: (ENOTDIR|EEXIST|ENOENT|EINVAL)/);
+    assert.throws(() => run(h), /The data folder .* can't be used: .*Point GROKBOT_DISPATCHER_HOME at a folder/);
   });
 
   it("does nothing when the data dir is pointed at the old folder", () => {
@@ -481,6 +485,7 @@ describe("data dir migration from ~/.t3/bots", () => {
       const out = JSON.parse(r.stdout);
       assert.equal(out.ok, true, r.stdout + r.stderr);
       assert.equal(out.configPath, path.join(h.to, "notify.json"));
+      assert.deepEqual(out.notices, [`Copied this tool's data from ${h.from} to ${h.to} (the old files stay where they were).`]);
       assert.deepEqual(out.bots.map((b) => b.bot), ["grok"]);
       assert.equal(readFileSync(path.join(h.to, "grok.threads.json"), "utf8"), h.files["grok.threads.json"]);
       assert.ok(existsSync(path.join(h.from, MOVED_NOTE)));
@@ -597,18 +602,30 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.equal(JSON.parse(readFileSync(path.join(h.to, "watch.last.json"), "utf8")).pid, child.pid);
   });
 
-  it("a relative GROKBOT_DISPATCHER_HOME is taken from the home folder: every command and the watcher agree", () => {
-    const prev = process.env.GROKBOT_DISPATCHER_HOME;
+  it("a relative GROKBOT_DISPATCHER_HOME or watch dir is taken from the home folder: every command and the watcher agree", () => {
+    const keys = ["GROKBOT_DISPATCHER_HOME", "GROKBOT_DISPATCHER_WATCH_DIR"];
+    const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
     process.env.GROKBOT_DISPATCHER_HOME = "botdata";
+    process.env.GROKBOT_DISPATCHER_WATCH_DIR = "botwatch";
     try {
-      let opts = null;
-      spawnWatcherDetached({ spawn: (_exe, _args, o) => ((opts = o), { pid: 1, unref() {} }) });
       assert.equal(dataDir(), path.join(homedir(), "botdata"));
-      assert.equal(opts.env.GROKBOT_DISPATCHER_HOME, path.join(homedir(), "botdata"));
+      assert.equal(watchDir(), path.join(homedir(), "botwatch"));
     } finally {
-      if (prev === undefined) delete process.env.GROKBOT_DISPATCHER_HOME;
-      else process.env.GROKBOT_DISPATCHER_HOME = prev;
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
+  });
+
+  it("an empty data dir that is a link: the data goes where it points, and the link stays", () => {
+    const h = legacyHome();
+    const target = path.join(h.home, "elsewhere");
+    mkdirSync(target);
+    symlinkSync(target, h.to, "junction");
+    assert.equal(run(h).result.migrated, true);
+    assert.equal(readFileSync(path.join(target, "grok.token"), "utf8"), h.files["grok.token"]);
+    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
   });
 
   it("the CLI stops it (and the dry-run one) on any command (also `watch --run`), unless an isolated watch dir is set", () => {

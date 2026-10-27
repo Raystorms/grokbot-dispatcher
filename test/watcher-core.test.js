@@ -404,6 +404,12 @@ describe("watcher process helpers", () => {
     assert.equal(isReplaceableBy(null, bin, 2), false);
   });
 
+  it("counts a watcher the old version of this checkout started (bin/t3bot.mjs) as its own", () => {
+    // It still serves a data dir that is ~/.t3/bots (or an isolated watch dir) after the update.
+    assert.equal(isReplaceableBy({ binPath: "C:/x/grokbot-dispatcher/bin/t3bot.mjs", codeStamp: 1 }, bin, 2), true);
+    assert.equal(isReplaceableBy({ binPath: "C:/x/other-checkout/bin/t3bot.mjs", codeStamp: 1 }, bin, 2), false);
+  });
+
   it("keeps thread ids readable in the log and redacts error text", () => {
     const id = "thread:project:aaaa0002-0000-4000-8000-000000000002:bbbb0002-0000-4000-8000-000000000002";
     const line = JSON.parse(
