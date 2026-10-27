@@ -76,16 +76,16 @@ export function addedLines(diff) {
   return out;
 }
 
-/** The new-side file names of a unified diff. */
+/**
+ * The file names of a `--no-renames` diff with a/ b/ prefixes, from the "diff --git a/<path> b/<path>"
+ * lines (git writes no +++ line for an empty or binary file).
+ */
 export function diffFiles(diff) {
   const files = [];
-  let inHeader = false;
   for (const raw of diff.split("\n")) {
-    if (raw.startsWith("diff --git ")) inHeader = true;
-    else if (raw.startsWith("@@ ")) inHeader = false;
-    if (!inHeader || !raw.startsWith("+++ ")) continue;
-    const name = raw.slice(4).replace(/\t$/, "");
-    if (name !== "/dev/null") files.push(name.replace(/^b\//, ""));
+    if (!raw.startsWith("diff --git ")) continue;
+    const rest = raw.slice("diff --git ".length);
+    files.push(rest.slice(0, (rest.length - 1) / 2).replace(/^"(.*)"$/, "$1").replace(/^a\//, ""));
   }
   return files;
 }
@@ -187,7 +187,8 @@ function main(argv) {
   }
   const annotate = process.env.GITHUB_ACTIONS === "true";
   for (const f of findings) {
-    console.log(annotate && f.file ? `::error file=${f.file},line=${f.line},col=${f.column}::${formatFinding(f)}` : formatFinding(f));
+    const at = f.file && !f.path ? `file=${f.file},line=${f.line},col=${f.column}` : "";
+    console.log(annotate ? `::error ${at}::${formatFinding(f)}` : formatFinding(f));
   }
   if (findings.length) {
     console.log(

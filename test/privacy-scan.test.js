@@ -52,6 +52,7 @@ describe("public personal-info scan", () => {
       `x${at}host.test`,
       `x${at}nowhere.invalid`,
       "npm i left-pad@1.3.0",
+      "git clone git@github.com:owner/repo.git",
       "@types/node",
     ]) {
       assert.deepEqual(rules(ok), [], ok);
@@ -122,6 +123,18 @@ describe("public personal-info scan", () => {
   it("masks every match in a file name", () => {
     assert.deepEqual(scanPath(`a/${realName}${at}gmail.com/C_Users/b.txt`).map(formatFinding), ["file name a/***/C_Users/b.txt: looks like personal info (email)"]);
     assert.deepEqual(scanPath("lib/ok.js"), []);
+  });
+
+  it("scans the names of empty and binary new files, which get no +++ line", () => {
+    const diff = [
+      `diff --git a/notes/${realName}${at}gmail.com b/notes/${realName}${at}gmail.com`,
+      "new file mode 100644",
+      "index 0000000..e69de29",
+      "diff --git a/img/photo.png b/img/photo.png",
+      "new file mode 100644",
+      "Binary files /dev/null and b/img/photo.png differ",
+    ].join("\n");
+    assert.deepEqual(scanDiff(diff).map(formatFinding), ["file name notes/***: looks like personal info (email)"]);
   });
 
   it("reports commit message findings by commit and line", () => {
@@ -212,6 +225,22 @@ describe("local denylist hooks", () => {
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /commit message line 3 \(denylist line 1\)/);
     assert.doesNotMatch(res.stderr, /zebulon/i);
+  });
+
+  it("checks comment-looking lines that git keeps with -m, and the names of empty files", () => {
+    const r = repo();
+    const list = path.join(r.dir, "deny.txt");
+    writeFileSync(list, "zebulon\n");
+    r.write("ok.txt", "fine\n");
+    r.run(["add", "."]);
+    const msg = r.run(["commit", "-qm", "Fix", "-m", "# thanks Zebulon"], { GROKBOT_DISPATCHER_DENYLIST: list });
+    assert.notEqual(msg.status, 0);
+    assert.match(msg.stderr, /commit message line 3/);
+    r.write("Zebulon.txt", "");
+    r.run(["add", "."]);
+    const empty = r.run(["commit", "-qm", "empty"], { GROKBOT_DISPATCHER_DENYLIST: list });
+    assert.notEqual(empty.status, 0);
+    assert.match(empty.stderr, /file name \*\*\*\.txt/);
   });
 
   it("does nothing, silently, without a denylist", () => {

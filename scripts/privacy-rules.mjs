@@ -31,7 +31,8 @@ export const RULES = [
   {
     id: "email",
     re: /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?![a-z0-9-])/giu,
-    allow: (m) => FAKE_EMAIL_DOMAIN_RE.test(m[1]),
+    // git@host is an SSH remote, not a person.
+    allow: (m) => FAKE_EMAIL_DOMAIN_RE.test(m[1]) || m[0].toLowerCase().startsWith("git@"),
   },
   { id: "private-key", re: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g },
   { id: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g },

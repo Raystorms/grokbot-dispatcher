@@ -36,19 +36,24 @@ function mask(text,   i, p, out, rest) {
   return text
 }
 
+# Comment lines are checked too (git keeps them with `commit -m`), except git's own Author/Committer/Date
+# lines (only added in the editor, and stripped there) and the verbose diff below the scissors line.
 mode == "msg" {
-  if (substr($0, 1, length(cc)) == cc && $0 ~ / -+ >8 -+\r?$/) { done = 1 }
-  if (done || substr($0, 1, length(cc)) == cc) next
+  c = substr($0, 1, length(cc))
+  if ((c == cc || $0 ~ /^[#;@!$%^&|:]/) && $0 ~ / -+ >8 -+\r?$/) done = 1
+  if (done) next
+  if ((c == cc && substr($0, length(cc) + 1) ~ /^ *(Author|Committer|Date): /) || $0 ~ /^[#;@!$%^&|:] *(Author|Committer|Date): /) next
   check($0, "commit message line " FNR)
   next
 }
 
-/^diff --git / { header = 1; file = ""; next }
-header && /^\+\+\+ / {
-  file = substr($0, 5)
-  sub(/\t$/, "", file)
-  if (file == "/dev/null") file = ""
-  else check(file, "file name " mask(file))
+# The name comes from "diff --git <path> <path>" (--no-prefix, --no-renames: both halves are the same),
+# which git writes also for empty and binary files that get no +++ line.
+/^diff --git / {
+  header = 1
+  rest = substr($0, 12)
+  file = substr(rest, 1, (length(rest) - 1) / 2)
+  check(file, "file name " mask(file))
   next
 }
 /^@@ / {
