@@ -109,7 +109,7 @@ describe("setup page server", () => {
   /** Use the link: returns the Cookie header and the CSRF token. */
   async function login() {
     const res = await fetch(info.url, { redirect: "manual" });
-    assert.equal(res.status, 303);
+    assert.equal(res.status, 200);
     const cookies = cookiesFrom(res);
     const csrf = cookies.find((c) => c.startsWith("gd_csrf_")).split("=")[1];
     return { cookie: cookies.join("; "), csrf };
@@ -149,8 +149,11 @@ describe("setup page server", () => {
     assert.equal((await fetch(`${base}/s/${"0".repeat(64)}`, { redirect: "manual" })).status, 404);
     assert.equal((await fetch(`${base}/s/short`, { redirect: "manual" })).status, 404);
     const first = await fetch(info.url, { redirect: "manual" });
-    assert.equal(first.status, 303);
-    assert.equal(first.headers.get("location"), "/");
+    // A page that refreshes to / (same-site), not a redirect: a redirect after a link clicked in another site
+    // stays cross-site, and the browser would leave the SameSite=Strict cookie off it.
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("location"), null);
+    assert.match(await first.text(), /<meta http-equiv="refresh" content="0;url=\/">/);
     const setCookies = first.headers.getSetCookie();
     const sessionCookie = setCookies.find((c) => c.startsWith(`gd_session_${info.port}=`));
     assert.match(sessionCookie, /^gd_session_\d+=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/$/);
@@ -183,6 +186,12 @@ describe("setup page server", () => {
     }
   });
 
+  it("/ping says who listens, without any secret", async () => {
+    await startServer();
+    const res = await fetch(`${base}/ping`);
+    assert.deepEqual(await res.json(), { ok: true, app: "grokbot-dispatcher-setup", pid: process.pid, startedAt: info.startedAt });
+  });
+
   it("a wrong Host gets 421; 127.0.0.1 and localhost on the port are accepted", async () => {
     await startServer();
     for (const host of ["evil.example.com", `evil.example.com:${info.port}`, `127.0.0.1:${info.port + 1}`, "127.0.0.1", `0.0.0.0:${info.port}`]) {
@@ -191,7 +200,7 @@ describe("setup page server", () => {
     }
     // The link survived the misdirected requests.
     const ok = await rawRequest(info.port, { path: new URL(info.url).pathname, headers: { Host: `localhost:${info.port}` } });
-    assert.equal(ok.status, 303);
+    assert.equal(ok.status, 200);
   });
 
   it("a POST without the exact Origin, JSON or the CSRF token gets 403", async () => {
@@ -320,8 +329,9 @@ describe("setup page server", () => {
   it(`shuts down after ${MAX_BAD_REQUESTS} bad-link or no-session requests`, async () => {
     await startServer();
     for (let i = 0; i < MAX_BAD_REQUESTS - 1; i++) assert.equal((await fetch(`${base}/s/${i}`, { redirect: "manual" })).status, 404);
-    // Still up.
-    assert.equal((await fetch(info.url, { redirect: "manual" })).status, 303);
+    // Still up; /ping is not counted.
+    assert.equal((await fetch(`${base}/ping`)).status, 200);
+    assert.equal((await fetch(info.url, { redirect: "manual" })).status, 200);
     await fetch(`${base}/`);
     assert.equal(await srv.closed, "too-many-bad-requests");
   });
@@ -364,14 +374,33 @@ describe("setup page parts", () => {
     }
   });
 
-  it("a stale record (past its end) is removed without killing its pid", () => {
+  it("a stale record (past its end) is removed without killing its pid", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-setup-"));
     try {
       const recordFile = path.join(dir, "setup-ui.json");
       writeFileSync(recordFile, JSON.stringify({ pid: process.pid, port: 1, mode: "setup", startedAt: "2026-01-01T00:00:00Z", expiresAt: "2026-01-01T00:30:00Z" }));
       const killed = [];
-      const out = stopSetupUi({ recordFile, kill: (pid) => killed.push(pid) });
+      const out = await stopSetupUi({ recordFile, kill: (pid) => killed.push(pid), ping: async () => true });
       assert.deepEqual(out, { stopped: false, pid: process.pid, wasRunning: false });
+      assert.deepEqual(killed, []);
+      assert.ok(!existsSync(recordFile));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a live pid that doesn't answer as the setup server (reused pid) is not killed", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-setup-"));
+    try {
+      const recordFile = path.join(dir, "setup-ui.json");
+      const record = { pid: process.pid, port: 1, mode: "setup", startedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+      writeFileSync(recordFile, JSON.stringify(record));
+      const killed = [];
+      const pings = [];
+      const kill = (pid, signal) => { if (signal !== 0) killed.push(pid); };
+      const out = await stopSetupUi({ recordFile, kill, ping: async (r) => (pings.push(r.pid), false) });
+      assert.deepEqual(out, { stopped: false, pid: process.pid, wasRunning: false });
+      assert.deepEqual(pings, [process.pid]);
       assert.deepEqual(killed, []);
       assert.ok(!existsSync(recordFile));
     } finally {
@@ -506,7 +535,7 @@ describe("setup ui processes", () => {
     assert.equal(out.opened, false);
     assert.ok(await waitFor(() => readSetupUiRecord({ recordFile })?.pid === out.pid));
     assert.ok(!readFileSync(recordFile, "utf8").includes(token));
-    const stopped = stopSetupUi({ recordFile });
+    const stopped = await stopSetupUi({ recordFile });
     assert.deepEqual(stopped, { stopped: true, pid: out.pid, wasRunning: true });
     assert.ok(await waitFor(() => !isPidAlive(out.pid)), "server stopped");
   });
@@ -521,7 +550,7 @@ describe("setup ui processes", () => {
     assert.match(a.url, /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{64}$/);
     assert.ok(Date.parse(a.expiresAt) > Date.now());
     assert.equal(a.fallback, "grokbot-dispatcher notify set --bot TestBot");
-    assert.equal((await fetch(a.url, { redirect: "manual" })).status, 303);
+    assert.equal((await fetch(a.url, { redirect: "manual" })).status, 200);
 
     const second = await runCli(["notify", "set", "--gui", "--bot", "TestBot"], env);
     const b = JSON.parse(second.stdout);
@@ -534,6 +563,19 @@ describe("setup ui processes", () => {
     assert.deepEqual(stop, { ok: true, stopped: true, pid: b.pid, wasRunning: true });
     assert.ok(await waitFor(() => !isPidAlive(b.pid)));
     assert.equal(JSON.parse((await runCli(["setup", "ui", "--stop"], env)).stdout).wasRunning, false);
+  });
+
+  it("two launches at once leave one server, the one in the record", async () => {
+    const recordFile = path.join(home, ".grokbot-dispatcher", "setup-ui.json");
+    const env = cliEnv(home);
+    const outs = await Promise.all([1, 2].map(() => launchSetupUi({ bot: "TestBot" }, { env, recordFile })));
+    for (const o of outs) pids.push(o.pid);
+    assert.ok(await waitFor(() => outs.filter((o) => isPidAlive(o.pid)).length === 1), "one server left");
+    const alive = outs.find((o) => isPidAlive(o.pid));
+    assert.equal(readSetupUiRecord({ recordFile }).pid, alive.pid);
+    assert.equal(outs.find((o) => o !== alive).replaced, undefined);
+    assert.equal(alive.replaced, outs.find((o) => o !== alive).pid);
+    assert.ok(!existsSync(`${recordFile}.lock`));
   });
 
   it("CLI: refuses --url/--key and a bad --timeout", async () => {
