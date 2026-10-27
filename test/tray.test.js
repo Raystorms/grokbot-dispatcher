@@ -132,13 +132,49 @@ describe("tray supervisor", () => {
   });
 
   it("kills the helper on process exit", async () => {
-    const t = run("args");
+    const t = run("args", { platform: "darwin" });
     await t.waitFor(() => t.logs.some((l) => l.event === "tray-ready"), "ready");
     assert.equal(t.exitHooks.length, 1);
     t.exitHooks[0]();
     await exited(t.spawns[0]);
     assert.equal(t.spawns.length, 1);
     assert.equal(t.tray.status().reason, "stopped");
+  });
+
+  it("on Windows leaves the helper to remove its icon and exit by itself on process exit", async () => {
+    const t = run("args");
+    await t.waitFor(() => t.logs.some((l) => l.event === "tray-ready"), "ready");
+    try {
+      t.exitHooks[0]();
+      assert.equal(t.tray.status().reason, "stopped");
+      assert.equal(t.exitHooks.length, 0, "exit hook removed");
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(t.spawns[0].exitCode, null, "not killed");
+      assert.equal(t.spawns[0].signalCode, null, "not killed");
+    } finally {
+      t.spawns[0].kill();
+      await exited(t.spawns[0]);
+    }
+  });
+
+  it("killTrayOf on Windows waits for the helper to exit by itself, and kills it only if it stays", () => {
+    const gone = (after) => {
+      let probes = 0;
+      const killed = [];
+      const kill = (pid, sig) => {
+        if (sig !== 0) return killed.push(pid);
+        if (++probes > after) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      };
+      return { kill, killed };
+    };
+    const exits = gone(2);
+    assert.equal(killTrayOf({ tray: { running: true, pid: 777 } }, { kill: exits.kill, platform: "win32" }), true);
+    assert.deepEqual(exits.killed, [], "it exited by itself");
+    const hangs = gone(Infinity);
+    const start = Date.now();
+    assert.equal(killTrayOf({ tray: { running: true, pid: 777 } }, { kill: hangs.kill, platform: "win32", trayExitMs: 300 }), true);
+    assert.ok(Date.now() - start >= 300);
+    assert.deepEqual(hangs.killed, [777], "killed once the wait ran out");
   });
 
   describe("no tray", () => {
@@ -220,10 +256,10 @@ describe("watch --status tray field", () => {
   it("whoever kills the watcher kills its recorded helper too (Windows skips exit handlers)", () => {
     const killed = [];
     const kill = (pid) => killed.push(pid);
-    assert.equal(killTrayOf({ tray: { running: true, pid: 777 } }, { kill }), true);
-    assert.equal(killTrayOf({ tray: { running: false, pid: null, reason: "failed" } }, { kill }), false);
-    assert.equal(killTrayOf({}, { kill }), false);
-    assert.equal(killTrayOf({ tray: { running: true, pid: process.pid } }, { kill }), false, "never itself");
+    assert.equal(killTrayOf({ tray: { running: true, pid: 777 } }, { kill, platform: "darwin" }), true);
+    assert.equal(killTrayOf({ tray: { running: false, pid: null, reason: "failed" } }, { kill, platform: "darwin" }), false);
+    assert.equal(killTrayOf({}, { kill, platform: "darwin" }), false);
+    assert.equal(killTrayOf({ tray: { running: true, pid: process.pid } }, { kill, platform: "darwin" }), false, "never itself");
     assert.deepEqual(killed, [777]);
   });
 
