@@ -11,6 +11,9 @@ export const NEUTRAL_USERS = new Set(["me", "you", "user", "runner"]);
 /** Email domains that are fine: GitHub's noreply addresses and the reserved example/test domains. */
 const FAKE_EMAIL_DOMAIN_RE = /(?:^|\.)(?:users\.noreply\.github\.com|example\.(?:com|net|org)|example|test|invalid|localhost)$/i;
 
+/** A high-DPI image suffix such as `@2x.png`, which the email pattern would otherwise match. */
+const IMAGE_SCALE_RE = /^\d+(?:\.\d+)?x\.(?:png|jpe?g|gif|webp|svg|ico)$/i;
+
 /** The one file allowed to hold UUIDs: the fake ids the tests share. */
 export const UUID_FILE = "test/fixtures.js";
 
@@ -32,8 +35,9 @@ export const RULES = [
   {
     id: "email",
     re: /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?![a-z0-9-])/giu,
-    // git@host is an SSH remote, not a person.
-    allow: (m) => FAKE_EMAIL_DOMAIN_RE.test(m[1]) || m[0].toLowerCase().startsWith("git@"),
+    // git@host is an SSH remote, not a person; name@2x.png is a high-DPI image file name.
+    allow: (m) =>
+      FAKE_EMAIL_DOMAIN_RE.test(m[1]) || m[0].toLowerCase().startsWith("git@") || IMAGE_SCALE_RE.test(m[1]),
   },
   { id: "private-key", re: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g },
   { id: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g },
