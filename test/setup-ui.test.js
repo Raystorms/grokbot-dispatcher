@@ -599,7 +599,8 @@ describe("setup ui processes", () => {
     assert.ok(!readFileSync(recordFile, "utf8").includes(token));
     const stopped = await stopSetupUi({ recordFile });
     assert.deepEqual(stopped, { stopped: true, pid: out.pid, wasRunning: true });
-    assert.ok(await waitFor(() => !isPidAlive(out.pid)), "server stopped");
+    // The stop waits for the old server to exit, so its cleanup can't touch a newer server's record.
+    assert.equal(isPidAlive(out.pid), false, "server exited before the stop returned");
   });
 
   it("CLI: setup ui returns at once, a new one replaces the old, --stop and notify set --gui work", async () => {
