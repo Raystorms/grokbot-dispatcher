@@ -436,7 +436,8 @@ describe("data dir migration from ~/.t3/bots", () => {
   it("a data dir that is a link to the old folder counts as the old folder", () => {
     const h = legacyHome();
     symlinkSync(h.from, h.to, "junction");
-    assert.deepEqual(run(h).result, { migrated: false, reason: "same-dir" });
+    assert.equal(run(h).result.migrated, false);
+    assert.equal(existsSync(path.join(h.from, MOVED_NOTE)), false);
     const stops = retireLegacyWatchers({ from: h.from, to: h.to, retireOne: () => assert.fail("nothing to stop") });
     assert.deepEqual(stops.map((s) => s.reason), ["same-dir"]);
   });
@@ -501,8 +502,11 @@ describe("data dir migration from ~/.t3/bots", () => {
 
   it("does nothing when the data dir is pointed at the old folder", () => {
     const h = legacyHome();
-    assert.deepEqual(run(h, { to: h.from }).result, { migrated: false, reason: "same-dir" });
+    // It holds the data already (and an empty old folder is the same folder).
+    assert.deepEqual(run(h, { to: h.from }).result, { migrated: false, reason: "exists" });
     assert.equal(existsSync(path.join(h.from, MOVED_NOTE)), false);
+    const empty = mkdtempSync(path.join(tmpdir(), "gd-same-"));
+    assert.deepEqual(run({ from: empty, to: empty }).result, { migrated: false, reason: "same-dir" });
   });
 
   it("lists only state files: no locks, temp files, pid files, note or other folders", () => {
@@ -582,10 +586,16 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.ok(s.signals.every((sig) => sig === 0));
   });
 
-  it("is left alone when it is not running", () => {
-    const s = setup({ heartbeatAt: new Date(NOW_MS - 10 * 60_000).toISOString() });
-    assert.deepEqual(retireLegacyWatcher(s.deps), { retired: false, reason: "not-running" });
-    assert.ok(existsSync(s.legacyPidFile), "a stale pid file stays");
+  it("is left alone when its process is gone; one that slept (stale heartbeat, still alive) is stopped", () => {
+    const gone = setup();
+    gone.deps.kill = () => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    };
+    assert.deepEqual(retireLegacyWatcher(gone.deps), { retired: false, reason: "not-running" });
+    assert.ok(existsSync(gone.legacyPidFile), "a dead watcher's pid file stays (the migration carries what it had seen)");
+    const slept = setup({ heartbeatAt: new Date(NOW_MS - 10 * 60_000).toISOString() });
+    assert.equal(retireLegacyWatcher(slept.deps).retired, true);
+    assert.equal(existsSync(slept.legacyPidFile), false);
   });
 
   it("with mayStop false only says it would stop it", () => {
