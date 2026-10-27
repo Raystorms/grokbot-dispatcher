@@ -88,6 +88,9 @@ describe("environment variables: GROKBOT_DISPATCHER_*, with the legacy T3BOT_* n
     assert.equal(envValue("X", { GROKBOT_DISPATCHER_X: "new", T3BOT_X: "old" }), "new");
     assert.equal(envValue("X", { T3BOT_X: "old" }), "old");
     assert.equal(envValue("X", {}), undefined);
+    // An empty new one counts as unset (PowerShell can't even set one).
+    assert.equal(envValue("X", { GROKBOT_DISPATCHER_X: "", T3BOT_X: "old" }), "old");
+    assert.equal(envValue("X", { GROKBOT_DISPATCHER_X: "" }), "");
   });
 
   it("backend, stall window, job-hold cap and lazy dry run read both names", () => {

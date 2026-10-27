@@ -22,7 +22,7 @@ import {
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
 import { setAutoResumeOptOut } from "../lib/limit-resume.js";
-import { ensureWatcherRunning, retireLegacyWatchers, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
+import { ensureWatcherRunning, legacyWatchersRunning, retireLegacyWatchers, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
 import { envName, envValue } from "../lib/env.js";
@@ -161,7 +161,9 @@ async function main() {
           break;
         }
         if (flags.status) {
-          printJson({ ok: true, ...watcherStatus() });
+          // A watcher still running from ~/.t3/bots (another checkout's, or one that can't be stopped) wakes bots too.
+          const legacy = legacyWatchersRunning();
+          printJson({ ok: true, ...watcherStatus(), ...(legacy.length ? { legacyWatchers: legacy } : {}) });
           break;
         }
         const started = ensureWatcherRunning({ force: true, dryRun });

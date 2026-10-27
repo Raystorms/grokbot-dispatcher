@@ -140,6 +140,8 @@ describe("backend selection", () => {
       () => openWorker({ env: { GROKBOT_DISPATCHER_BACKEND: "claude-direct" } }),
       (e) => e.code === "unknown-backend" && /Unknown backend "claude-direct" \(known: t3\); check GROKBOT_DISPATCHER_BACKEND/.test(e.message),
     );
+    // Set only under its legacy name: that is the one to check.
+    assert.throws(() => openWorker({ env: { T3BOT_BACKEND: "claude-direct" } }), /; check T3BOT_BACKEND$/);
   });
 
   it("a registered backend can be selected by name, and removed again", () => {
