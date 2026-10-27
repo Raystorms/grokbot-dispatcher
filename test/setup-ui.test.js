@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -13,9 +13,11 @@ import {
   browserOpener,
   launchSetupUi,
   parseTimeoutMinutes,
+  pingSetupUi,
   readSetupUiRecord,
   runSetupUiServer,
   stopSetupUi,
+  withLaunchLock,
 } from "../lib/setup-ui/launch.js";
 import { escapeHtml, renderPage } from "../lib/setup-ui/page.js";
 import { isPidAlive } from "../lib/watcher.js";
@@ -443,6 +445,66 @@ function runCli(args, env) {
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
+
+describe("setup ui record and lock", () => {
+  let dir;
+  let recordFile;
+  const record = () => ({ pid: process.pid, port: 1, mode: "setup", startedAt: "2026-10-01T09:00:00.000Z", expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "gd-setup-"));
+    recordFile = path.join(dir, "setup-ui.json");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("ping tries again when the server is only slow, and gives up at once when nothing listens", async () => {
+    const r = record();
+    let calls = 0;
+    const slowThenOk = async () => {
+      if (++calls < 3) throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      return { json: async () => ({ app: "grokbot-dispatcher-setup", pid: r.pid, startedAt: r.startedAt }) };
+    };
+    assert.equal(await pingSetupUi(r, { fetch: slowThenOk }), true);
+    assert.equal(calls, 3);
+    calls = 0;
+    const refused = async () => {
+      calls++;
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    };
+    assert.equal(await pingSetupUi(r, { fetch: refused }), false);
+    assert.equal(calls, 1);
+    const other = async () => ({ json: async () => ({ app: "grokbot-dispatcher-setup", pid: r.pid, startedAt: "2026-10-01T08:00:00.000Z" }) });
+    assert.equal(await pingSetupUi(r, { fetch: other }), false, "same pid, other start: a later server");
+  });
+
+  it("a stop never removes the record of a server started while it waited", async () => {
+    writeFileSync(recordFile, JSON.stringify(record()));
+    const newer = { ...record(), pid: process.pid + 1, port: 2 };
+    const ping = async () => {
+      writeFileSync(recordFile, JSON.stringify(newer));
+      return false;
+    };
+    await stopSetupUi({ recordFile, ping });
+    assert.equal(readSetupUiRecord({ recordFile }).pid, newer.pid);
+  });
+
+  it("the launch lock breaks only a stale lock and releases only its own", async () => {
+    const lock = `${recordFile}.lock`;
+    writeFileSync(lock, "99999:dead");
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    const ran = await withLaunchLock(async () => {
+      assert.match(readFileSync(lock, "utf8"), new RegExp(`^${process.pid}:`));
+      // Someone broke ours and took it: our release must leave theirs.
+      writeFileSync(lock, "4242:theirs");
+      return "ran";
+    }, { recordFile, lockStaleMs: 60_000 });
+    assert.equal(ran, "ran");
+    assert.equal(readFileSync(lock, "utf8"), "4242:theirs");
+    // A fresh lock held by someone else is waited on, not broken.
+    await assert.rejects(withLaunchLock(async () => "never", { recordFile, lockWaitMs: 300 }), /starting or stopping/);
+    assert.equal(readFileSync(lock, "utf8"), "4242:theirs");
+  });
+});
 
 describe("setup ui processes", () => {
   let home;
