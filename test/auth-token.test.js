@@ -1,17 +1,18 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ensureBotToken } from "../lib/auth.js";
+import { ensureSharedToken } from "../lib/auth.js";
 import { orchestrationHeaders } from "../lib/t3-client.js";
+import { resolveToken } from "../lib/token-pick.js";
 import {
   parseTokenFileText,
   pickTokenFromOutput,
-  readBotTokenFile,
+  readTokenFile,
 } from "../lib/token-file.js";
+import { OTHER_SESSION_TOKEN, SESSION_TOKEN as TOKEN } from "./fixtures.js";
 
-const TOKEN = `${"eyJzdWIiOiJzYXJpYSJ9".repeat(4)}.${"Zm9vYmFyLWJhel9xdXg".repeat(2)}`;
 const LOG_LINE =
   "timestamp=2026-10-21T10:00:00.000Z level=INFO fiber=#12 message=\"Removed expired attachment uploads\" count=0";
 const NOISY_OUTPUT = `${LOG_LINE}\n${TOKEN}\nINFO done\n`;
@@ -21,6 +22,18 @@ function fakeSpawn(stdout, calls = []) {
     calls.push([cmd, args]);
     if (cmd === "icacls") return { status: 0 };
     return { status: 0, stdout, stderr: "" };
+  };
+}
+
+/** A fake T3 shell endpoint that accepts only `accepted` keys; `sent` records every key it was shown. */
+function fakeT3(accepted, sent = []) {
+  return {
+    fetch: async (_url, init) => {
+      const key = init.headers.Authorization.replace(/^Bearer /, "");
+      sent.push(key);
+      return { ok: accepted.includes(key) };
+    },
+    serverRuntime: { baseUrl: "http://127.0.0.1:1" },
   };
 }
 
@@ -52,19 +65,20 @@ describe("token file validation", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it("accepts a clean token file with trailing newline", () => {
-    const p = path.join(dir, "ScribeBot.token");
+    const p = path.join(dir, "t3-shared.token");
     writeFileSync(p, `${TOKEN}\n`);
-    assert.equal(readBotTokenFile("ScribeBot", p), TOKEN);
+    assert.equal(readTokenFile(p), TOKEN);
   });
 
   it("rejects a corrupted token file with a clear error that hides contents", () => {
-    const p = path.join(dir, "ScribeBot.token");
+    const p = path.join(dir, "t3-shared.token");
     writeFileSync(p, `${LOG_LINE}\n${TOKEN}\n`);
     assert.throws(
-      () => readBotTokenFile("ScribeBot", p),
+      () => readTokenFile(p),
       (err) =>
-        err.message.includes('bot "ScribeBot"') &&
-        err.message.includes("Delete it and run: grokbot-dispatcher auth --bot ScribeBot") &&
+        err.message.includes("shared T3 API key file is corrupted") &&
+        err.message.includes("Run: grokbot-dispatcher auth") &&
+        !err.message.includes("--bot") &&
         !err.message.includes(TOKEN) &&
         !err.message.includes("Removed expired"),
     );
@@ -79,63 +93,151 @@ describe("token file validation", () => {
   });
 });
 
-describe("ensureBotToken", () => {
+describe("ensureSharedToken (auth)", () => {
   let dir;
   let tokenPath;
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), "gd-auth-"));
-    tokenPath = path.join(dir, "bots", "ScribeBot.token");
+    tokenPath = path.join(dir, "t3-shared.token");
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const deps = (extra) => ({ tokenPath, legacyDir: dir, ...extra });
 
-  it("writes only the token when issue output is noisy", async () => {
-    const result = await ensureBotToken("ScribeBot", {
-      tokenPath,
-      spawnSync: fakeSpawn(NOISY_OUTPUT),
-    });
+  it("mints one shared key, labelled for the tool (not a bot), writing only the token", async () => {
+    const calls = [];
+    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(NOISY_OUTPUT, calls) }));
     assert.equal(result.created, true);
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
+    const issue = calls.find(([cmd]) => cmd === "npx")[1];
+    assert.equal(issue[issue.indexOf("--label") + 1], "grokbot-dispatcher");
+    assert.ok(!JSON.stringify(result).includes(TOKEN), "the key is never in the result");
   });
 
   it("does not write a token file when issue output has no token", async () => {
-    await assert.rejects(
-      ensureBotToken("ScribeBot", { tokenPath, spawnSync: fakeSpawn(`${LOG_LINE}\n`) }),
-      /no session token/,
-    );
-    assert.throws(() => readFileSync(tokenPath));
+    await assert.rejects(ensureSharedToken(deps({ spawnSync: fakeSpawn(`${LOG_LINE}\n`) })), /no session token/);
+    assert.equal(existsSync(tokenPath), false);
   });
 
-  it("replaces a corrupted existing token instead of skipping", async () => {
-    await ensureBotToken("ScribeBot", { tokenPath, spawnSync: fakeSpawn(TOKEN) });
-    writeFileSync(tokenPath, `${LOG_LINE}\n${TOKEN}\n`);
-    let fetched = false;
+  it("reuses the shared key when it verifies: nothing minted, no per-bot key sent", async () => {
+    writeFileSync(tokenPath, `${TOKEN}\n`);
+    writeFileSync(path.join(dir, "ScribeBot.token"), `${OTHER_SESSION_TOKEN}\n`);
     const calls = [];
-    const result = await ensureBotToken("ScribeBot", {
-      tokenPath,
-      spawnSync: fakeSpawn(NOISY_OUTPUT, calls),
-      fetch: async () => {
-        fetched = true;
-        return { ok: true };
-      },
-      serverRuntime: { baseUrl: "http://127.0.0.1:1" },
-    });
-    assert.equal(fetched, false, "corrupted token must never be sent");
+    const sent = [];
+    const result = await ensureSharedToken(
+      deps({ spawnSync: fakeSpawn(OTHER_SESSION_TOKEN, calls), ...fakeT3([TOKEN, OTHER_SESSION_TOKEN], sent) }),
+    );
+    assert.equal(result.skipped, true);
+    assert.equal(result.adoptedFrom, undefined);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(sent, [TOKEN]);
+    assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
+  });
+
+  it("replaces a corrupted shared key without sending it", async () => {
+    writeFileSync(tokenPath, `${LOG_LINE}\n${TOKEN}\n`);
+    const sent = [];
+    const calls = [];
+    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(NOISY_OUTPUT, calls), ...fakeT3([TOKEN], sent) }));
+    assert.equal(sent.length, 0, "corrupted token must never be sent");
     assert.equal(result.created, true);
     assert.equal(result.replacedCorrupt, true);
     assert.ok(calls.some(([cmd]) => cmd === "npx"));
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
   });
 
-  it("skips when the existing token is clean and verifies", async () => {
-    await ensureBotToken("ScribeBot", { tokenPath, spawnSync: fakeSpawn(TOKEN) });
+  it("mints a new shared key when T3 refuses the old one", async () => {
+    writeFileSync(tokenPath, `${OTHER_SESSION_TOKEN}\n`);
+    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(TOKEN), ...fakeT3([TOKEN]) }));
+    assert.equal(result.created, true);
+    assert.equal(result.replacedRefused, true);
+    assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
+  });
+
+  it("adopts a verified per-bot key instead of minting, leaving the old files", async () => {
+    writeFileSync(path.join(dir, "CoreBot.token"), `${OTHER_SESSION_TOKEN}\n`);
+    writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
     const calls = [];
-    const result = await ensureBotToken("ScribeBot", {
-      tokenPath,
-      spawnSync: fakeSpawn(TOKEN, calls),
-      fetch: async () => ({ ok: true }),
-      serverRuntime: { baseUrl: "http://127.0.0.1:1" },
-    });
-    assert.equal(result.skipped, true);
-    assert.equal(calls.length, 0);
+    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(OTHER_SESSION_TOKEN, calls), ...fakeT3([TOKEN]) }));
+    assert.equal(result.adoptedFrom, "ScribeBot.token");
+    assert.equal(calls.some(([cmd]) => cmd === "npx"), false);
+    assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
+    assert.equal(readFileSync(path.join(dir, "CoreBot.token"), "utf8"), `${OTHER_SESSION_TOKEN}\n`);
+    assert.equal(readFileSync(path.join(dir, "ScribeBot.token"), "utf8"), `${TOKEN}\n`);
+  });
+});
+
+describe("resolveToken (every command's key)", () => {
+  let dir;
+  let tokenPath;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "gd-key-"));
+    tokenPath = path.join(dir, "t3-shared.token");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const deps = (extra) => ({ tokenPath, legacyDir: dir, ...extra });
+
+  it("reads the shared key without listing or reading any per-bot file", async () => {
+    writeFileSync(tokenPath, `${TOKEN}\n`);
+    writeFileSync(path.join(dir, "CoreBot.token"), `${OTHER_SESSION_TOKEN}\n`);
+    const read = [];
+    const sent = [];
+    const got = await resolveToken(
+      deps({
+        readFileSync: (p, enc) => {
+          read.push(path.basename(p));
+          return readFileSync(p, enc);
+        },
+        readdirSync: () => assert.fail("per-bot files must not be listed once the shared key exists"),
+        ...fakeT3([], sent),
+      }),
+    );
+    assert.equal(got.token, TOKEN);
+    assert.deepEqual(read, ["t3-shared.token"]);
+    assert.equal(sent.length, 0);
+  });
+
+  it("migrates: adopts the first per-bot key that verifies, skipping corrupted and refused ones", async () => {
+    writeFileSync(path.join(dir, "CoreBot.token"), `${LOG_LINE}\n${TOKEN}\n`);
+    writeFileSync(path.join(dir, "GuideBot.token"), `${OTHER_SESSION_TOKEN}\n`);
+    writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
+    writeFileSync(path.join(dir, "TestBot.token"), `${OTHER_SESSION_TOKEN}\n`);
+    const sent = [];
+    const got = await resolveToken(deps(fakeT3([TOKEN], sent)));
+    assert.equal(got.token, TOKEN);
+    assert.deepEqual(sent, [OTHER_SESSION_TOKEN, TOKEN], "the corrupted file is never sent; stops at the first good one");
+    assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
+    for (const f of ["CoreBot.token", "GuideBot.token", "ScribeBot.token", "TestBot.token"]) {
+      assert.ok(existsSync(path.join(dir, f)), `${f} is kept`);
+    }
+
+    // From now on only the shared key is read.
+    const again = await resolveToken(deps({ readdirSync: () => assert.fail("listed per-bot files after migration"), ...fakeT3([]) }));
+    assert.equal(again.token, TOKEN);
+  });
+
+  it("points to auth when there is no shared key and no per-bot key verifies", async () => {
+    writeFileSync(path.join(dir, "CoreBot.token"), "x");
+    await assert.rejects(
+      resolveToken(deps(fakeT3([]))),
+      (e) => /No T3 API key/.test(e.message) && /run: grokbot-dispatcher auth$/.test(e.message),
+    );
+    assert.equal(existsSync(tokenPath), false);
+  });
+
+  it("points to auth when the data folder does not exist yet", async () => {
+    const missing = path.join(dir, "nope");
+    await assert.rejects(
+      resolveToken({ tokenPath: path.join(missing, "t3-shared.token"), legacyDir: missing, ...fakeT3([]) }),
+      /run: grokbot-dispatcher auth$/,
+    );
+  });
+
+  it("a corrupted shared key fails with a fix that names auth, without falling back to per-bot keys", async () => {
+    writeFileSync(tokenPath, "garbage here\n");
+    writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
+    await assert.rejects(
+      resolveToken(deps({ readdirSync: () => assert.fail("per-bot files listed"), ...fakeT3([TOKEN]) })),
+      (e) => /shared T3 API key file is corrupted/.test(e.message) && !e.message.includes("garbage"),
+    );
   });
 });

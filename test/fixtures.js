@@ -16,3 +16,7 @@ export const threadKey = (project, thread) => `thread:project:${project}:${threa
 
 export const THREAD_ID = threadKey(PROJECT_UUID, THREAD_UUID);
 export const OTHER_THREAD_ID = threadKey(PROJECT_UUID, OTHER_THREAD_UUID);
+
+/** Fake T3 API keys (token-shaped, never real): base64url segments joined by a dot. */
+export const SESSION_TOKEN = `${"eyJzdWIiOiJhbGV4In0".repeat(4)}.${"Zm9vYmFyLWJhel9xdXg".repeat(2)}`;
+export const OTHER_SESSION_TOKEN = `${"b3RoZXJrZXlfZmFrZQ".repeat(4)}.${"c2lnbmF0dXJlX2Zha2U".repeat(2)}`;
