@@ -22,7 +22,7 @@ import {
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
 import { setAutoResumeOptOut } from "../lib/limit-resume.js";
-import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
+import { ensureWatcherRunning, retireLegacyWatcher, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
 import { envName, envValue } from "../lib/env.js";
@@ -138,6 +138,9 @@ async function main() {
   } catch (e) {
     fail(e, 1, { code: "data-migration-failed" });
   }
+  // Every command (also `watch --run`): a watcher this checkout started from ~/.t3/bots goes away, so
+  // there is never one per folder. An isolated watch dir (a test setup) never stops it.
+  if (!envValue("WATCH_DIR")) retireLegacyWatcher();
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
