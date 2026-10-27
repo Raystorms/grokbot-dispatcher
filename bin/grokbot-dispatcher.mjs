@@ -24,6 +24,7 @@ import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../li
 import { setAutoResumeOptOut } from "../lib/limit-resume.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
+import { runSetupCommand } from "../lib/commands/setup-cmd.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
 import { envName, envValue } from "../lib/env.js";
 
@@ -160,6 +161,13 @@ async function main() {
       }
       case "notify": {
         printJson(await runNotifyCommand(parsed.positional[1], { values, flags }));
+        break;
+      }
+      case "setup": {
+        const out = await runSetupCommand(parsed.positional[1], { values, flags });
+        // `setup ui --run` is the hidden server: its only output is the handshake it already wrote.
+        if (out === null) process.exit(0);
+        printJson(out);
         break;
       }
       case "auth": {
