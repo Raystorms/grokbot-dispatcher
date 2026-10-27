@@ -31,7 +31,7 @@ function fakeT3(accepted, sent = []) {
     fetch: async (_url, init) => {
       const key = init.headers.Authorization.replace(/^Bearer /, "");
       sent.push(key);
-      return { ok: accepted.includes(key) };
+      return accepted.includes(key) ? { ok: true, status: 200 } : { ok: false, status: 401 };
     },
     serverRuntime: { baseUrl: "http://127.0.0.1:1" },
   };
@@ -153,6 +153,34 @@ describe("ensureSharedToken (auth)", () => {
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
   });
 
+  it("keeps the shared key and mints nothing when T3 fails for another reason (5xx)", async () => {
+    writeFileSync(tokenPath, `${TOKEN}\n`);
+    const calls = [];
+    const fetch = async () => new Response("starting", { status: 503 });
+    await assert.rejects(
+      ensureSharedToken(deps({ spawnSync: fakeSpawn(OTHER_SESSION_TOKEN, calls), fetch, serverRuntime: { baseUrl: "http://127.0.0.1:1" } })),
+      (e) => e.status === 503 && e.code !== "t3-auth",
+    );
+    assert.equal(calls.length, 0);
+    assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
+  });
+
+  it("keeps a shared key another command wrote during adoption instead of minting over it", async () => {
+    writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
+    const calls = [];
+    const t3 = fakeT3([TOKEN, OTHER_SESSION_TOKEN]);
+    const fetch = async (url, init) => {
+      // Another command adopts (or mints) while this one is verifying.
+      if (!existsSync(tokenPath)) writeFileSync(tokenPath, `${OTHER_SESSION_TOKEN}\n`);
+      return t3.fetch(url, init);
+    };
+    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(TOKEN, calls), ...t3, fetch }));
+    assert.equal(result.skipped, true);
+    assert.equal(result.adoptedFrom, undefined);
+    assert.equal(calls.length, 0);
+    assert.equal(readFileSync(tokenPath, "utf8"), `${OTHER_SESSION_TOKEN}\n`);
+  });
+
   it("adopts a verified per-bot key instead of minting, leaving the old files", async () => {
     writeFileSync(path.join(dir, "CoreBot.token"), `${OTHER_SESSION_TOKEN}\n`);
     writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
@@ -220,6 +248,16 @@ describe("resolveToken (every command's key)", () => {
     await assert.rejects(
       resolveToken(deps(fakeT3([]))),
       (e) => /No T3 API key/.test(e.message) && /run: grokbot-dispatcher auth$/.test(e.message),
+    );
+    assert.equal(existsSync(tokenPath), false);
+  });
+
+  it("a T3 that is down or starting fails the migration with that error, not a missing key", async () => {
+    writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
+    const fetch = async () => new Response("", { status: 503 });
+    await assert.rejects(
+      resolveToken(deps({ fetch, serverRuntime: { baseUrl: "http://127.0.0.1:1" } })),
+      (e) => e.status === 503 && !/No T3 API key/.test(e.message),
     );
     assert.equal(existsSync(tokenPath), false);
   });
