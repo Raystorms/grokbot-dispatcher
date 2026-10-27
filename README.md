@@ -119,7 +119,15 @@ The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder 
    grokbot-dispatcher auth
    ```
 
-3. In Grok Bot, create a webhook routine for the bot's wake-ups (see [BOT_SETUP.md](BOT_SETUP.md#5-create-the-wake-up-routine) for a prompt). Then save its webhook: paste the routine's **Webhook URL** and **Authorization header** at the prompts (the key stays hidden and is never printed):
+3. In Grok Bot, create a webhook routine for the bot's wake-ups (see [BOT_SETUP.md](BOT_SETUP.md#5-create-the-wake-up-routine) for a prompt). Then give the bot its webhook URL and key through the local setup page:
+
+   ```powershell
+   grokbot-dispatcher setup ui --bot CoreBot
+   ```
+
+   This prints a one-time link to a local page at `127.0.0.1`. Open it in your browser, paste the routine's **Webhook URL** and **Authorization header**, and click **Save**. The key is entered directly in your browser and never printed or passed through the bot.
+
+   **Fallback (headless machines or SSH sessions where you can't open the link):** run `notify set` instead, which prompts you to paste both values at the terminal:
 
    ```powershell
    grokbot-dispatcher notify set --bot CoreBot

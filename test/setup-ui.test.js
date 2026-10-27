@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { createSetupServer, AFTER_SAVE_MS, IDLE_MS, LINK_MS, MAX_BAD_REQUESTS, TEST_RATE_MS } from "../lib/setup-ui/server.js";
-import { createSetupActions, validateBotName, SEND_TEST_TIMEOUT_MS } from "../lib/setup-ui/actions.js";
+import { createSetupActions, validateBotName, SEND_TEST_TIMEOUT_MS, GATHER_T3_TIMEOUT_MS } from "../lib/setup-ui/actions.js";
 import {
   browserOpener,
   launchSetupUi,
@@ -20,7 +20,8 @@ import {
   stopSetupUi,
   withLaunchLock,
 } from "../lib/setup-ui/launch.js";
-import { escapeHtml, renderPage } from "../lib/setup-ui/page.js";
+import { escapeHtml, renderPage, renderStatusPage } from "../lib/setup-ui/page.js";
+import { registerNotifier } from "../lib/notifiers/index.js";
 import { isPidAlive } from "../lib/watcher.js";
 import { cliEnv } from "./cli-env.js";
 
@@ -926,5 +927,372 @@ describe("setup ui --run in process", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ── Helpers for status mode tests ────────────────────────────────────────────
+
+/** Fake watcher status for injection. */
+function fakeWatcherStatus(overrides = {}) {
+  return () => ({
+    running: true,
+    pid: 1234,
+    startedAt: "2026-10-01T09:00:00.000Z",
+    heartbeatAgeSec: 5,
+    stream: "connected",
+    trackedThreads: 2,
+    lastError: null,
+    dryRun: false,
+    tray: { running: false, pid: null, reason: "unknown" },
+    ...overrides,
+  });
+}
+
+/** Fake readServerRuntime: T3 is installed and listening on port 9000. */
+function fakeRtInstalled() {
+  return { port: 9000, baseUrl: "http://127.0.0.1:9000" };
+}
+
+/** Fake readServerRuntime: T3 is not installed (no server-runtime.json). */
+function fakeRtNotInstalled() {
+  throw new Error("Missing T3 server runtime (is T3 Code running?)");
+}
+
+/** Fake fetch that returns the given status, simulating T3 being reachable. */
+function fakeFetchT3Up(status = 200) {
+  return async () => ({ status, ok: status < 400 });
+}
+
+/** Fake fetch that throws a connection refused error (T3 not running). */
+function fakeFetchT3Down() {
+  return async () => {
+    const e = new TypeError("fetch failed");
+    e.cause = { code: "ECONNREFUSED" };
+    throw e;
+  };
+}
+
+/** Fake fetch that throws a TimeoutError. */
+function fakeFetchT3Timeout() {
+  return async () => {
+    const e = Object.assign(new Error("timeout"), { name: "TimeoutError" });
+    throw e;
+  };
+}
+
+// ── gatherStatus unit tests ───────────────────────────────────────────────────
+
+describe("gatherStatus", () => {
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "gd-status-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  function makeActions(opts = {}) {
+    const deps = {
+      configFile: path.join(dir, "notify.json"),
+      watcherStatus: opts.watcherStatus ?? fakeWatcherStatus(),
+      readServerRuntime: opts.readServerRuntime ?? fakeRtInstalled,
+      fetch: opts.fetch ?? fakeFetchT3Up(200),
+      t3TimeoutMs: 500,
+    };
+    return createSetupActions({}, deps);
+  }
+
+  it("T3 reachable: returns { reachable: true, status }", async () => {
+    const actions = makeActions({ fetch: fakeFetchT3Up(401) });
+    const out = await actions.gatherStatus();
+    assert.equal(out.t3.reachable, true);
+    assert.equal(out.t3.status, 401);
+  });
+
+  it("T3 unreachable (connection refused): returns { reachable: false, error: 'unreachable' }", async () => {
+    const actions = makeActions({ fetch: fakeFetchT3Down() });
+    const out = await actions.gatherStatus();
+    assert.equal(out.t3.reachable, false);
+    assert.equal(out.t3.error, "unreachable");
+  });
+
+  it("T3 timeout: returns { reachable: false, error: 'timeout' }", async () => {
+    const actions = makeActions({ fetch: fakeFetchT3Timeout() });
+    const out = await actions.gatherStatus();
+    assert.equal(out.t3.reachable, false);
+    assert.equal(out.t3.error, "timeout");
+  });
+
+  it("T3 not installed: returns { reachable: false, error: 'not-installed' }", async () => {
+    const actions = makeActions({ readServerRuntime: fakeRtNotInstalled });
+    const out = await actions.gatherStatus();
+    assert.equal(out.t3.reachable, false);
+    assert.equal(out.t3.error, "not-installed");
+  });
+
+  it("no bots: returns empty bots array", async () => {
+    const actions = makeActions();
+    const out = await actions.gatherStatus();
+    assert.deepEqual(out.bots, []);
+  });
+
+  it("configured bots: returns connector info without key", async () => {
+    const key = makeKey();
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
+      bots: {
+        CoreBot: { url: WEBHOOK_URL, key, header: "Authorization" },
+      },
+    }));
+    const actions = makeActions();
+    const out = await actions.gatherStatus();
+    assert.equal(out.bots.length, 1);
+    const b = out.bots[0];
+    assert.equal(b.bot, "CoreBot");
+    assert.equal(b.connector, "grokbot");
+    assert.equal(b.urlHost, "hooks.example.com");
+    assert.equal(b.keySet, true);
+    // Secret value must not appear; keySet (a boolean) is fine.
+    const text = JSON.stringify(out);
+    assert.ok(!text.includes(key.split(" ")[1]), "secret leaked in gatherStatus output");
+    assert.ok(!text.includes(key), "full key string leaked in gatherStatus output");
+  });
+
+  it("unknown connector entry is shown with its error text, no secret", async () => {
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
+      bots: {
+        BrokenBot: { type: "unknown-connector", url: WEBHOOK_URL, key: makeKey() },
+      },
+    }));
+    const actions = makeActions();
+    const out = await actions.gatherStatus();
+    assert.equal(out.bots.length, 1);
+    const b = out.bots[0];
+    assert.equal(b.bot, "BrokenBot");
+    assert.equal(b.connector, "unknown-connector");
+    assert.ok(typeof b.error === "string" && b.error.includes("unknown connector type"));
+    // Key values must not leak even for an unknown connector (no raw key field).
+    const unknownConnKey = JSON.parse(readFileSync(path.join(dir, "notify.json"), "utf8")).bots.BrokenBot.key;
+    assert.ok(!JSON.stringify(out).includes(unknownConnKey.split(" ")[1]));
+  });
+
+  it("watcher state is reflected in the result", async () => {
+    const actions = makeActions({ watcherStatus: fakeWatcherStatus({ running: false, reason: "process-gone" }) });
+    const out = await actions.gatherStatus();
+    assert.equal(out.watcher.running, false);
+    assert.equal(out.watcher.reason, "process-gone");
+  });
+
+  it("status result never contains the webhook key or auth header value", async () => {
+    const key = makeKey();
+    const secretPart = key.split(" ")[1];
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
+      bots: {
+        ScribeBot: { url: WEBHOOK_URL, key, header: "Authorization" },
+        KitBot: { url: WEBHOOK_URL, key: `Bearer different${randomBytes(16).toString("hex")}`, header: "Authorization" },
+      },
+    }));
+    const actions = makeActions();
+    const out = await actions.gatherStatus();
+    const text = JSON.stringify(out);
+    assert.ok(!text.includes(secretPart), "key leaked in gatherStatus output");
+  });
+});
+
+// ── Status mode server tests ──────────────────────────────────────────────────
+
+describe("status mode server", () => {
+  let dir;
+  let clock;
+  let srv;
+  let info;
+  let logs;
+  let base;
+
+  /** Start a server in status mode (no bot). `opts.gatherResult` is what gatherStatus returns. */
+  async function startStatusServer(opts = {}) {
+    clock = fakeClock();
+    logs = [];
+    const deps = {
+      configFile: path.join(dir, "notify.json"),
+      secureSecretFile: () => {},
+      watcherStatus: opts.watcherStatus ?? fakeWatcherStatus(),
+      readServerRuntime: opts.readServerRuntime ?? fakeRtInstalled,
+      fetch: opts.fetch ?? fakeFetchT3Up(200),
+      t3TimeoutMs: 100,
+    };
+    const actions = createSetupActions({}, deps);
+    srv = createSetupServer(
+      {
+        bot: null,
+        mode: "status",
+        actions,
+        log: (event, fields) => logs.push({ event, ...fields }),
+        ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+      },
+      { now: clock.now, timers: clock.timers },
+    );
+    info = await srv.start();
+    base = `http://127.0.0.1:${info.port}`;
+  }
+
+  async function login() {
+    const res = await fetch(info.url, { redirect: "manual" });
+    assert.equal(res.status, 200);
+    const cookies = cookiesFrom(res);
+    const csrf = cookies.find((c) => c.startsWith("gd_csrf_")).split("=")[1];
+    return { cookie: cookies.join("; "), csrf };
+  }
+
+  beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "gd-status-srv-")); });
+  afterEach(async () => {
+    await srv?.close("test-end");
+    srv = null;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("/ returns the status page (data-mode=status)", async () => {
+    await startStatusServer();
+    const session = await login();
+    const res = await fetch(`${base}/`, { headers: { Cookie: session.cookie } });
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /data-mode="status"/);
+    assert.match(html, /id="status-view"/);
+    assert.match(html, /id="setup-view"/);
+    assert.match(html, /Claude Code and Codex coming soon/);
+  });
+
+  it("/api/status requires a session; without one it refuses", async () => {
+    await startStatusServer();
+    const res = await fetch(`${base}/api/status`);
+    assert.equal(res.status, 403);
+  });
+
+  it("/api/status returns watcher, t3, bots without key", async () => {
+    const key = makeKey();
+    const secretPart = key.split(" ")[1];
+    await startStatusServer();
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
+      bots: { CoreBot: { url: WEBHOOK_URL, key, header: "Authorization" } },
+    }));
+    const session = await login();
+    const res = await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } });
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    const data = JSON.parse(body);
+    assert.equal(data.ok, true);
+    assert.ok(data.status);
+    assert.ok(typeof data.status.watcher === "object");
+    assert.ok(typeof data.status.t3 === "object");
+    assert.ok(Array.isArray(data.status.bots));
+    assert.equal(data.status.bots.length, 1);
+    assert.equal(data.status.bots[0].bot, "CoreBot");
+    // Key must never appear.
+    assert.ok(!body.includes(secretPart), "key leaked in /api/status response");
+    assert.ok(!body.includes("\"key\""), "raw key field in /api/status response");
+  });
+
+  it("/api/status with T3 down returns reachable: false", async () => {
+    await startStatusServer({ fetch: fakeFetchT3Down() });
+    const session = await login();
+    const data = await (await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } })).json();
+    assert.equal(data.ok, true);
+    assert.equal(data.status.t3.reachable, false);
+  });
+
+  it("/api/status with no bots configured returns empty bots array", async () => {
+    await startStatusServer();
+    const session = await login();
+    const data = await (await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } })).json();
+    assert.deepEqual(data.status.bots, []);
+  });
+
+  it("/api/status with unknown connector shows error text without key", async () => {
+    await startStatusServer();
+    const key = makeKey();
+    const secretPart = key.split(" ")[1];
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
+      bots: { TestBot: { type: "unknown-xyz", url: WEBHOOK_URL, key } },
+    }));
+    const session = await login();
+    const body = await (await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } })).text();
+    const data = JSON.parse(body);
+    assert.equal(data.status.bots[0].connector, "unknown-xyz");
+    assert.ok(data.status.bots[0].error.includes("unknown connector type"));
+    assert.ok(!body.includes(secretPart), "key leaked in unknown connector status");
+  });
+
+  it("polling /api/status keeps the idle timer alive (touch is called)", async () => {
+    await startStatusServer();
+    const session = await login();
+    // Advance to near idle timeout; each status poll should reset the timer.
+    clock.advance(IDLE_MS - 1000);
+    await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } });
+    clock.advance(IDLE_MS - 1000);
+    let reason = null;
+    srv.closed.then((r) => (reason = r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(reason, null, "server should still be running after poll reset the idle timer");
+    clock.advance(1000);
+    assert.equal(await srv.closed, "idle");
+  });
+
+  it("absolute timeout fires even while polling keeps the idle timer alive", async () => {
+    const timeoutMs = 5 * 60_000;
+    await startStatusServer({ timeoutMs });
+    const session = await login();
+    // Keep polling to reset idle, but the absolute timeout should still fire.
+    for (let i = 0; i < 4; i++) {
+      clock.advance(60_000);
+      await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } });
+    }
+    clock.advance(60_000);
+    assert.equal(await srv.closed, "timeout");
+  });
+
+  it("bot picker: save from status mode with bot name in body uses same auth checks as setup mode", async () => {
+    await startStatusServer();
+    const session = await login();
+    const key = makeKey();
+
+    // A correctly authenticated save with the bot name in the body should work.
+    const ok = await fetch(`${base}/api/save`, {
+      method: "POST",
+      headers: {
+        Origin: base,
+        "Content-Type": "application/json",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrf,
+      },
+      body: JSON.stringify({ bot: "GuideBot", url: WEBHOOK_URL, key }),
+    });
+    assert.equal((await ok.json()).ok, true);
+
+    // Missing Origin should be rejected.
+    const noOrigin = await fetch(`${base}/api/save`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: session.cookie, "X-CSRF-Token": session.csrf },
+      body: JSON.stringify({ bot: "GuideBot", url: WEBHOOK_URL, key }),
+    });
+    assert.equal(noOrigin.status, 403);
+
+    // Missing CSRF should be rejected.
+    const noCsrf = await fetch(`${base}/api/save`, {
+      method: "POST",
+      headers: { Origin: base, "Content-Type": "application/json", Cookie: session.cookie },
+      body: JSON.stringify({ bot: "GuideBot", url: WEBHOOK_URL, key }),
+    });
+    assert.equal(noCsrf.status, 403);
+  });
+
+  it("status page renders backend placeholder text (data-mode=status has coming-soon section)", () => {
+    const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
+    assert.match(html, /data-mode="status"/);
+    assert.match(html, /Claude Code and Codex coming soon/);
+    assert.match(html, /id="status-view"/);
+    assert.match(html, /id="setup-view"/);
+    assert.ok(!/<script(?![^>]*\bsrc=)/.test(html), "no inline script");
+  });
+
+  it("status page has no inline script or style", () => {
+    const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
+    assert.ok(!/<script(?![^>]*\bsrc=)/.test(html));
+    assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html));
   });
 });
