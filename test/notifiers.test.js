@@ -148,7 +148,7 @@ describe("default connector: grokbot", () => {
   });
 
   it("notify set still saves an entry with no type, and describes it as before", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-notifiers-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-notifiers-"));
     const deps = { configFile: path.join(dir, "notify.json"), secureSecretFile: () => {} };
     const out = setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Bearer k" }, deps);
     assert.deepEqual(out, { bot: "CoreBot", configured: true, urlHost: "hooks.example", header: "Authorization", keySet: true });
@@ -301,9 +301,9 @@ describe("unknown connector type", () => {
   });
 
   it("makes notify test fail clearly before anything is read from T3", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "t3bot-home-"));
-    mkdirSync(path.join(home, ".t3", "bots"), { recursive: true });
-    writeFileSync(path.join(home, ".t3", "bots", "notify.json"), RAW);
+    const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
+    mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), RAW);
     const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
     process.env.HOME = home;
     process.env.USERPROFILE = home;

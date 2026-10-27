@@ -10,7 +10,7 @@ import { redactSecrets } from "../lib/output.js";
 import { readNotifyState, writeNotifyState } from "../lib/notify-state.js";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
 
-const tmp = () => mkdtempSync(path.join(tmpdir(), "t3bot-review-"));
+const tmp = () => mkdtempSync(path.join(tmpdir(), "gd-review-"));
 
 describe("lock file", () => {
   it("a breaker that judged an old lock stale never removes the fresh lock taken since", () => {
@@ -33,7 +33,7 @@ describe("lock file", () => {
     const other = path.join(dir, "z.json");
     mkdirSync(`${other}.lock`);
     const started = Date.now();
-    assert.throws(() => withFileLock(other, () => 1, { lockWaitMs: 100 }), /locked by another t3bot process/);
+    assert.throws(() => withFileLock(other, () => 1, { lockWaitMs: 100 }), /locked by another grokbot-dispatcher process/);
     assert.ok(Date.now() - started < 5000);
   });
 });

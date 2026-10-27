@@ -22,7 +22,7 @@ import {
 import { t3Backend, threadSummary } from "../lib/backends/t3.js";
 import { codeDirs } from "../lib/watcher.js";
 
-const CLI = fileURLToPath(new URL("../bin/t3bot.mjs", import.meta.url));
+const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
 
 /** A backend with only the groups given (every method of each), recording calls. */
@@ -125,10 +125,10 @@ describe("backend contract", () => {
 describe("backend selection", () => {
   it("defaults to t3 with no configuration", () => {
     assert.equal(DEFAULT_BACKEND, "t3");
-    assert.equal(BACKEND_ENV, "T3BOT_BACKEND");
+    assert.equal(BACKEND_ENV, "GROKBOT_DISPATCHER_BACKEND");
     assert.equal(backendName({ env: {} }), "t3");
-    assert.equal(backendName({ env: { T3BOT_BACKEND: "  " } }), "t3");
-    assert.equal(backendName({ env: { T3BOT_BACKEND: " T3 " } }), "t3");
+    assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: "  " } }), "t3");
+    assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: " T3 " } }), "t3");
     assert.equal(selectBackend({ env: {} }), t3Backend);
     assert.equal(openWorker({ bot: "grok", env: {} }).backend, "t3");
     assert.deepEqual(knownBackends(), ["t3"]);
@@ -136,8 +136,8 @@ describe("backend selection", () => {
 
   it("an unknown backend name fails clearly, naming the known ones", () => {
     assert.throws(
-      () => openWorker({ env: { T3BOT_BACKEND: "claude-direct" } }),
-      (e) => e.code === "unknown-backend" && /Unknown backend "claude-direct" \(known: t3\); check T3BOT_BACKEND/.test(e.message),
+      () => openWorker({ env: { GROKBOT_DISPATCHER_BACKEND: "claude-direct" } }),
+      (e) => e.code === "unknown-backend" && /Unknown backend "claude-direct" \(known: t3\); check GROKBOT_DISPATCHER_BACKEND/.test(e.message),
     );
   });
 
@@ -146,7 +146,7 @@ describe("backend selection", () => {
     const remove = registerBackend(backend);
     try {
       assert.throws(() => registerBackend(backend), /already registered/);
-      assert.equal(openWorker({ env: { T3BOT_BACKEND: "direct" } }).backend, "direct");
+      assert.equal(openWorker({ env: { GROKBOT_DISPATCHER_BACKEND: "direct" } }).backend, "direct");
     } finally {
       remove();
     }
@@ -223,8 +223,8 @@ describe("an unsupported capability", () => {
   });
 
   it("the CLI reports it with its code, like other known failures", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "t3bot-backend-"));
-    const env = { ...process.env, HOME: home, USERPROFILE: home, T3BOT_NO_WATCH: "1", T3BOT_BACKEND: "nope" };
+    const home = mkdtempSync(path.join(tmpdir(), "gd-backend-"));
+    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1", GROKBOT_DISPATCHER_BACKEND: "nope" };
     const out = await runCli(["projects"], env);
     assert.equal(out.code, 1);
     assert.equal(out.json.ok, false);
@@ -260,11 +260,11 @@ async function fakeT3({ shell, threads = {} }) {
     res.end(JSON.stringify({ message: "not found" }));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const home = mkdtempSync(path.join(tmpdir(), "t3bot-backend-t3-"));
+  const home = mkdtempSync(path.join(tmpdir(), "gd-backend-t3-"));
   const t3 = path.join(home, ".t3");
-  for (const d of ["userdata", "caches", "bots"]) mkdirSync(path.join(t3, d), { recursive: true });
+  for (const d of [path.join(t3, "userdata"), path.join(t3, "caches"), path.join(home, ".grokbot-dispatcher")]) mkdirSync(d, { recursive: true });
   writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
-  writeFileSync(path.join(t3, "bots", "grok.token"), `${TOKEN}\n`);
+  writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${TOKEN}\n`);
   const withHome = async (fn) => {
     const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
     process.env.HOME = home;
@@ -278,7 +278,7 @@ async function fakeT3({ shell, threads = {} }) {
       }
     }
   };
-  return { server, seen, home, env: { ...process.env, HOME: home, USERPROFILE: home, T3BOT_NO_WATCH: "1" }, withHome };
+  return { server, seen, home, env: { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" }, withHome };
 }
 
 describe("the t3 backend through the contract (fake T3)", () => {
@@ -343,7 +343,7 @@ describe("the t3 backend through the contract (fake T3)", () => {
 
   it("auto-resume --off opts a thread out for later limit stops, even when it isn't stopped now; without --off, back in", async () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
-    const file = path.join(t3.home, ".t3", "bots", "auto-resume.json");
+    const file = path.join(t3.home, ".grokbot-dispatcher", "auto-resume.json");
     try {
       const off = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--off", "--any-thread"], t3.env);
       assert.deepEqual(off.json, { ok: true, threadId: live.id, autoResume: false, optOut: true, limited: false }, off.stdout + off.stderr);
@@ -359,7 +359,7 @@ describe("the t3 backend through the contract (fake T3)", () => {
   it("the CLI prints the same JSON as before for projects, threads, read and usage", async () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
     writeFileSync(
-      path.join(t3.home, ".t3", "bots", "grok.threads.json"),
+      path.join(t3.home, ".grokbot-dispatcher", "grok.threads.json"),
       JSON.stringify({ threads: [{ threadId: archived.id, projectId: "p", title: "grok · two", createdAt: "2026-10-01T00:00:00Z" }] }),
     );
     try {
@@ -435,7 +435,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     }
   });
 
-  for (const rel of ["bin/t3bot.mjs", "lib/watcher.js", "lib/commands/notify-cmd.js"]) {
+  for (const rel of ["bin/grokbot-dispatcher.mjs", "lib/watcher.js", "lib/commands/notify-cmd.js"]) {
     it(`${rel} imports no T3 module and no T3 function`, () => {
       const imports = importsOf(rel);
       assert.ok(imports.some((i) => i.from === "lib/backends/index.js" && i.names.includes("openWorker")), "uses the worker");

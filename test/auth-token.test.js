@@ -47,7 +47,7 @@ describe("pickTokenFromOutput", () => {
 describe("token file validation", () => {
   let dir;
   beforeEach(() => {
-    dir = mkdtempSync(path.join(tmpdir(), "t3bot-token-"));
+    dir = mkdtempSync(path.join(tmpdir(), "gd-token-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -64,7 +64,7 @@ describe("token file validation", () => {
       () => readBotTokenFile("ScribeBot", p),
       (err) =>
         err.message.includes('bot "ScribeBot"') &&
-        err.message.includes("Delete it and run: t3bot auth --bot ScribeBot") &&
+        err.message.includes("Delete it and run: grokbot-dispatcher auth --bot ScribeBot") &&
         !err.message.includes(TOKEN) &&
         !err.message.includes("Removed expired"),
     );
@@ -83,7 +83,7 @@ describe("ensureBotToken", () => {
   let dir;
   let tokenPath;
   beforeEach(() => {
-    dir = mkdtempSync(path.join(tmpdir(), "t3bot-auth-"));
+    dir = mkdtempSync(path.join(tmpdir(), "gd-auth-"));
     tokenPath = path.join(dir, "bots", "ScribeBot.token");
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));

@@ -1,4 +1,4 @@
-// Reference launcher (from T3 skill). t3bot uses lib/launch.js instead.
+// Reference launcher (from T3 skill). grokbot-dispatcher uses lib/launch.js instead.
 // Usage: node scripts/t3-launch.mjs <tokenFile> <launch.json>
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";

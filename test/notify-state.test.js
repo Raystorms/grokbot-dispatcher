@@ -283,7 +283,7 @@ describe("planNotifications", () => {
 
 describe("notify state files", () => {
   it("reads tracked threads from every bot log, first log wins", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-notify-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-notify-"));
     writeFileSync(path.join(dir, "CoreBot.threads.json"), JSON.stringify({ threads: [{ threadId: "a" }, { threadId: "b" }] }));
     writeFileSync(path.join(dir, "scribebot.threads.json"), JSON.stringify({ threads: [{ threadId: "b" }, { threadId: "c" }] }));
     writeFileSync(path.join(dir, "broken.threads.json"), "{nope");
@@ -296,7 +296,7 @@ describe("notify state files", () => {
   });
 
   it("round-trips state and reports whether it existed", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-notify-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-notify-"));
     const stateFile = path.join(dir, "notify-state.json");
     assert.equal(readNotifyState({ stateFile }).exists, false);
     writeNotifyState({ version: 1, threads: { a: { key: "completed:r" } } }, { stateFile });

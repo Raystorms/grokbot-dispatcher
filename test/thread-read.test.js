@@ -202,7 +202,7 @@ describe("read view", () => {
 
 describe("read positions", () => {
   it("are stored per bot and per thread", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-read-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-read-"));
     const deps = { readStateFile: path.join(dir, "Grok.read.json") };
     saveReadCursor("Grok", "t1", { itemId: "a1", position: 3 }, deps);
     saveReadCursor("Grok", "t2", { itemId: "b1", position: 1 }, deps);
@@ -213,7 +213,7 @@ describe("read positions", () => {
   });
 
   it("still report a request answered while the previous read was in flight", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-read-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-read-"));
     const deps = { readStateFile: path.join(dir, "Grok.read.json") };
     const pending = { id: "rq", kind: "user_input", status: "pending", createdAt: "2020-01-01T00:00:00.000Z" };
     const first = buildReadView(projection(base, { runtimeRequests: [pending] }), undefined, {});

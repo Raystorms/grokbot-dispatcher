@@ -1,9 +1,10 @@
 {
-  "name": "t3-grokb-bot",
+  "name": "grokbot-dispatcher",
   "version": "0.1.0",
-  "description": "CLI for AI bots to drive T3 Code (orchestration protocol 2)",
+  "description": "Let your Grok Bot drive T3 Code agents and get woken when they're done. Community project, not affiliated with xAI or T3.",
   "type": "module",
   "bin": {
+    "grokbot-dispatcher": "./bin/grokbot-dispatcher.mjs",
     "t3bot": "./bin/t3bot.mjs"
   },
   "scripts": {
@@ -12,5 +13,9 @@
   "engines": {
     "node": ">=22"
   },
-  "license": "MIT"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Raystorms/grokbot-dispatcher.git"
+  },
+  "license": "Apache-2.0"
 }

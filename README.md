@@ -1,4 +1,4 @@
-# t3GrokBot
+# grokbot-dispatcher
 
 Small **Node ESM CLI** for AI bots on your machine to drive [T3 Code](https://github.com/pingdotgg/t3code) (server **v0.1.0**, orchestration protocol **2**) without re-deriving HTTP/WebSocket/git steps each turn.
 
@@ -6,29 +6,38 @@ Designed for **PowerShell 5.1**: one approved wrapper command per action. Output
 
 ## Install
 
+Clone it wherever you like, for example:
+
 ```powershell
-git clone <this-repo-url> $env:USERPROFILE\.t3\bots\t3GrokBot
-cd $env:USERPROFILE\.t3\bots\t3GrokBot
+git clone https://github.com/Raystorms/grokbot-dispatcher.git C:\Tools\grokbot-dispatcher
+cd C:\Tools\grokbot-dispatcher
 ```
 
-Requires **Node 22+** (you have Node 26). T3 Code must be running locally; the CLI reads `~/.t3/userdata/server-runtime.json` for the port.
+Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/userdata/server-runtime.json` for the port.
+
+**Data folder.** The tool keeps its own state (bot tokens, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME`. It reads T3's own files in `~/.t3` (`userdata`, `caches`) and never writes there.
+
+**Moving from `t3bot`.** Versions before the rename kept that state in `~/.t3/bots`. When the data folder is missing (or empty), the first command copies the old state files over (the files in `~/.t3/bots` and its `watch-dry-run` folder; locks, temp files and any other folder such as a checkout of the tool are skipped), reads each copy back to check it, and only then puts the data folder in place, so it appears complete or not at all. The old files stay where they were, next to a `MOVED-TO-GROKBOT-DISPATCHER.txt` note, so nothing is lost and an older watcher that is still running is not cut off mid-flight. A watcher started from this checkout before the rename is then replaced like an outdated one; one from another checkout is left alone (see `watch`). If a copy fails, the command fails with `code: "data-migration-failed"` and nothing is put in place. Environment variables are now `GROKBOT_DISPATCHER_*`; the old `T3BOT_*` names still work when the new one is unset.
 
 ### Wrappers
 
 From the clone directory:
 
 ```powershell
-.\t3bot.ps1 auth --bot MyBot
+.\grokbot-dispatcher.ps1 auth --bot MyBot
 # or
-.\t3bot.cmd projects
+.\grokbot-dispatcher.cmd projects
 ```
 
-You can add the folder to `PATH` or define a single approved alias in your bot policy, e.g. `t3bot` → `powershell -File C:\Users\me\.t3\bots\t3GrokBot\t3bot.ps1`.
+You can add the folder to `PATH` or define a single approved alias in your bot policy, e.g. `grokbot-dispatcher` → `powershell -File C:\Tools\grokbot-dispatcher\grokbot-dispatcher.ps1`.
+
+`t3bot` (`t3bot.ps1`, `t3bot.cmd`, `bin/t3bot.mjs`, and the `t3bot` bin in `package.json`) is a legacy alias that runs the same CLI, kept for bots that still call it; it may be dropped before the public release.
 
 ## Update
 
+From the clone directory:
+
 ```powershell
-cd $env:USERPROFILE\.t3\bots\t3GrokBot
 git pull
 ```
 
@@ -38,16 +47,16 @@ git pull
 
 ## Commands
 
-All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the bot's session token (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `t3bot auth --bot <name>`.
+All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the bot's session token (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `grokbot-dispatcher auth --bot <name>`.
 
-Several t3bot commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.t3/bots/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`, worktree claims and options, `notify.json`, `takeover.json`, `auto-resume.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
+Several grokbot-dispatcher commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.grokbot-dispatcher/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`, worktree claims and options, `notify.json`, `takeover.json`, `auto-resume.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
 
 ### `auth --bot <name>`
 
-Mint a bearer session (via `npx t3@latest auth session issue --base-dir ~/.t3 --token-only --label <bot>`) and save to `~/.t3/bots/<bot>.token` with user-only ACL (`icacls` on Windows, `chmod 600` elsewhere). Skips issuance if the file already contains a token that passes `GET /api/orchestration/shell`.
+Mint a bearer session (via `npx t3@latest auth session issue --base-dir ~/.t3 --token-only --label <bot>`) and save to `~/.grokbot-dispatcher/<bot>.token` with user-only ACL (`icacls` on Windows, `chmod 600` elsewhere). Skips issuance if the file already contains a token that passes `GET /api/orchestration/shell`.
 
 ```powershell
-.\t3bot.ps1 auth --bot GuideBot
+.\grokbot-dispatcher.ps1 auth --bot GuideBot
 ```
 
 ### `projects`
@@ -55,17 +64,17 @@ Mint a bearer session (via `npx t3@latest auth session issue --base-dir ~/.t3 --
 List T3 projects from `GET /api/orchestration/shell`.
 
 ```powershell
-.\t3bot.ps1 projects
+.\grokbot-dispatcher.ps1 projects
 ```
 
-Uses the first valid `~/.t3/bots/*.token` if you do not pass `--bot`.
+Uses the first valid `~/.grokbot-dispatcher/*.token` if you do not pass `--bot`.
 
 ### `project add --bot <name> --path <absolute folder> [--title <text>]`
 
 Register a folder as a T3 project. Sends the same `project.create` mutation as T3's own `t3 project add` (`projects.mutate` over the `/ws` RPC). Title defaults to the folder name. Refuses a relative path, a missing path, or a file. If an active project already has that workspace root (case-insensitive, `\` and `/` treated alike), returns it with `existing: true` instead of creating a duplicate.
 
 ```powershell
-.\t3bot.ps1 project add --bot GuideBot --path D:\Projects\ExampleApp
+.\grokbot-dispatcher.ps1 project add --bot GuideBot --path D:\Projects\ExampleApp
 # {"ok":true,"existing":false,"project":{"id":"…","title":"ExampleApp","workspaceRoot":"D:\\Projects\\ExampleApp"}}
 ```
 
@@ -73,11 +82,11 @@ Register a folder as a T3 project. Sends the same `project.create` mutation as T
 
 Without `--bot`: all threads from the shell snapshot.
 
-With `--bot`: merges your local thread log (`~/.t3/bots/<bot>.threads.json`) with live status from the shell, plus `settled` and `archived` for each thread.
+With `--bot`: merges your local thread log (`~/.grokbot-dispatcher/<bot>.threads.json`) with live status from the shell, plus `settled` and `archived` for each thread.
 
 ```powershell
-.\t3bot.ps1 threads
-.\t3bot.ps1 threads --bot GuideBot
+.\grokbot-dispatcher.ps1 threads
+.\grokbot-dispatcher.ps1 threads --bot GuideBot
 ```
 
 ### `thread <id>`
@@ -85,7 +94,7 @@ With `--bot`: merges your local thread log (`~/.t3/bots/<bot>.threads.json`) wit
 `GET /api/orchestration/threads/<id>`: the full snapshot, often 170 KB to 800 KB. Use `read` unless you really need it.
 
 ```powershell
-.\t3bot.ps1 thread th_abc123 --bot GuideBot
+.\grokbot-dispatcher.ps1 thread th_abc123 --bot GuideBot
 ```
 
 ### `read <id> --bot <name> [--last <n> | --all] [--steps]`
@@ -104,18 +113,18 @@ Options:
 - `--all`: every message.
 - `--steps`: also include tool steps (commands, tool calls, file edits, searches, subagents) as **one-line titles only**, never their output.
 
-**Who wrote each user message:** every user message has `from`: the bot's name when a bot sent it through t3bot (the watcher's low-usage pause messages count as the bot's), `user` when someone typed it in the T3 app (or anything else that isn't t3bot), `t3` for T3's own "Continue where you left off." after a usage limit resets, or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so t3bot records the id of every message it sends: the launch prompt (t3bot picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.t3/bots/<bot>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's name. Messages sent before this existed show as `user`.
+**Who wrote each user message:** every user message has `from`: the bot's name when a bot sent it through grokbot-dispatcher (the watcher's low-usage pause messages count as the bot's), `user` when someone typed it in the T3 app (or anything else that isn't grokbot-dispatcher), `t3` for T3's own "Continue where you left off." after a usage limit resets, or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so grokbot-dispatcher records the id of every message it sends: the launch prompt (grokbot-dispatcher picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.grokbot-dispatcher/<bot>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's name. Messages sent before this existed show as `user`.
 
-**Answered while the bot was away:** `answered` lists questions and approvals that stopped waiting since this bot's last read (at most 5, newest first): `type`, `requestId`, `status` (`answered`, `cancelled`, `expired`), `resolvedAt`, `by` (the bot that answered through t3bot, otherwise `user`), and the `decision` or `answers`. When nothing is waiting any more, `note` says so in one line, e.g. `Nothing is waiting: the question was already answered by user at 2026-10-21T09:13:35Z.` A bot woken by a `question-pending` or `approval-pending` notify should `read` first and only answer if `waiting` still lists the request.
+**Answered while the bot was away:** `answered` lists questions and approvals that stopped waiting since this bot's last read (at most 5, newest first): `type`, `requestId`, `status` (`answered`, `cancelled`, `expired`), `resolvedAt`, `by` (the bot that answered through grokbot-dispatcher, otherwise `user`), and the `decision` or `answers`. When nothing is waiting any more, `note` says so in one line, e.g. `Nothing is waiting: the question was already answered by user at 2026-10-21T09:13:35Z.` A bot woken by a `question-pending` or `approval-pending` notify should `read` first and only answer if `waiting` still lists the request.
 
 Reasoning, tool output and internal items are never included. Long user messages (often the bot's own prompt) are cut to 600 characters and marked `truncated`; assistant text is kept whole. A message still being written is shown with `streaming: true` and shown again, finished, on the next read.
 
-The read position is stored per bot and per thread on this machine in `~/.t3/bots/<bot>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end and notes the time, which stops the watcher re-sending a wake for that thread. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
+The read position is stored per bot and per thread on this machine in `~/.grokbot-dispatcher/<bot>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end and notes the time, which stops the watcher re-sending a wake for that thread. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
 
 ```powershell
-.\t3bot.ps1 read th_abc --bot GuideBot            # what's new
-.\t3bot.ps1 read th_abc --bot GuideBot --last 1   # just the latest reply
-.\t3bot.ps1 read th_abc --bot GuideBot --steps    # with tool step titles
+.\grokbot-dispatcher.ps1 read th_abc --bot GuideBot            # what's new
+.\grokbot-dispatcher.ps1 read th_abc --bot GuideBot --last 1   # just the latest reply
+.\grokbot-dispatcher.ps1 read th_abc --bot GuideBot --steps    # with tool step titles
 ```
 
 On a real thread, the full snapshot was 317 KB and a first `read` 18.8 KB; `--last 1` was 2.7 KB, and a read with nothing new is about 350 bytes.
@@ -132,11 +141,11 @@ Find or create this bot’s worktree `<repo>-wt-<bot>-<n>` next to the repo:
 - **Same request again** (`--branch <b>`, e.g. retrying a launch that failed after the worktree was made): this bot's worktree that already has `<b>` checked out is returned as it is (`"action": "resume"`), when it has no commits beyond `origin/<default>`, no T3 thread points at it (in any state; T3 must be reachable), and the only thing holding it is this bot's own claim. Uncommitted changes don't block this, since a fresh checkout can already show tracked files as modified (binaries committed outside LFS). Nothing is cleaned, reset or removed. Any other case is refused as above.
 - `--explain`: list this bot's worktrees with `reusable` and the reason, without changing anything (except `git fetch`).
 
-**`--skip-lfs`:** the worktree is checked out with `GIT_LFS_SKIP_SMUDGE=1`, so Git LFS files stay as small pointer files and nothing is downloaded (for reading a big Unity repo). The worktree is remembered as skip-LFS in `~/.t3/bots/<bot>.worktrees.json` and stays that way on reuse: a normal request never reuses a skip-LFS worktree (it would be missing files), and a `--skip-lfs` request prefers skip-LFS worktrees, then takes a normal one (which is skip-LFS from then on). Git commands the agent runs itself later (`git pull`, `git checkout`) are not covered.
+**`--skip-lfs`:** the worktree is checked out with `GIT_LFS_SKIP_SMUDGE=1`, so Git LFS files stay as small pointer files and nothing is downloaded (for reading a big Unity repo). The worktree is remembered as skip-LFS in `~/.grokbot-dispatcher/<bot>.worktrees.json` and stays that way on reuse: a normal request never reuses a skip-LFS worktree (it would be missing files), and a `--skip-lfs` request prefers skip-LFS worktrees, then takes a normal one (which is skip-LFS from then on). Git commands the agent runs itself later (`git pull`, `git checkout`) are not covered.
 
 ```powershell
-.\t3bot.ps1 worktree --bot GuideBot --repo-path C:\dev\myapp --branch feature\pr-42
-.\t3bot.ps1 worktree --bot GuideBot --repo-path D:\Projects\MyGame --branch read/levels --skip-lfs
+.\grokbot-dispatcher.ps1 worktree --bot GuideBot --repo-path C:\dev\myapp --branch feature\pr-42
+.\grokbot-dispatcher.ps1 worktree --bot GuideBot --repo-path D:\Projects\MyGame --branch read/levels --skip-lfs
 ```
 
 ### `launch`
@@ -152,10 +161,10 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 **Workspace:**
 
 - `--local` (default): `workspaceStrategy: { "type": "root" }` (with `--branch <name>`, also `"branch": "<name>"` so T3’s thread record matches the checkout). With `--branch`, the CLI checks out that branch in the project’s `workspaceRoot` before launch: `git fetch origin`, then `git switch` if the branch already exists (local or on `origin`), otherwise `git switch -c <name> origin/<default>` where default comes from `origin/HEAD`. Refuses if the tree is dirty or any thread on that project still has an active turn (no force, reset, or discard).
-- `--worktree`: `existing_worktree` — either pass `--repo-path` (runs worktree prep first) or `--worktree-path` + `--branch`. If the launch fails after t3bot prepared the worktree, the worktree and branch are kept and the error JSON names them: `worktreePath`, `branch`, and `retry` with the exact flags to launch into it (`--worktree --worktree-path <path> --branch <branch>`; a value with spaces, commas, `$` or quotes is single-quoted so PowerShell keeps it literal). If the launch request reached T3 but its answer was lost (timeout or dropped WebSocket), t3bot asks T3 for a new thread on that worktree: if there is one, the launch succeeds with that thread (`recoveredFromLostReply: true` and a warning); if not, the error has `launchOutcomeUnknown: true` and says to look in T3 before retrying, since T3 may still have created it. Repeating the same `--repo-path` command also works (see `worktree`, "same request again").
+- `--worktree`: `existing_worktree` — either pass `--repo-path` (runs worktree prep first) or `--worktree-path` + `--branch`. If the launch fails after grokbot-dispatcher prepared the worktree, the worktree and branch are kept and the error JSON names them: `worktreePath`, `branch`, and `retry` with the exact flags to launch into it (`--worktree --worktree-path <path> --branch <branch>`; a value with spaces, commas, `$` or quotes is single-quoted so PowerShell keeps it literal). If the launch request reached T3 but its answer was lost (timeout or dropped WebSocket), grokbot-dispatcher asks T3 for a new thread on that worktree: if there is one, the launch succeeds with that thread (`recoveredFromLostReply: true` and a warning); if not, the error has `launchOutcomeUnknown: true` and says to look in T3 before retrying, since T3 may still have created it. Repeating the same `--repo-path` command also works (see `worktree`, "same request again").
 - `--skip-lfs` (with `--worktree --repo-path`): prepare the worktree without LFS content, as for `worktree --skip-lfs`.
 
-**Slow git steps:** git runs synchronously, so a long `git worktree add` (about 20 s on a big Unity repo) blocks t3bot, and T3 closes the idle keep-alive connection meanwhile. The shell and thread GETs and the websocket-ticket POST are therefore retried once when the connection was reset or closed before any response; HTTP error statuses are not retried.
+**Slow git steps:** git runs synchronously, so a long `git worktree add` (about 20 s on a big Unity repo) blocks grokbot-dispatcher, and T3 closes the idle keep-alive connection meanwhile. The shell and thread GETs and the websocket-ticket POST are therefore retried once when the connection was reset or closed before any response; HTTP error statuses are not retried.
 
 **Title:** the bot's name is put in front, e.g. `--title "Fix noisy auth token"` becomes `CoreBot · Fix noisy auth token`, so the sidebar shows which bot started a thread. A title that already starts with the bot's name is not prefixed twice.
 
@@ -164,14 +173,14 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 **Validation:** `instanceId` / `model` / `--effort` checked against `~/.t3/userdata/model-manifest.json` and `~/.t3/caches/<instanceId>.json`.
 
 ```powershell
-.\t3bot.ps1 launch --bot GuideBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
+.\grokbot-dispatcher.ps1 launch --bot GuideBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
   --effort high --title "PR 42" --prompt "I want a review of PR #42." --local --branch feature/pr-42
 
-.\t3bot.ps1 launch --bot GuideBot --project myapp --instance codex --model gpt-6.1-sol `
+.\grokbot-dispatcher.ps1 launch --bot GuideBot --project myapp --instance codex --model gpt-6.1-sol `
   --title "Implement feature" --prompt-file C:\temp\prompt.txt --worktree --repo-path C:\dev\myapp
 ```
 
-Appends a record to `~/.t3/bots/<bot>.threads.json` (id, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.t3/bots/<bot>.sent.json` (see `read`). If that local record can't be written after T3 created the thread, the error still carries `threadId` (and `created: true`), so don't launch again; the watcher won't track that thread.
+Appends a record to `~/.grokbot-dispatcher/<bot>.threads.json` (id, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.grokbot-dispatcher/<bot>.sent.json` (see `read`). If that local record can't be written after T3 created the thread, the error still carries `threadId` (and `created: true`), so don't launch again; the watcher won't track that thread.
 
 **Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn finishes **or stops to ask a question or for an approval**, then includes a `turn` object (`state`, `lastRunStatus`, `lastAssistantMessage`, `pendingApproval`). `pendingApproval` has `type: "question"` or `"approval"`; answer it with `answer` or `approve`. `lastRunStatus` says how the last run ended (`state` is `idle` for a failed run too) and `lastRunId` which run that was. `--timeout <sec>` defaults to 600.
 
@@ -195,7 +204,7 @@ Same path as the T3 web app **Compact context** button: WebSocket `orchestration
 | **Other drivers** | **Only if** the adapter implements `compactThread`; otherwise the server error above. | Do **not** use `send` while a turn is running (`CommandPolicy` queues `/compact`). |
 
 ```powershell
-.\t3bot.ps1 compact --bot GuideBot --thread th_abc --wait --timeout 120
+.\grokbot-dispatcher.ps1 compact --bot GuideBot --thread th_abc --wait --timeout 120
 ```
 
 ### `send --bot <name> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path>]... [--wait] [--timeout <sec>] [--any-thread]`
@@ -228,12 +237,12 @@ Sends a follow-up user message on an existing thread via WebSocket RPC `orchestr
 
 `--attach <path>` (repeatable) sends files with the message; see [Attachments](#attachments---attach-path).
 
-By default, `--thread` must appear in `~/.t3/bots/<bot>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
+By default, `--thread` must appear in `~/.grokbot-dispatcher/<bot>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
 
 **Short thread ids.** Every command that takes a thread id (`--thread <id>`, or the id as the first argument of `read` and `thread`) also accepts the start of the thread's own id, the part after the last `:` (for example `f00dcafe` for `thread:project:…:f00dcafe-1234-…`), at least 4 characters, any case. It is looked up in the bot's own `<bot>.threads.json` first, then among T3's threads (archived included), and fails with the candidates listed if it matches more than one thread, or if none matches. The own-thread guard then checks the full id.
 
 ```powershell
-.\t3bot.ps1 send --bot GuideBot --thread th_abc --prompt "Continue with tests." --wait --timeout 300
+.\grokbot-dispatcher.ps1 send --bot GuideBot --thread th_abc --prompt "Continue with tests." --wait --timeout 300
 ```
 
 ### Attachments: `--attach <path>`
@@ -241,7 +250,7 @@ By default, `--thread` must appear in `~/.t3/bots/<bot>.threads.json` (threads t
 `launch` and `send` take `--attach <path>` (repeat it for several files) and give the turn real attachments, the same way you drop a file into a thread in T3's app. They show on that message as attachments and the agent can read them.
 
 ```powershell
-.\t3bot.ps1 send --bot GuideBot --thread th_abc --prompt "Compare these." `
+.\grokbot-dispatcher.ps1 send --bot GuideBot --thread th_abc --prompt "Compare these." `
   --attach C:\temp\before.png --attach C:\temp\after.png --attach C:\temp\report.csv
 ```
 
@@ -249,7 +258,7 @@ How each file is sent (T3's own flow, as the web app does it):
 
 1. WebSocket `attachments.createUploadUrl` with `{name, mimeType, sizeBytes}` (plus `type: "file"` for anything that isn't an image) returns a pending attachment id and a signed upload URL.
 2. The file's exact bytes are POSTed to that URL (`Content-Type` is the mime type, taken from the file extension; `application/octet-stream` if unknown).
-3. The pending ids ride on the message (`message.dispatch` for `send`; `launchThread` for `launch`, which then also sends a thread id chosen by t3bot, as T3's MCP launch does). T3 claims the files for the thread before dispatching anything.
+3. The pending ids ride on the message (`message.dispatch` for `send`; `launchThread` for `launch`, which then also sends a thread id chosen by grokbot-dispatcher, as T3's MCP launch does). T3 claims the files for the thread before dispatching anything.
 
 Types and limits are T3's own: PNG, JPEG, GIF and WebP go as **images** (up to 10 MiB each, 80 MiB together); every other file, SVG and BMP included, goes as a **file** (1 byte to 50 MiB); at most 100 per message. Names are the file's base name (up to 255 characters).
 
@@ -262,7 +271,7 @@ Types and limits are T3's own: PNG, JPEG, GIF and WebP go as **images** (up to 1
 Stops the **active turn** and leaves the thread usable for a later follow-up. Dispatches `run.interrupt` with `holdQueue: true` (same as T3’s UI keybinding `thread.stop` / `interruptThreadTurn`).
 
 ```powershell
-.\t3bot.ps1 interrupt --bot GuideBot --thread th_abc
+.\grokbot-dispatcher.ps1 interrupt --bot GuideBot --thread th_abc
 ```
 
 ### `stop --bot <name> --thread <id> [--any-thread]`
@@ -272,12 +281,12 @@ Stops the thread’s **provider session(s)** by dispatching `provider-session.de
 **Interrupt vs stop:** `interrupt` cancels the current run but keeps the provider session attached so you can `send` again. `stop` detaches provider sessions (`reason: "client-requested"`), which ends the provider-side session; start a new turn afterward only after T3 reconnects or you launch/send again as appropriate.
 
 ```powershell
-.\t3bot.ps1 stop --bot GuideBot --thread th_abc
+.\grokbot-dispatcher.ps1 stop --bot GuideBot --thread th_abc
 ```
 
 ### Managing a bot's threads
 
-The commands below send the same orchestration command as T3's own UI (checked against the bundled T3 client and server, v0.1.0). Like `send`, they act only on the bot's own threads (`~/.t3/bots/<bot>.threads.json`) unless `--any-thread` is passed. The thread can be given as `--thread <id>` or as the first argument.
+The commands below send the same orchestration command as T3's own UI (checked against the bundled T3 client and server, v0.1.0). Like `send`, they act only on the bot's own threads (`~/.grokbot-dispatcher/<bot>.threads.json`) unless `--any-thread` is passed. The thread can be given as `--thread <id>` or as the first argument.
 
 #### `answer --bot <name> --thread <id> (--answer <text> | --answers <json>) [--request <id>] [--any-thread]`
 
@@ -292,7 +301,7 @@ Answer a thread that is **asking a question** (a form from the agent, e.g. Claud
 **Already answered:** the thread is read again right before sending. If the question is no longer pending (you answered it in the app, or T3 cancelled it), nothing is sent and the command fails with `"code":"already-answered"` and a message such as `Already answered: the question was already answered at …`. If the send itself is rejected because it was answered at that very moment, the result is the same. Passing the `--request` id from `read` makes sure the bot answers the question it actually saw. `approve` works the same way.
 
 ```powershell
-.\t3bot.ps1 answer --bot GuideBot --thread th_abc --answer Blue
+.\grokbot-dispatcher.ps1 answer --bot GuideBot --thread th_abc --answer Blue
 ```
 
 #### `approve --bot <name> --thread <id> --decision <decision> [--request <id>] [--any-thread]`
@@ -300,8 +309,8 @@ Answer a thread that is **asking a question** (a form from the agent, e.g. Claud
 Reply to a **permission or approval request** (`command`, `file-read`, `file-change`, `permission`, `mcp-elicitation`). A separate command on purpose, so answering a question can never approve something. `--decision` is required: `accept`, `acceptForSession`, `acceptAlways`, `decline` or `cancel`; when the request lists its choices, only those are accepted. Sends `runtime-request.respond` with `decision`. Fails if the thread is waiting on a question instead.
 
 ```powershell
-.\t3bot.ps1 approve --bot GuideBot --thread th_abc --decision accept
-.\t3bot.ps1 approve --bot GuideBot --thread th_abc --decision decline
+.\grokbot-dispatcher.ps1 approve --bot GuideBot --thread th_abc --decision accept
+.\grokbot-dispatcher.ps1 approve --bot GuideBot --thread th_abc --decision decline
 ```
 
 #### `model --bot <name> --thread <id> --model <id> [--instance <id>] [--effort <id>] [--any-thread]`
@@ -309,7 +318,7 @@ Reply to a **permission or approval request** (`command`, `file-read`, `file-cha
 Switch the thread's model for the next turn. Same validation as `launch` (model manifest + provider cache). `--instance` defaults to the thread's current provider instance. **Only between turns:** refused while a turn is running or the thread is waiting on a question or approval. Sends `thread.model-selection.set` (T3's UI sends this for a same- or cross-instance switch, because the server reports `serverResolvedCommandContext`).
 
 ```powershell
-.\t3bot.ps1 model --bot GuideBot --thread th_abc --model claude-sonnet-5-5 --effort medium
+.\grokbot-dispatcher.ps1 model --bot GuideBot --thread th_abc --model claude-sonnet-5-5 --effort medium
 ```
 
 #### `settle` / `unsettle --bot <name> --thread <id> [--any-thread]`
@@ -328,7 +337,7 @@ Settle a thread, as T3 does when a thread's PR merges. Use it for review and que
 
 Fork the thread from its latest finished run (or `--from-run <runId>`), as the UI's "Fork from this response" does: `thread.fork` with `sourcePoint: { type: "run", runId }` and a new thread id. The title defaults to `<title> fork`, with the bot's name in front. The new thread is added to the bot's thread log, so the bot can use it like its own.
 
-Known T3 limitation (seen live on this machine with Claude Haiku 4.5, Haiku 5.5 and Sonnet 5.5): the fork is created with the source history, but its first follow-up turn fails with "Claude Agent SDK query failed" because T3's Claude adapter cannot run the native `session.fork`. T3's own fork tool fails the same way, so this is not caused by t3bot.
+Known T3 limitation (seen live on this machine with Claude Haiku 4.5, Haiku 5.5 and Sonnet 5.5): the fork is created with the source history, but its first follow-up turn fails with "Claude Agent SDK query failed" because T3's Claude adapter cannot run the native `session.fork`. T3's own fork tool fails the same way, so this is not caused by grokbot-dispatcher.
 
 Deliberately not included: undo, checkpoint rollback, delete, pin and snooze.
 
@@ -338,12 +347,12 @@ Deliberately not included: undo, checkpoint rollback, delete, pin and snooze.
 
 The watcher arms each limit stop once (a later limit stop is a new run, armed again). It leaves a thread alone when T3 already shows a recovery for that run (armed by T3's own settings `autoResumeLimitedThreads` / `snoozeLimitedThreads`, or turned off by the user in T3's app), when T3 has no reset time for it, while a question or approval waits (T3 won't arm then; the question wakes the bot as usual), while the user has the thread (stepped in or taken over, or a new user message is still being checked), and while a [low-usage pause](#low-usage-pause---pause-at) is on it (the watcher resumes that one itself). It arms only the run it planned for, and never over a recovery set for that run meanwhile: the thread is read again right before the change goes out (T3 has no conditional update, so a change in that last moment can still be overwritten), and an arm given up on (timed out) is never sent late. If arming fails three times, the wake goes out with `autoResume: false`. The watcher then keeps the thread's choice against its own changes landing late (after a timeout, a cancelled retry or a restart): while the thread is limit-stopped, an arm of the watcher's that T3 shows after the thread was opted out is turned off, and a disarm of the watcher's that T3 shows after the thread was opted back in is armed again (at most three such corrections per run; a resume set by anyone else is left alone). The `limit` wake waits for such a change while it is under way. A dry-run watcher arms nothing. A re-sent `limit` wake reports `autoResume` as of the re-send.
 
-`auto-resume --off` opts the thread out: kept in `~/.t3/bots/auto-resume.json` (by thread id), so the watcher never arms it, on this limit stop or any later one, and if the thread is stopped right now its armed resume is turned off. `auto-resume` without `--off` opts the thread back in and, if it is stopped on a limit now, arms it at once.
+`auto-resume --off` opts the thread out: kept in `~/.grokbot-dispatcher/auto-resume.json` (by thread id), so the watcher never arms it, on this limit stop or any later one, and if the thread is stopped right now its armed resume is turned off. `auto-resume` without `--off` opts the thread back in and, if it is stopped on a limit now, arms it at once.
 
 ```powershell
-.\t3bot.ps1 auto-resume --bot GuideBot --thread th_abc --off
+.\grokbot-dispatcher.ps1 auto-resume --bot GuideBot --thread th_abc --off
 # {"ok":true,"threadId":"…","by":"t3","optOut":true,"runId":"run:…:ordinal:4","resetAt":"2026-10-27T13:00:00.000Z","autoResume":false,"sequence":…}
-.\t3bot.ps1 auto-resume --bot GuideBot --thread th_abc
+.\grokbot-dispatcher.ps1 auto-resume --bot GuideBot --thread th_abc
 # {"ok":true,"threadId":"…","by":"t3","optOut":false,"runId":"run:…:ordinal:4","resetAt":"2026-10-27T13:00:00.000Z","autoResume":true,"sequence":…}
 ```
 
@@ -364,18 +373,18 @@ The bot should then ask the user whether they are taking over, and act on the re
 
 What counts as stepping in:
 
-- A message a bot sent through t3bot is never stepping in. t3bot records each message id before it sends it (`<bot>.sent.json`).
+- A message a bot sent through grokbot-dispatcher is never stepping in. grokbot-dispatcher records each message id before it sends it (`<bot>.sent.json`).
 - Answering a question or approval in the app sends no message. A message typed while a question or approval is waiting answers it (T3 cancels the request and steers the message into the run), so it isn't stepping in either. The watcher notifies the next state as normal.
 - Messages T3 or an agent wrote (`createdBy` other than `user`, or created by T3's server, such as its "Continue where you left off." after a usage limit) are never stepping in.
-- While paused or taken over, more user turns (and their completions) wake nobody; their states are recorded as seen. The pause is kept in `~/.t3/bots/takeover.json` (the watcher and the CLI take a lock file around each update), so it survives a watcher restart. A wake that could not be delivered is retried every 5 minutes, also after a restart, until it gets through.
+- While paused or taken over, more user turns (and their completions) wake nobody; their states are recorded as seen. The pause is kept in `~/.grokbot-dispatcher/takeover.json` (the watcher and the CLI take a lock file around each update), so it survives a watcher restart. A wake that could not be delivered is retried every 5 minutes, also after a restart, until it gets through.
 - A state reached after the `handback` (e.g. a run that completed just after it) is notified as usual; only what happened before it is skipped.
-- A bot with no `<bot>.sent.json` yet (a t3bot older than this) records nothing it sends, so its messages can't be told from the user's: stepping in is not detected for its threads until it uses this version.
+- A bot with no `<bot>.sent.json` yet (a grokbot-dispatcher older than this) records nothing it sends, so its messages can't be told from the user's: stepping in is not detected for its threads until it uses this version.
 
 `notify user --name <name>` sets the name in `"<name> stepped in"` (default "The user").
 
 ### `watch [--status | --stop] [--dry-run]` — wake bots when their threads settle
 
-A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.t3/bots/<bot>.threads.json`):
+A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.grokbot-dispatcher/<bot>.threads.json`):
 
 - finishes a turn (`completed`),
 - finished a turn but is still waiting on a delegated task with no activity for the stall window (`stalled`, see below),
@@ -388,11 +397,11 @@ A background watcher that POSTs a short note to a bot's Grok Bot routine webhook
 - or has been idle and unsettled for more than a day (`idle-unsettled`, sent once per idle spell). Settle it, archive it or follow up.
 - It also sends `user-stepped-in` once when the user types in the thread themselves, then holds that thread's notifications until `handback` (see [When the user steps in](#when-the-user-steps-in-takeover--handback---bot-name---thread-id---any-thread)).
 
-**Settled threads are not tracked.** Once a thread is settled (its PR merged, or `t3bot settle`) the watcher sends nothing more for it, with one exception: the final wake after a restart (below).
+**Settled threads are not tracked.** Once a thread is settled (its PR merged, or `grokbot-dispatcher settle`) the watcher sends nothing more for it, with one exception: the final wake after a restart (below).
 
-**A `completed` wake waits for background jobs.** When a turn ends while processes it started still run from the thread's worktree (a test run, a 40-60 minute replay, a build), the watcher holds the `completed` wake (log: `hold-background-jobs`) and sends it when they have all exited (log: `release-background-jobs`), with a `jobs` list: what ran, how long, and each job's exit code. A job is a process whose working directory or command line is inside the worktree, that was started before the turn ended, and that runs below a shell under T3 or Codex (that is how a provider runs commands), or is such a shell itself (`powershell -Command …`). A provider's own runtime, its MCP servers and REPL hosts never count: they have no shell in between, or are started through a `cmd /c` whose command line names an MCP server (`cmd /c npx -y @playwright/mcp`, `cmd /c uvx … start-mcp-server`, `cmd /c docker run … mcp/github`), whenever the provider starts it. A file name alone doesn't count (`cmd /c npx vitest run test/mcp.test.ts` is a job), nor does a package runner by itself (`cmd /c npx playwright test` is a job). A shell T3 starts directly (its terminal) is not a job, but what runs in it is. A detached process counts too when its command line names the worktree, or it started during the turn from the worktree. The shared watcher and anything it starts, other t3bot watchers, T3's own processes, console hosts and processes outside T3 (the user's own terminal) never count. Only threads with a worktree are checked, and only `completed` waits: `failed`, `interrupted` and the rest are sent at once. Windows only: command lines come from WMI and each process's working directory from its process block, read by a short-lived 64-bit PowerShell (about a second per scan, only when a turn completes and once a minute while something is held). An exit watcher (another PowerShell, holding a handle to each job process, checked against its start time so a reused pid can't fool it) reports exits and exit codes as they happen; the once-a-minute re-scan is the fallback, and also picks up new processes a job starts, even one left running by a step that already exited (the hold is released only after a scan following the last exit). If the scan fails, the wake is sent at once. If the thread starts a new turn, is settled or is deleted while held, the hold is dropped and nothing is sent for the held turn (the new turn's end is checked the same way). The hold is kept in `notify-state.json` (`jobHolds`, command lines already redacted), so a restart picks it up and re-attaches to processes that still run.
+**A `completed` wake waits for background jobs.** When a turn ends while processes it started still run from the thread's worktree (a test run, a 40-60 minute replay, a build), the watcher holds the `completed` wake (log: `hold-background-jobs`) and sends it when they have all exited (log: `release-background-jobs`), with a `jobs` list: what ran, how long, and each job's exit code. A job is a process whose working directory or command line is inside the worktree, that was started before the turn ended, and that runs below a shell under T3 or Codex (that is how a provider runs commands), or is such a shell itself (`powershell -Command …`). A provider's own runtime, its MCP servers and REPL hosts never count: they have no shell in between, or are started through a `cmd /c` whose command line names an MCP server (`cmd /c npx -y @playwright/mcp`, `cmd /c uvx … start-mcp-server`, `cmd /c docker run … mcp/github`), whenever the provider starts it. A file name alone doesn't count (`cmd /c npx vitest run test/mcp.test.ts` is a job), nor does a package runner by itself (`cmd /c npx playwright test` is a job). A shell T3 starts directly (its terminal) is not a job, but what runs in it is. A detached process counts too when its command line names the worktree, or it started during the turn from the worktree. The shared watcher and anything it starts, other grokbot-dispatcher watchers, T3's own processes, console hosts and processes outside T3 (the user's own terminal) never count. Only threads with a worktree are checked, and only `completed` waits: `failed`, `interrupted` and the rest are sent at once. Windows only: command lines come from WMI and each process's working directory from its process block, read by a short-lived 64-bit PowerShell (about a second per scan, only when a turn completes and once a minute while something is held). An exit watcher (another PowerShell, holding a handle to each job process, checked against its start time so a reused pid can't fool it) reports exits and exit codes as they happen; the once-a-minute re-scan is the fallback, and also picks up new processes a job starts, even one left running by a step that already exited (the hold is released only after a scan following the last exit). If the scan fails, the wake is sent at once. If the thread starts a new turn, is settled or is deleted while held, the hold is dropped and nothing is sent for the held turn (the new turn's end is checked the same way). The hold is kept in `notify-state.json` (`jobHolds`, command lines already redacted), so a restart picks it up and re-attaches to processes that still run.
 
-**A held job can't hold forever: `job-running`.** If the jobs are still running after the job-hold cap (default **40 minutes**, as the bot's prompt cache lasts an hour), the watcher sends a `job-running` wake with everything needed to decide whether to nudge the thread, ask it for a status update, or tell it to kill the job: each job's pid, command line, start time, run time, whether it is still running and whether its CPU time grew between the last two samples, plus the thread's last message in the `result` block. It repeats at most once per cap length while the jobs keep running (also across a restart that finds several due: one goes out, the next a cap length later), and stops as soon as they end, when the usual `completed` wake (with `jobs`) goes out. Set the cap with `T3BOT_JOB_HOLD_MINUTES` (env, read by the watcher process) or `"jobHoldMinutes": <n>` at the top level of `~/.t3/bots/notify.json`; the env var wins, values are clamped to 1 minute … 24 hours, and unusable values mean the default.
+**A held job can't hold forever: `job-running`.** If the jobs are still running after the job-hold cap (default **40 minutes**, as the bot's prompt cache lasts an hour), the watcher sends a `job-running` wake with everything needed to decide whether to nudge the thread, ask it for a status update, or tell it to kill the job: each job's pid, command line, start time, run time, whether it is still running and whether its CPU time grew between the last two samples, plus the thread's last message in the `result` block. It repeats at most once per cap length while the jobs keep running (also across a restart that finds several due: one goes out, the next a cap length later), and stops as soon as they end, when the usual `completed` wake (with `jobs`) goes out. Set the cap with `GROKBOT_DISPATCHER_JOB_HOLD_MINUTES` (env, read by the watcher process) or `"jobHoldMinutes": <n>` at the top level of `~/.grokbot-dispatcher/notify.json`; the env var wins, values are clamped to 1 minute … 24 hours, and unusable values mean the default.
 
 **Any turn left without a wake gets one late.** Whatever keeps a finished turn of an unsettled thread from waking its bot (a hold nobody thought of), it costs one late wake, not a thread left waiting: once the stall window has passed since the watcher first saw the turn finished without a wake (or with one that failed to deliver), it sends a `stalled` wake with `"unwoken": true` and empty `pendingTasks` (log: `stall-unwoken`). It stands in for that turn's wake: the turn's `completed` is not sent after it. Turns held for a delegated task or for background jobs are left to their own ceilings (`stalled`, `job-running`); the window for a background-job hold starts over when the jobs end. A paused thread (the user stepped in) and a bot waiting with `--wait` still get nothing, as before; a wait that returned the turn's end counts as its wake.
 
@@ -402,7 +411,7 @@ A background watcher that POSTs a short note to a bot's Grok Bot routine webhook
 
 **A held wake can't wait forever: `stalled`.** If a held thread shows no activity for the stall window (default **20 minutes**), the watcher sends the wake anyway with `status: "stalled"`, how long the thread has been idle, and the tasks it is still waiting on. The same goes for a follow-up queued behind a delegated task while nothing is running (T3 shows the thread `queued` with no active run), which would otherwise get no reminder at all. Activity means the turn's end (or the queued run's request), or a change in the thread's pending delegated tasks (one of several finishing restarts the window). A thread with no timestamps at all counts from when the watcher first saw the hold (kept in `notify-state.json`, so a restart doesn't start it over). If the task later ends and the thread stays `completed`, that `completed` is sent as well; if its result starts a new turn, that turn's end wakes the bot as usual. The window is worked out from T3's timestamps, so a watcher that was stopped or restarted sends a `stalled` that came due meanwhile on its first pass, and never sends the same one twice. A `stalled` that stops holding while its result is being built (the task's result started the next turn) is dropped. A `completed` already recorded for the turn (sent, or absorbed by a `handback`) covers its `stalled`. A task watched across a restart counts from the turn's end again, which can only make the wake come sooner. Questions, approvals and user-input requests, `failed`/`interrupted`/`cancelled` ends, and a `completed` turn with nothing pending are never held, so they wake at once as before.
 
-Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the watcher process, so set it before `watch`) or `"stallMinutes": <n>` at the top level of `~/.t3/bots/notify.json`. The env var wins. Values are clamped to 1 minute … 24 hours; `0`, negative or non-numeric values mean the default, so the window can't be switched off. A change in `notify.json` applies on the next poll; a change in the env var needs `watch --stop` then `watch`.
+Set the window with the environment variable `GROKBOT_DISPATCHER_STALL_MINUTES` (read by the watcher process, so set it before `watch`) or `"stallMinutes": <n>` at the top level of `~/.grokbot-dispatcher/notify.json`. The env var wins. Values are clamped to 1 minute … 24 hours; `0`, negative or non-numeric values mean the default, so the window can't be switched off. A change in `notify.json` applies on the next poll; a change in the env var needs `watch --stop` then `watch`.
 
 **Wake reasons.** Every wake has a `status` (the exact state) and a coarser `reason` for routing:
 
@@ -421,7 +430,7 @@ Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the 
 | `paused-low-usage` | `paused-low-usage` | yes |
 | `user-stepped-in` | `user-stepped-in` | no |
 
-**Payload.** Ids, status and reason, plus a `result` block on the wakes marked above, so the bot needn't run `read` first. This is **wake format version 1** ([`lib/wake-format.js`](lib/wake-format.js) lists every field). The version is carried next to the payload inside t3bot, not in it, so the body a routine receives has no `version` field. Fields are only ever added to version 1; renaming or removing one is a new version, which each [connector](#notifier-connectors) must say it reads.
+**Payload.** Ids, status and reason, plus a `result` block on the wakes marked above, so the bot needn't run `read` first. This is **wake format version 1** ([`lib/wake-format.js`](lib/wake-format.js) lists every field). The version is carried next to the payload inside grokbot-dispatcher, not in it, so the body a routine receives has no `version` field. Fields are only ever added to version 1; renaming or removing one is a new version, which each [connector](#notifier-connectors) must say it reads.
 
 ```json
 {
@@ -456,7 +465,7 @@ Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the 
 - `result.error`: on error and interrupt wakes, T3's `lastError` for the thread, redacted and cut to 500 characters.
 - `result.partial: true`: the thread projection couldn't be read within about 15 s (the whole lookup, ticket request included), so the block has only the branch, commit, PR URLs from T3 and the error. The wake is sent anyway; it never waits on the result.
 
-**Usage left: `usage`.** Every POST the watcher sends (each wake, re-send and `user-stepped-in`) and `notify test` carries a `usage` block with the usage left on each T3 provider instance, the same numbers `t3bot usage` shows, so a bot can gate launches and pace its threads without a separate usage routine:
+**Usage left: `usage`.** Every POST the watcher sends (each wake, re-send and `user-stepped-in`) and `notify test` carries a `usage` block with the usage left on each T3 provider instance, the same numbers `grokbot-dispatcher usage` shows, so a bot can gate launches and pace its threads without a separate usage routine:
 
 ```json
 "usage": {
@@ -485,13 +494,13 @@ Set the window with the environment variable `T3BOT_STALL_MINUTES` (read by the 
 
 - `usage.at`: when the numbers were read (ISO 8601 UTC).
 - `usage.claude`, `usage.codex`: one entry per instance with known limits, keyed by its T3 `instanceId` (the same ids as `launch --instance`). An instance whose limits T3 can't read (`unsupported`, signed out, no cache) is left out, and so is a whole provider with none: a missing `codex` means no Codex usage is known, never 100 %. Any other driver that reports limits appears under its driver id.
-- Per instance: `name` (T3 display name), `email` (only when T3 has one, as in `t3bot usage`), `checkedAt` (when T3 last fetched the limits; `null` if unknown), `minPercentLeft` (the lowest `percentLeft` of all its current windows, `null` if none is current), `windows` (at most 4; when an instance has more, the ones with the least left are kept, in their original order).
-- Per window: `id`, `label`, `kind` (`session`, `weekly`, `monthly`, …), `percentLeft` (0–100, `100 − usedPercent` rounded, as `t3bot usage`'s `remainingPercent`), `resetsAt` (ISO 8601 UTC, `null` if unknown), and `expired: true` when `resetsAt` has already passed: its numbers predate the reset, so it is not counted in `minPercentLeft`.
+- Per instance: `name` (T3 display name), `email` (only when T3 has one, as in `grokbot-dispatcher usage`), `checkedAt` (when T3 last fetched the limits; `null` if unknown), `minPercentLeft` (the lowest `percentLeft` of all its current windows, `null` if none is current), `windows` (at most 4; when an instance has more, the ones with the least left are kept, in their original order).
+- Per window: `id`, `label`, `kind` (`session`, `weekly`, `monthly`, …), `percentLeft` (0–100, `100 − usedPercent` rounded, as `grokbot-dispatcher usage`'s `remainingPercent`), `resetsAt` (ISO 8601 UTC, `null` if unknown), and `expired: true` when `resetsAt` has already passed: its numbers predate the reset, so it is not counted in `minPercentLeft`.
 - `usage.self`: the instance this thread runs on (`instanceId`) and the key it is listed under (`provider`; `null` when that instance reports no limits). `self` itself is `null` when the thread's instance is unknown. Read `usage[self.provider][self.instanceId]` first.
 - `usage.more`: how many instances were left out to keep the block under 4 KB (at most 16 instances, text cut to 60 characters). The thread's own instance is always kept.
 - `usage.error`: instead of the instance entries when the caches couldn't be read: `"timeout"` (slower than 1.5 s) or `"unavailable"`. The wake is sent anyway; it never waits longer for usage.
 
-The numbers come from T3's provider caches (`~/.t3/caches/<instanceId>.json`), read asynchronously and reused for 30 s across wakes; a slow read that finishes after its wake fills the cache for the next one, and one still going after 30 s is abandoned for a fresh read. Usage is read before a wake's last checks, so a thread settled, handed back or paused while it was read gets nothing. Nothing else from those files is copied: no tokens, keys or auth details beyond the email `t3bot usage` already shows. `usage` is added as each POST goes out, so it is not stored with the payload in `notify-state.json` and a re-send carries fresh numbers. `watch --dry-run` logs payloads without it.
+The numbers come from T3's provider caches (`~/.t3/caches/<instanceId>.json`), read asynchronously and reused for 30 s across wakes; a slow read that finishes after its wake fills the cache for the next one, and one still going after 30 s is abandoned for a fresh read. Usage is read before a wake's last checks, so a thread settled, handed back or paused while it was read gets nothing. Nothing else from those files is copied: no tokens, keys or auth details beyond the email `grokbot-dispatcher usage` already shows. `usage` is added as each POST goes out, so it is not stored with the payload in `notify-state.json` and a re-send carries fresh numbers. `watch --dry-run` logs payloads without it.
 
 The whole payload stays under about 15 KB plus at most 4 KB of `usage`, or about 20 KB with a `jobs` list (each `cmd` is also cut to 600 bytes as sent). The result is built just before the POST, and the thread is checked again afterwards, so a thread settled meanwhile still gets nothing. The last sent payload (with its result) is kept in `notify-state.json` for re-sends. `watch.log` never contains it.
 
@@ -503,7 +512,7 @@ Opt-in per thread (`launch --pause-at <percent>`) or per bot (`notify pause-at -
 
 1. It sends the thread **one** short message: finish the step you are on, commit your work or note what is left, then stop. Steered into the running turn when the provider can do that without cutting off a running tool (Codex), else queued behind the turn (Claude: T3 reports that its steering interrupts the running tool, so the message waits for the turn's end and the thread then wraps up in a short turn of its own). A provider that can do neither isn't asked; the pause then starts when its turn ends. Only one per pause: it is recorded before it is sent (in `notify-state.json`, and in the bot's sent log so it is never taken for the user stepping in), and a retry reuses the same command id, which T3 applies once. Nothing is asked while a question or approval waits (a message would answer it), also on a retry; it is asked once that is resolved. Right before each message (the ask, the compaction, the resume) the watcher checks again that the pause still stands, that the user hasn't stepped in and that no new user message is still being sorted out (else it waits 10 s and looks again), and before the resume that nothing happened in the thread since the pause.
 2. It **never** interrupts or stops the thread. It waits for the turn to end, however long that takes. Questions and approvals in the meantime wake the bot as usual.
-3. When the turn ends `completed` (nothing pending, no delegated task out), it compacts the thread at once, while the provider's cache is warm (the same `/compact` as `t3bot compact`). The turn's `completed` wake and the compaction's are not sent: the pause wake stands for both.
+3. When the turn ends `completed` (nothing pending, no delegated task out), it compacts the thread at once, while the provider's cache is warm (the same `/compact` as `grokbot-dispatcher compact`). The turn's `completed` wake and the compaction's are not sent: the pause wake stands for both.
 4. When the compaction ends (or after 5 minutes, or at once if the provider can't compact), it wakes the bot with `paused-low-usage`:
 
 ```json
@@ -524,38 +533,38 @@ What stops a pause: the user stepping in (`user-stepped-in`, `takeover`): nothin
 
 #### Risk hint on approvals
 
-Approval wakes (`approval.risk`) and `read`'s `waiting` approvals (`risk`) carry a coarse hint: `high`, `normal` or `low`, plus `riskReasons` (the rules that matched, at most 3). It is a hint for the bot, never a gate: t3bot approves nothing on its own. The text matched is the approval's prompt and title and the command line (or file) of the step it is about. Rules, in [`lib/risk-hint.js`](lib/risk-hint.js); the first level that matches wins:
+Approval wakes (`approval.risk`) and `read`'s `waiting` approvals (`risk`) carry a coarse hint: `high`, `normal` or `low`, plus `riskReasons` (the rules that matched, at most 3). It is a hint for the bot, never a gate: grokbot-dispatcher approves nothing on its own. The text matched is the approval's prompt and title and the command line (or file) of the step it is about. Rules, in [`lib/risk-hint.js`](lib/risk-hint.js); the first level that matches wins:
 
 - `high`: force push; `git reset --hard`; `git clean -f`; discarding changes (`git checkout -- .`, `git restore .`); deleting a branch; rewriting history (`rebase`, `filter-branch`, `stash drop`); recursive or plain deletes (`rm -rf`, `del /s`, `Remove-Item -Recurse`, `rimraf`, "delete …"); wiping disks; credentials (`.env`, SSH keys, `auth.json`, `.npmrc`, tokens, passwords, API keys); auth changes (`gh auth login`, `aws configure`); piping a download to a shell, `iex`; elevation and system changes (`sudo`, `Set-ExecutionPolicy`, `reg add`, `icacls`, `chmod 777`, shutdown); killing processes; publishing (`npm publish`, `gh release create`, `gh pr merge`, `docker push`).
 - `normal`: network installs (`npm install`, `npx`, `pip install`, `cargo install`, `winget install`, …); a normal `git push`; network fetches (`curl`, `Invoke-WebRequest`, `git clone/fetch/pull`); anything that matches no rule.
 - `low`: a `file-read` request, or a single read-only command (`git status/diff/log/show`, `ls`, `cat`, `rg`, `Get-ChildItem`, `npm test`, `node --test`, …). Chained commands are never `low`.
 
-**Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`, `auto-resume`) check `~/.t3/bots/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `t3bot watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
+**Lazy start, not at system startup.** The thread commands (`projects`, `threads`, `thread`, `read`, `launch`, `send`, `compact`, `interrupt`, `stop`, `answer`, `approve`, `model`, `settle`, `unsettle`, `archive`, `unarchive`, `rename`, `fork`, `takeover`, `handback`, `auto-resume`) check `~/.grokbot-dispatcher/watch.pid.json` (pid alive **and** heartbeat under 90 s) and, if the watcher is not running, spawn `grokbot-dispatcher watch --run` detached and hidden. One instance only (spawn lock + last writer of the pid file wins; others exit, and nothing is sent until that has settled). After a `git pull`, the next command from the same checkout replaces a watcher running old code; a watcher started from another checkout (e.g. a bot worktree) is left alone, so run `watch --stop` there if you want to switch.
 
 - `watch` — start it if needed and print status.
 - `watch --status` — `running`, `pid`, `heartbeatAgeSec`, `stream` (`connected` = live WebSocket), `trackedThreads`, `notified`, `lastError`.
 - `watch --stop` — stop it (the next command starts it again).
-- `watch --dry-run` (with `--status` / `--stop` too) — a separate watcher with its own files in `~/.t3/bots/watch-dry-run/`. It logs a `notify-dry-run` line with the payload (without the `result` block, so the log holds no thread content) for every tracked bot, webhook configured or not, and never POSTs. Use it to check the watcher end to end.
-- `T3BOT_WATCH_DIR=<dir>` moves the watcher's pid, lock, state and log files (not the webhook config), for running an isolated watcher. A watcher that a thread command starts lazily in such a dir is always a dry run, like `watch --dry-run`, so a test setup never POSTs to real webhooks. To run a real watcher there, start it explicitly with `watch`; replacing an outdated one keeps its mode.
+- `watch --dry-run` (with `--status` / `--stop` too) — a separate watcher with its own files in `~/.grokbot-dispatcher/watch-dry-run/`. It logs a `notify-dry-run` line with the payload (without the `result` block, so the log holds no thread content) for every tracked bot, webhook configured or not, and never POSTs. Use it to check the watcher end to end.
+- `GROKBOT_DISPATCHER_WATCH_DIR=<dir>` moves the watcher's pid, lock, state and log files (not the webhook config), for running an isolated watcher. A watcher that a thread command starts lazily in such a dir is always a dry run, like `watch --dry-run`, so a test setup never POSTs to real webhooks. To run a real watcher there, start it explicitly with `watch`; replacing an outdated one keeps its mode.
 
 **How it watches:** WebSocket `orchestration.subscribeShell` for live `thread.updated` events, plus `GET /api/orchestration/shell` (active and archived threads) on start and every 60 s (10 s while the stream is down) as a safety net. When the stream drops, the watcher polls at once to catch up and then every 10 s until the stream is back. The stream reconnects after a drop or a T3 restart. A socket that has been silent (no Pong) for 60 s is treated as dead, and so is one whose subscription sends no data within 20 s of connecting, even if it answers pings. If T3 stays unreachable for 30 minutes the watcher exits; the next command starts it again.
 
 **Queued follow-ups:** while a run is going, T3 makes a queued follow-up the thread's latest run, so the shell never shows the earlier run ending. The watcher notices that run dropping out of view, looks up how it ended in the thread projection, and sends that state (with the run's own end time) before the queued run's. Each run's end is sent once. If a later-numbered run's state was already sent when an earlier run's end turns up, it depends on when that run ended. If it ended before the later state went out (the projection was just behind, e.g. that run's `stalled`), it is dropped (log: `hidden-end-superseded`). If it ended after (a long run that kept going while follow-ups queued behind it were cancelled, then finished), it is sent, without replacing the later run's record, so neither is sent twice. A completion is never dropped for a later run that ended without ever starting (a queued follow-up cancelled before its turn, which T3 shows as the thread's latest run, `cancelled`, with no start): that run produced no finished turn. The completion is sent, whenever it ended, and recorded over that run's state (`covers` in `notify-state.json`), so the thread's recorded state is `completed` and the cancel isn't sent again. With several such cancels it stands for the newest, whose wake would otherwise follow the completion, also one cancelled after the completion was seen. A projection lookup gives up after 60 s and is retried. This also works when the watcher first sees the thread with a follow-up already queued (e.g. after a restart), and for a run still queued behind another one: it is looked up again until it has ended. The runs still to be looked up are kept in `notify-state.json` (`hiddenRuns`), so one that ends while the watcher is stopped, when the shell no longer shows it, is still looked up and sent after a restart. So is each thread's run last seen busy as its latest (`busyRuns`): if follow-ups replace it while the watcher is stopped, its end is looked up after the restart. If the thread was settled meanwhile, that end goes out as its final wake (`"final": true`), even when the thread's latest (cancelled) state was already sent. A question or approval in the run that is still going is not held back by this.
 
-**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>`, `approval:<requestId>`, `question:<requestId>` or `idle-unsettled:<runId>`) is kept in `~/.t3/bots/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
+**Dedupe and catch-up:** the last notified state per thread (`<status>:<runId>`, `approval:<requestId>`, `question:<requestId>` or `idle-unsettled:<runId>`) is kept in `~/.grokbot-dispatcher/notify-state.json`, so each state change sends once. On start, threads that settled while the watcher was down are notified then. States older than the watcher's very first start (`createdAt` in the state file) are only recorded, never sent, so the first run can't flood old completions, even if T3 returns a partial list at first. A corrupt state file uses its last write time as that cutoff. A bot without webhook config is skipped silently (its states are still recorded, so adding config later does not replay history).
 
 **Delivery:** through the bot's [connector](#notifier-connectors) (`grokbot` unless its config names another). Up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll, up to 3 rounds, then logged as `notify-gave-up`; a 4xx rejection (e.g. 401) is logged and not resent. One delivery per thread at a time, so an approval and the completion that follows arrive in order.
 
 **Unread wakes are re-sent.** If the bot hasn't run `read` on the thread since a wake was sent (counted from when the webhook call started) (for example because its link to this machine was down), the same payload is sent again with `"resend": <n>` added: 30 minutes after the wake, then every hour, at most 6 times. Re-sending stops as soon as the bot reads the thread, the thread is settled, it is paused or taken over, or it reaches a new state (which is notified as usual and starts its own count). `read` records when the bot last read each thread in `<bot>.read.json`. `user-stepped-in` wakes are not re-sent: the thread stays paused, which already stops them.
 
-**Log:** `~/.t3/bots/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content; error text is redacted).
+**Log:** `~/.grokbot-dispatcher/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content; error text is redacted).
 
 ### `notify set --bot <name> [--header <name>]`
 
-Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). Paste what the panel copies: either the whole line (`Authorization: Bearer <key>`) or just the value (`Bearer <key>`). If the pasted text starts with the header name and a colon (matched case-insensitively against the header in use), that prefix is dropped; the rest is sent verbatim as the header value, so keep any scheme such as `Bearer `. Configs saved with the full line are fixed up when loaded. `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key.
+Save a bot's routine webhook to `~/.grokbot-dispatcher/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). Paste what the panel copies: either the whole line (`Authorization: Bearer <key>`) or just the value (`Bearer <key>`). If the pasted text starts with the header name and a colon (matched case-insensitively against the header in use), that prefix is dropped; the rest is sent verbatim as the header value, so keep any scheme such as `Bearer `. Configs saved with the full line are fixed up when loaded. `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key.
 
 ```powershell
-.\t3bot.ps1 notify set --bot CoreBot
+.\grokbot-dispatcher.ps1 notify set --bot CoreBot
 ```
 
 - `notify list` — configured bots (URL host and header name only) and the user name.
@@ -566,13 +575,13 @@ Save a bot's routine webhook to `~/.t3/bots/notify.json` (outside the repo, user
 
 ### Notifier connectors
 
-A connector is how a wake reaches a bot. Each bot's entry in `notify.json` may name one with `"type"`; with no `type` it is `grokbot` (the routine webhook above), so configs saved before connectors need no change. `grokbot` is the only connector for now. An entry naming a connector t3bot doesn't know is not used: `notify test` stops with `unknown connector type "<type>"` before reading anything from T3, `notify list` shows it with that `error`, and the watcher logs each of that bot's wakes as `notify-failed` (`permanent: true`) and records it `rejected` without resending. Other bots are not affected.
+A connector is how a wake reaches a bot. Each bot's entry in `notify.json` may name one with `"type"`; with no `type` it is `grokbot` (the routine webhook above), so configs saved before connectors need no change. `grokbot` is the only connector for now. An entry naming a connector grokbot-dispatcher doesn't know is not used: `notify test` stops with `unknown connector type "<type>"` before reading anything from T3, `notify list` shows it with that `error`, and the watcher logs each of that bot's wakes as `notify-failed` (`permanent: true`) and records it `rejected` without resending. Other bots are not affected.
 
 The contract ([`lib/notifiers/index.js`](lib/notifiers/index.js)): a connector is an object with `type`, `wakeVersions` (the [wake format](#watch---status----stop---dry-run--wake-bots-when-their-threads-settle) versions it reads), `normalizeConfig(raw)` (validate the bot's entry; throw if unusable), `describe(config)` (safe fields for `notify list`, never a secret) and `deliver(wake, config)`, which makes **one** attempt and returns `{ ok: true }` or `{ ok: false, retryable, error }` (`status` too when there is one). Retries, back-off, re-sends and holds stay in the watcher: a connector never sleeps or retries. To add one, write `lib/notifiers/<type>.js` next to [`grokbot.js`](lib/notifiers/grokbot.js), add it to the list in `index.js`, and give its setup the same rule as `notify set`: secrets only at a hidden prompt, never on the command line or in output.
 
 ### Worker backends
 
-A backend is what runs the threads. The commands and the watcher reach it only through a worker: the selected backend bound to the bot's session. `t3` (T3 Code) is the only backend and the default; `T3BOT_BACKEND` selects another by name (unset or blank: `t3`), so no bot needs any config. An unknown name fails every command with `code: "unknown-backend"`.
+A backend is what runs the threads. The commands and the watcher reach it only through a worker: the selected backend bound to the bot's session. `t3` (T3 Code) is the only backend and the default; `GROKBOT_DISPATCHER_BACKEND` selects another by name (unset or blank: `t3`), so no bot needs any config. An unknown name fails every command with `code: "unknown-backend"`.
 
 The contract ([`lib/backends/index.js`](lib/backends/index.js)): a backend is an object with a lower-case `name`, `connect({ bot })` (reads the bot's session once per command; t3: its token, which never leaves the backend) and one object per capability group it supports, each with every method of that group:
 
@@ -603,7 +612,7 @@ To add one, write `lib/backends/<name>.js` next to [`t3.js`](lib/backends/t3.js)
 Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per account. Reports which **Codex** account has the highest minimum remaining % across windows. Every wake carries the same numbers in its `usage` block (see **Usage left** under `watch`).
 
 ```powershell
-.\t3bot.ps1 usage
+.\grokbot-dispatcher.ps1 usage
 ```
 
 ## Tests
@@ -633,4 +642,6 @@ Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settle
 
 ## License
 
-MIT
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+grokbot-dispatcher is a community project, not affiliated with xAI or T3.

@@ -22,7 +22,7 @@ import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
 
-const CLI = fileURLToPath(new URL("../bin/t3bot.mjs", import.meta.url));
+const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const serverRuntime = { baseUrl: "http://t3.test" };
 
 /** What undici throws when a reused keep-alive socket was already closed by the server. */
@@ -135,19 +135,19 @@ describe("T3 HTTP calls survive a stale keep-alive socket", () => {
   });
 });
 
-describe("a launch that fails after t3bot prepared a worktree", () => {
+describe("a launch that fails after grokbot-dispatcher prepared a worktree", () => {
   it("names the worktree, its branch and the exact retry", () => {
     const err = withPreparedWorktree(new Error("fetch failed"), {
-      path: "D:\\Unity\\Game-wt-CoreBot-1",
+      path: "D:\\Projects\\MyApp-wt-CoreBot-1",
       branch: "feature/x",
     });
     assert.deepEqual(err.preparedWorktree, {
-      worktreePath: "D:\\Unity\\Game-wt-CoreBot-1",
+      worktreePath: "D:\\Projects\\MyApp-wt-CoreBot-1",
       branch: "feature/x",
-      retry: "--worktree --worktree-path D:\\Unity\\Game-wt-CoreBot-1 --branch feature/x",
+      retry: "--worktree --worktree-path D:\\Projects\\MyApp-wt-CoreBot-1 --branch feature/x",
     });
     assert.match(err.message, /^fetch failed\. /);
-    assert.match(err.message, /--worktree --worktree-path D:\\Unity\\Game-wt-CoreBot-1 --branch feature\/x$/);
+    assert.match(err.message, /--worktree --worktree-path D:\\Projects\\MyApp-wt-CoreBot-1 --branch feature\/x$/);
   });
 
   it("single-quotes a path with spaces, `$` or quotes in the retry, so PowerShell keeps it literal", () => {
@@ -353,7 +353,7 @@ describe("retrying worktree preparation for the same branch", () => {
 
 describe("what holds a worktree", () => {
   function setup(threads) {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-hold-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-hold-"));
     const claimsFile = path.join(dir, "claims.json");
     writeFileSync(claimsFile, JSON.stringify({ claims: [{ path: WT1, branch: "feature/x", claimedAt: new Date().toISOString() }] }));
     return {
@@ -412,7 +412,7 @@ function runCli(args, env) {
 
 describe("launch --worktree --repo-path end to end (fake T3)", () => {
   it("a failed launch names the kept worktree; the same command then reuses it instead of failing on the branch", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "t3bot-launch-"));
+    const root = mkdtempSync(path.join(tmpdir(), "gd-launch-"));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
     git(root, "init", "--bare", "-q", "-b", "main", origin);
@@ -441,12 +441,12 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
 
     const home = path.join(root, "home");
     const t3 = path.join(home, ".t3");
-    for (const d of ["userdata", "caches", "bots"]) mkdirSync(path.join(t3, d), { recursive: true });
+    for (const d of [path.join(t3, "userdata"), path.join(t3, "caches"), path.join(home, ".grokbot-dispatcher")]) mkdirSync(d, { recursive: true });
     writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
     writeFileSync(path.join(t3, "userdata", "model-manifest.json"), JSON.stringify({ providers: { codex: { models: [{ slug: "m1" }] } } }));
     writeFileSync(path.join(t3, "caches", "codex.json"), JSON.stringify({ instanceId: "codex", driver: "codex" }));
-    writeFileSync(path.join(t3, "bots", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
-    const env = { ...process.env, HOME: home, USERPROFILE: home, T3BOT_NO_WATCH: "1" };
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
+    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" };
     const args = [
       "launch", "--bot", "grok", "--project", "game", "--instance", "codex", "--model", "m1",
       "--title", "t", "--prompt", "p", "--worktree", "--repo-path", repo, "--branch", "feature/x",
@@ -464,7 +464,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.match(first.json.error, /retry with: --worktree --worktree-path/);
       assert.equal(git(wtPath, "branch", "--show-current"), "feature/x");
 
-      // A fresh checkout of the Unity repo shows tracked binaries as modified; that must not block reuse.
+      // A fresh checkout of the repo with LFS binaries shows tracked binaries as modified; that must not block reuse.
       writeFileSync(path.join(wtPath, "Big.fbx"), "binary changed by checkout\n");
 
       const retry = await runCli(args, env);
@@ -491,7 +491,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
 
 describe("worktree preparation whose bookkeeping fails after git", () => {
   it("still names the worktree git made, with the retry", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "t3bot-claimfail-"));
+    const root = mkdtempSync(path.join(tmpdir(), "gd-claimfail-"));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
     git(root, "init", "--bare", "-q", "-b", "main", origin);
@@ -516,7 +516,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
           },
         },
       ).catch((e) => e);
-      assert.match(err.message, /^claims file is not valid JSON\. t3bot had prepared worktree /);
+      assert.match(err.message, /^claims file is not valid JSON\. grokbot-dispatcher had prepared worktree /);
       const wt = path.join(root, "game-wt-grok-1");
       assert.equal(real(err.preparedWorktree.worktreePath), real(wt));
       assert.equal(err.preparedWorktree.branch, "feature/x");
@@ -533,7 +533,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
 
 describe("launch whose answer is lost after T3 created the thread (fake T3)", () => {
   it("adopts the thread T3 created on the prepared worktree instead of suggesting a second launch", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "t3bot-lost-"));
+    const root = mkdtempSync(path.join(tmpdir(), "gd-lost-"));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
     git(root, "init", "--bare", "-q", "-b", "main", origin);
@@ -575,12 +575,12 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
 
     const home = path.join(root, "home");
     const t3 = path.join(home, ".t3");
-    for (const d of ["userdata", "caches", "bots"]) mkdirSync(path.join(t3, d), { recursive: true });
+    for (const d of [path.join(t3, "userdata"), path.join(t3, "caches"), path.join(home, ".grokbot-dispatcher")]) mkdirSync(d, { recursive: true });
     writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
     writeFileSync(path.join(t3, "userdata", "model-manifest.json"), JSON.stringify({ providers: { codex: { models: [{ slug: "m1" }] } } }));
     writeFileSync(path.join(t3, "caches", "codex.json"), JSON.stringify({ instanceId: "codex", driver: "codex" }));
-    writeFileSync(path.join(t3, "bots", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
-    const env = { ...process.env, HOME: home, USERPROFILE: home, T3BOT_NO_WATCH: "1" };
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
+    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" };
     try {
       const out = await runCli(
         [
@@ -594,7 +594,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       assert.equal(out.json.threadId, "created");
       assert.equal(out.json.recoveredFromLostReply, true);
       assert.match(out.json.warnings.join(" "), /answer was lost .* created thread created/);
-      const log = JSON.parse(readFileSync(path.join(t3, "bots", "grok.threads.json"), "utf8"));
+      const log = JSON.parse(readFileSync(path.join(home, ".grokbot-dispatcher", "grok.threads.json"), "utf8"));
       const records = Array.isArray(log) ? log : log.threads;
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
@@ -605,7 +605,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
 
 describe("worktree paths compare through symlinks", { skip: process.platform === "win32" }, () => {
   it("a path under a symlinked directory equals the real path git reports, existing or not yet created", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "t3bot-link-"));
+    const root = mkdtempSync(path.join(tmpdir(), "gd-link-"));
     const realDir = path.join(root, "real");
     mkdirSync(path.join(realDir, "game-wt-grok-1"), { recursive: true });
     const link = path.join(root, "link");

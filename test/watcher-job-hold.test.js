@@ -88,6 +88,17 @@ describe("background jobs: which processes count", () => {
     );
   });
 
+  it("leaves out the watcher by its command line, whether started as grokbot-dispatcher or through the legacy t3bot", () => {
+    const extra = [
+      proc(42, 998, "node.exe", { cmd: `"C:\\Program Files\\nodejs\\node.exe" ${WT}\\bin\\grokbot-dispatcher.mjs watch --run`, cwd: `${WT}\\` }),
+      proc(43, 42, "powershell.exe", { cwd: `${WT}\\` }),
+    ];
+    const jobs = findWorktreeJobs(processTable({ extra }), { worktreePath: WT, beforeMs: DONE_MS + 5000 });
+    const pids = jobs.flatMap((j) => [j.pid, j.rootPid]);
+    for (const pid of [40, 41, 42, 43]) assert.ok(!pids.includes(pid), `pid ${pid} is the watcher or its child`);
+    assert.ok(pids.includes(22), "the turn's jobs still count");
+  });
+
   it("matches paths case-insensitively and with either slash, and a pid reused by a newer process is no parent", () => {
     const table = processTable({ replay: { cwd: `${WT.toUpperCase().replace(/\\/g, "/")}/` } });
     // pid 23 reused by a process created after the replay: the replay's real shell is gone.
@@ -150,10 +161,10 @@ describe("background jobs: which processes count", () => {
     assert.equal(DEFAULT_JOB_HOLD_MS, 40 * MIN);
     assert.equal(resolveJobHoldMs({}), 40 * MIN);
     assert.equal(resolveJobHoldMs({ config: { jobHoldMinutes: 30 } }), 30 * MIN);
-    assert.equal(resolveJobHoldMs({ env: { T3BOT_JOB_HOLD_MINUTES: "50" }, config: { jobHoldMinutes: 30 } }), 50 * MIN);
-    assert.equal(resolveJobHoldMs({ env: { T3BOT_JOB_HOLD_MINUTES: "0.1" } }), MIN);
-    assert.equal(resolveJobHoldMs({ env: { T3BOT_JOB_HOLD_MINUTES: "99999" } }), 24 * 60 * MIN);
-    for (const bad of ["0", "-1", "soon", ""]) assert.equal(resolveJobHoldMs({ env: { T3BOT_JOB_HOLD_MINUTES: bad } }), 40 * MIN);
+    assert.equal(resolveJobHoldMs({ env: { GROKBOT_DISPATCHER_JOB_HOLD_MINUTES: "50" }, config: { jobHoldMinutes: 30 } }), 50 * MIN);
+    assert.equal(resolveJobHoldMs({ env: { GROKBOT_DISPATCHER_JOB_HOLD_MINUTES: "0.1" } }), MIN);
+    assert.equal(resolveJobHoldMs({ env: { GROKBOT_DISPATCHER_JOB_HOLD_MINUTES: "99999" } }), 24 * 60 * MIN);
+    for (const bad of ["0", "-1", "soon", ""]) assert.equal(resolveJobHoldMs({ env: { GROKBOT_DISPATCHER_JOB_HOLD_MINUTES: bad } }), 40 * MIN);
     assert.equal(parseNotifyConfig(JSON.stringify({ bots: {}, jobHoldMinutes: 25 })).jobHoldMinutes, 25);
   });
 });
@@ -516,7 +527,7 @@ describe("restart catch-up: final wake for a settled thread", () => {
   });
 
   it("watch --stop keeps the stopped watcher's last look for the next one", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-last-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-last-"));
     const pidFile = path.join(dir, "watch.pid.json");
     const lastFile = path.join(dir, "watch.last.json");
     writeFileSync(pidFile, JSON.stringify({ pid: 2 ** 30, heartbeatAt: at(0), lastPollAt: at(-MIN), lastEventAt: at(-10_000) }));
@@ -531,7 +542,7 @@ describe("restart catch-up: final wake for a settled thread", () => {
 
 describe("background jobs on Windows (real processes)", { skip: process.platform !== "win32" && "Windows only" }, () => {
   it("the scan reads a process's working directory, and the exit watcher reports its exit code", async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "t3bot-job-")));
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-job-")));
     const child = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(3), 4000)"], { cwd: dir, stdio: "ignore", windowsHide: true });
     try {
       await new Promise((r) => setTimeout(r, 300));

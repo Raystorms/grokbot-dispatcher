@@ -13,7 +13,7 @@ import { summarizeThreadTurn } from "../lib/thread-wait.js";
 
 describe("--wait marks in the sent log", () => {
   it("shows a live wait, forgets it after endWait, and keeps what the wait saw", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-wait-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-wait-"));
     const deps = { sentLogFile: path.join(dir, "CoreBot.sent.json"), pid: 4242 };
     const read = (extra = {}) => sentByThread("t1", { sentLogsDir: dir, isAlive: (pid) => pid === 4242, ...extra });
     beginWait("CoreBot", "t1", Date.now() + 60_000, deps);
@@ -36,18 +36,18 @@ describe("--wait marks in the sent log", () => {
 });
 
 describe("lazy watcher start", () => {
-  it("is a dry run in an isolated T3BOT_WATCH_DIR, like watch --dry-run", () => {
-    const env = { T3BOT_WATCH_DIR: "C:/tmp/iso" };
+  it("is a dry run in an isolated GROKBOT_DISPATCHER_WATCH_DIR, like watch --dry-run", () => {
+    const env = { GROKBOT_DISPATCHER_WATCH_DIR: "C:/tmp/iso" };
     assert.equal(lazyStartDryRun({ env }), true);
     assert.equal(lazyStartDryRun({ env: {} }), false, "default dir: the real watcher");
     assert.equal(lazyStartDryRun({ env, running: true, info: { dryRun: false } }), false, "replacing an outdated real one keeps its mode");
     assert.equal(lazyStartDryRun({ env, force: true, dryRun: false }), false, "watch decides explicitly");
   });
 
-  it("spawns `watch --run --dry-run` when a thread command starts it under T3BOT_WATCH_DIR", () => {
-    const prev = { dir: process.env.T3BOT_WATCH_DIR, no: process.env.T3BOT_NO_WATCH };
-    process.env.T3BOT_WATCH_DIR = mkdtempSync(path.join(tmpdir(), "t3bot-iso-"));
-    delete process.env.T3BOT_NO_WATCH;
+  it("spawns `watch --run --dry-run` when a thread command starts it under GROKBOT_DISPATCHER_WATCH_DIR", () => {
+    const prev = { dir: process.env.GROKBOT_DISPATCHER_WATCH_DIR, no: process.env.GROKBOT_DISPATCHER_NO_WATCH };
+    process.env.GROKBOT_DISPATCHER_WATCH_DIR = mkdtempSync(path.join(tmpdir(), "gd-iso-"));
+    delete process.env.GROKBOT_DISPATCHER_NO_WATCH;
     try {
       let args = null;
       const res = ensureWatcherRunning({
@@ -61,7 +61,7 @@ describe("lazy watcher start", () => {
       assert.equal(res.dryRun, true);
       assert.ok(args.includes("--dry-run"), args.join(" "));
     } finally {
-      for (const [k, v] of [["T3BOT_WATCH_DIR", prev.dir], ["T3BOT_NO_WATCH", prev.no]]) {
+      for (const [k, v] of [["GROKBOT_DISPATCHER_WATCH_DIR", prev.dir], ["GROKBOT_DISPATCHER_NO_WATCH", prev.no]]) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
@@ -101,7 +101,7 @@ describe("error text", () => {
     const fetch = async () => new Response(JSON.stringify({ _tag: "AuthError", code: "auth_invalid", reason: "invalid_credential" }), { status: 401 });
     await assert.rejects(
       getShellSnapshot("tok", { fetch, serverRuntime: { baseUrl: "http://x" } }),
-      (e) => e.code === "t3-auth" && /401: AuthError, auth_invalid, invalid_credential\)\. Re-run auth: t3bot auth --bot <name>/.test(e.message),
+      (e) => e.code === "t3-auth" && /401: AuthError, auth_invalid, invalid_credential\)\. Re-run auth: grokbot-dispatcher auth --bot <name>/.test(e.message),
     );
   });
 });
