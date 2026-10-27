@@ -413,7 +413,8 @@ function runCli(args, env) {
 
 describe("launch --worktree --repo-path end to end (fake T3)", () => {
   it("a failed launch names the kept worktree; the same command then reuses it instead of failing on the branch", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "gd-launch-"));
+    // Long form: a Windows runner's temp is an 8.3 path (RUNNER~1), and `~` gets the path quoted in `retry`.
+    const root = real(mkdtempSync(path.join(tmpdir(), "gd-launch-")));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
     git(root, "init", "--bare", "-q", "-b", "main", origin);

@@ -543,7 +543,13 @@ describe("restart catch-up: final wake for a settled thread", () => {
 describe("background jobs on Windows (real processes)", { skip: process.platform !== "win32" && "Windows only" }, () => {
   it("the scan reads a process's working directory, and the exit watcher reports its exit code", async () => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-job-")));
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(3), 4000)"], { cwd: dir, stdio: "ignore", windowsHide: true });
+    // The child exits (3) when told to, once the watcher holds it: the two PowerShell starts take
+    // seconds on a cold CI runner, so a fixed lifetime could end before the watcher looks.
+    const child = spawn(process.execPath, ["-e", "process.stdin.once('data', () => process.exit(3)); setTimeout(() => process.exit(9), 120000)"], {
+      cwd: dir,
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+    });
     try {
       await new Promise((r) => setTimeout(r, 300));
       const procs = await listProcesses();
@@ -554,12 +560,14 @@ describe("background jobs on Windows (real processes)", { skip: process.platform
       const done = new Promise((resolve) => {
         const w = watchJobExits([{ pid: child.pid, startedAt: new Date(me.createdMs).toISOString() }], (e) => {
           events.push(e);
+          if (e.watching) child.stdin.write("exit\n");
           if ("exitCode" in e || e.gone) resolve(w);
         });
         assert.ok(w);
       });
       const w = await done;
       w.stop();
+      assert.deepEqual(events.map((e) => Object.keys(e).sort().join()), ["pid,watching", "endedAt,exitCode,pid"]);
       assert.equal(events.at(-1).pid, child.pid);
       assert.equal(events.at(-1).exitCode, 3);
     } finally {

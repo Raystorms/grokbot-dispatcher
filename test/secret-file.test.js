@@ -30,9 +30,11 @@ describe("secureSecretFile via writeAtomic (beforeRename)", () => {
       mode: 0o600,
       beforeRename: (tmp) => secureSecretFile(tmp, { spawnSync: fakeSpawnSync }),
     });
-    assert.equal(icaclsPaths.length, 1, "icacls called exactly once");
-    assert.ok(icaclsPaths[0].endsWith(".tmp"), `icacls path should be a .tmp file, got: ${icaclsPaths[0]}`);
-    assert.notEqual(icaclsPaths[0], finalPath, "icacls path must differ from the final path");
+    assert.equal(icaclsPaths.length, 2, "icacls resets the ACL, then grants the user");
+    for (const p of icaclsPaths) {
+      assert.ok(p.endsWith(".tmp"), `icacls path should be a .tmp file, got: ${p}`);
+      assert.notEqual(p, finalPath, "icacls path must differ from the final path");
+    }
     assert.ok(existsSync(finalPath), "final file written after icacls");
   });
 
