@@ -20,7 +20,7 @@ import {
   stopSetupUi,
   withLaunchLock,
 } from "../lib/setup-ui/launch.js";
-import { escapeHtml, renderPage, renderStatusPage } from "../lib/setup-ui/page.js";
+import { escapeHtml, renderPage, renderStatusPage, PAGE_JS } from "../lib/setup-ui/page.js";
 import { registerNotifier } from "../lib/notifiers/index.js";
 import { isPidAlive } from "../lib/watcher.js";
 import { cliEnv } from "./cli-env.js";
@@ -1294,5 +1294,24 @@ describe("status mode server", () => {
     const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html));
     assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html));
+  });
+
+  it("PAGE_JS: openSetup does not call initSetupMode (handlers registered once at bootstrap only)", () => {
+    // Extract the openSetup function body from PAGE_JS to confirm it no longer
+    // calls initSetupMode, which would accumulate duplicate event listeners on
+    // the test and save buttons every time the user navigates Back then reopens.
+    const openSetupMatch = PAGE_JS.match(/function openSetup\(botName\)\s*\{([\s\S]*?)\n    \}/);
+    assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
+    assert.ok(!openSetupMatch[1].includes("initSetupMode"), "openSetup must not call initSetupMode");
+
+    // The status-mode bootstrap branch must call initSetupMode before initStatusMode.
+    const statusBranch = PAGE_JS.match(/if\s*\(mode\s*===\s*"status"\)\s*\{([\s\S]*?)\}\s*else/);
+    assert.ok(statusBranch, "status bootstrap branch found in PAGE_JS");
+    const branch = statusBranch[1];
+    const setupPos = branch.indexOf("initSetupMode");
+    const statusPos = branch.indexOf("initStatusMode");
+    assert.ok(setupPos !== -1, "status branch calls initSetupMode");
+    assert.ok(statusPos !== -1, "status branch calls initStatusMode");
+    assert.ok(setupPos < statusPos, "initSetupMode called before initStatusMode in status branch");
   });
 });
