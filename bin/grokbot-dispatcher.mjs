@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
 import { inspectAttachmentPaths, summarizeAttachments } from "../lib/attachments.js";
-import { addNotice, printJson, fail } from "../lib/output.js";
+import { printJson, fail } from "../lib/output.js";
 import { openWorker } from "../lib/backends/index.js";
 import { readPromptForCommand, resolveRuntimeMode, withPreparedWorktree } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
@@ -22,11 +22,10 @@ import {
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
 import { setAutoResumeOptOut } from "../lib/limit-resume.js";
-import { ensureWatcherRunning, legacyWatchersRunning, retireLegacyWatchers, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
+import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
 import { envName, envValue } from "../lib/env.js";
-import { migrateLegacyData } from "../lib/data-migrate.js";
 
 /** Commands that lazily start the thread watcher (never on system startup). */
 const WATCHER_COMMANDS = new Set([
@@ -132,34 +131,9 @@ async function main() {
   const cmd = parsed.positional[0];
   const { flags, values } = parsed;
 
-  // First run after the rename: copy the state from ~/.t3/bots (left in place) before anything reads it.
-  // Whether the old (non-dry-run) watcher goes away here; an old dry-run one is not replaced.
-  let stoppedOld = false;
-  try {
-    const moved = migrateLegacyData();
-    stoppedOld = moved.startWatcher ?? false;
-    if (moved.migrated) {
-      addNotice(`Copied this tool's data from ${moved.from} to ${moved.to} (the old files stay where they were).`);
-      if (moved.unsecured?.length) {
-        addNotice(`Could not restrict ${moved.unsecured.join(", ")} in ${moved.to} to the current user; they keep the folder's inherited access.`);
-      }
-    }
-  } catch (e) {
-    fail(e, 1, { code: "data-migration-failed" });
-  }
-  // Every command (also `watch --run`): a watcher running from ~/.t3/bots (main or dry run, any checkout's)
-  // goes away, so there is never one per folder. It only tracked the old folder's threads, so its last-seen
-  // times are not the new watcher's. An isolated watch dir (a test setup) never stops one.
-  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired && r.rel === "") || stoppedOld;
-
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
-  // An old watcher stopped here is replaced at once, whatever the command. `watch` (not --dry-run, which is
-  // about the dry-run watcher) starts, runs or stops the real one itself; only its --status leaves that to this.
-  const realWatch = cmd === "watch" && !flags["dry-run"];
-  // Not from an isolated watch dir (a test setup): the watcher started there would be a dry run.
-  const replacesOld = stoppedOld && !envValue("WATCH_DIR") && (!realWatch || (flags.status && !flags.run && !flags.stop));
-  if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();
+  if (WATCHER_COMMANDS.has(cmd)) ensureWatcherRunning();
 
   try {
     switch (cmd) {
@@ -176,9 +150,7 @@ async function main() {
           break;
         }
         if (flags.status) {
-          // A watcher still running from ~/.t3/bots (its pid file couldn't be removed) wakes bots from the old files.
-          const legacy = legacyWatchersRunning();
-          printJson({ ok: true, ...watcherStatus(), ...(legacy.length ? { legacyWatchers: legacy } : {}) });
+          printJson({ ok: true, ...watcherStatus() });
           break;
         }
         const started = ensureWatcherRunning({ force: true, dryRun });

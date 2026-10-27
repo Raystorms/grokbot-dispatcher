@@ -1,8 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { envValue } from "../lib/env.js";
@@ -10,14 +10,14 @@ import { backendName } from "../lib/backends/index.js";
 import { resolveStallMs } from "../lib/notify-state.js";
 import { resolveJobHoldMs } from "../lib/worktree-jobs.js";
 import { lazyStartDryRun } from "../lib/watcher.js";
-import { watchDir } from "../lib/paths.js";
+import { botTokenPath, dataDir, watchDir } from "../lib/paths.js";
 import { cliEnv } from "./cli-env.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIN = 60_000;
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
-/** A home that has no state, so nothing real is read or migrated. */
+/** A home that has no state, so nothing real is read. */
 const emptyHome = () => mkdtempSync(path.join(tmpdir(), "gd-rename-"));
 
 /** Run an entry with --help in an empty home. */
@@ -80,6 +80,28 @@ describe("the grokbot-dispatcher name", () => {
       const text = readFileSync(path.join(ROOT, rel), "utf8");
       for (const word of banned) assert.ok(!text.includes(word), `${rel} still contains ${word}`);
     }
+  });
+});
+
+describe("data folder", () => {
+  it("is ~/.grokbot-dispatcher; GROKBOT_DISPATCHER_HOME moves it (a relative one from the home folder)", () => {
+    assert.equal(dataDir({}), path.join(homedir(), ".grokbot-dispatcher"));
+    assert.equal(dataDir({ GROKBOT_DISPATCHER_HOME: path.resolve("C:/data/gd") }), path.resolve("C:/data/gd"));
+    assert.equal(dataDir({ GROKBOT_DISPATCHER_HOME: "gd" }), path.join(homedir(), "gd"));
+    assert.equal(path.dirname(botTokenPath("grok")), dataDir());
+  });
+
+  it("the old ~/.t3/bots is neither read nor changed: a new install starts empty", () => {
+    const home = emptyHome();
+    const old = path.join(home, ".t3", "bots");
+    mkdirSync(old, { recursive: true });
+    writeFileSync(path.join(old, "notify.json"), '{"bots":{"grok":{"url":"https://example.invalid/hook"}}}\n');
+    const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "notify", "list"], { encoding: "utf8", env: cliEnv(home) });
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.configPath, path.join(home, ".grokbot-dispatcher", "notify.json"));
+    assert.deepEqual(out.bots ?? [], []);
+    assert.deepEqual(readFileSync(path.join(old, "notify.json"), "utf8"), '{"bots":{"grok":{"url":"https://example.invalid/hook"}}}\n');
+    assert.equal(existsSync(path.join(old, "MOVED-TO-GROKBOT-DISPATCHER.txt")), false);
   });
 });
 
