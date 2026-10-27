@@ -183,8 +183,8 @@ describe("wake usage block", () => {
 });
 
 describe("wake usage: reading the provider caches", () => {
-  it("reads every cache like `t3bot usage`, skips broken files, and copies no secrets", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-usage-"));
+  it("reads every cache like `grokbot-dispatcher usage`, skips broken files, and copies no secrets", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-usage-"));
     try {
       const secretive = {
         ...CODEX,
@@ -209,7 +209,7 @@ describe("wake usage: reading the provider caches", () => {
   });
 
   it("treats a missing caches folder as no instances", async () => {
-    assert.deepEqual(await readUsageAccounts({ cachesDir: path.join(tmpdir(), "t3bot-no-such-dir-usage") }), []);
+    assert.deepEqual(await readUsageAccounts({ cachesDir: path.join(tmpdir(), "gd-no-such-dir-usage") }), []);
   });
 });
 

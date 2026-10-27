@@ -12,6 +12,7 @@ import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake-format.js";
 import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher-core.js";
 import { codeDirs } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
+import { withHome } from "./cli-env.js";
 
 const noSleep = { sleep: async () => {}, retryDelaysMs: [1, 1] };
 /** notify.json as saved before connectors existed: no `type` anywhere. */
@@ -148,7 +149,7 @@ describe("default connector: grokbot", () => {
   });
 
   it("notify set still saves an entry with no type, and describes it as before", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-notifiers-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-notifiers-"));
     const deps = { configFile: path.join(dir, "notify.json"), secureSecretFile: () => {} };
     const out = setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Bearer k" }, deps);
     assert.deepEqual(out, { bot: "CoreBot", configured: true, urlHost: "hooks.example", header: "Authorization", keySet: true });
@@ -301,24 +302,16 @@ describe("unknown connector type", () => {
   });
 
   it("makes notify test fail clearly before anything is read from T3", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "t3bot-home-"));
-    mkdirSync(path.join(home, ".t3", "bots"), { recursive: true });
-    writeFileSync(path.join(home, ".t3", "bots", "notify.json"), RAW);
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
+    mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), RAW);
+    await withHome(home, async () => {
       await assert.rejects(
         runNotifyCommand("test", { values: { bot: "Lead" }, flags: {} }),
         (e) => /Bot "Lead" can't be notified: unknown connector type "webhook" \(known: grokbot\)/.test(e.message) && !e.message.includes("topsecret"),
       );
       await assert.rejects(runNotifyCommand("test", { values: { bot: "lead" }, flags: { "dry-run": true } }), /unknown connector type/);
-    } finally {
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
+    });
   });
 });
 

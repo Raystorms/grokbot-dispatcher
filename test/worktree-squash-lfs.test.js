@@ -114,7 +114,7 @@ describe("skip LFS", () => {
   });
 
   it("remembers skip-LFS per worktree path", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-wtopt-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-wtopt-"));
     const deps = { worktreeOptionsFile: path.join(dir, "grok.worktrees.json") };
     setWorktreeSkipLfs("grok", "C:/dev/myrepo-wt-grok-1", true, deps);
     assert.deepEqual(Object.keys(skipLfsByPath("grok", deps)), [process.platform === "win32" ? WT1 : "C:/dev/myrepo-wt-grok-1"]);
@@ -129,7 +129,7 @@ function git(cwd, ...args) {
 
 /** origin (bare) + clone with a feature branch that gets squash-merged into main on origin. */
 function squashRepo() {
-  const root = mkdtempSync(path.join(tmpdir(), "t3bot-squash-"));
+  const root = mkdtempSync(path.join(tmpdir(), "gd-squash-"));
   const origin = path.join(root, "origin.git");
   const work = path.join(root, "work");
   git(root, "init", "--bare", "-b", "main", origin);
@@ -168,7 +168,7 @@ function hasGitLfs() {
 
 /** Run fn with HOME/USERPROFILE pointing at a fresh temp dir (bot files land there). */
 async function withTempHome(fn) {
-  const home = mkdtempSync(path.join(tmpdir(), "t3bot-home-"));
+  const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
   const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   process.env.HOME = home;
   process.env.USERPROFILE = home;
@@ -184,7 +184,7 @@ async function withTempHome(fn) {
 
 describe("skip LFS with real git-lfs", { skip: !hasGitLfs() && "git-lfs not installed" }, () => {
   it("--skip-lfs leaves pointer files, a normal worktree gets the content, and reuse stays skip-LFS", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "t3bot-lfs-"));
+    const root = mkdtempSync(path.join(tmpdir(), "gd-lfs-"));
     const origin = path.join(root, "origin.git");
     const work = path.join(root, "repo");
     git(root, "init", "--bare", "-q", "-b", "main", origin);
@@ -273,7 +273,7 @@ describe("squash-merge detection (real git)", () => {
     git(work, "switch", "-q", "main");
     const wt = path.join(path.dirname(work), "work-wt-grok-1");
     git(work, "worktree", "add", "-q", wt, "feature/x");
-    const home = mkdtempSync(path.join(tmpdir(), "t3bot-home-"));
+    const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
     const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
     process.env.HOME = home;
     process.env.USERPROFILE = home;

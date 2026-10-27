@@ -39,7 +39,7 @@ describe("worktree busy resolution", () => {
   });
 
   it("does not mark worktree busy for settled logged thread (mixed slashes)", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const logFile = join(dir, "appbot.threads.json");
     writeThreadLog(logFile, [
       {
@@ -69,7 +69,7 @@ describe("worktree busy resolution", () => {
   });
 
   it("marks worktree busy when thread is running", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const logFile = join(dir, "grok.threads.json");
     writeThreadLog(logFile, [
       {
@@ -103,7 +103,7 @@ describe("worktree busy resolution", () => {
   });
 
   it("keeps worktree busy when T3 shell is unreachable", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const logFile = join(dir, "grok.threads.json");
     writeThreadLog(logFile, [
       {
@@ -156,7 +156,7 @@ describe("worktree busy resolution", () => {
   });
 
   it("any thread pointing at the worktree counts, not only the bot's logged ones", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const { busyPaths, pathReasons } = await resolveBusyWorktreePaths("grok", {
       token: "tok",
       threadLogFile: join(dir, "grok.threads.json"),
@@ -174,7 +174,7 @@ describe("worktree busy resolution", () => {
   });
 
   it("a logged thread missing from the shell (deleted) releases its worktree", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-busy-"));
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const logFile = join(dir, "grok.threads.json");
     writeThreadLog(logFile, [{ threadId: "gone", worktreePath: "C:\\dev\\repo-wt-grok-1" }]);
     const { busyPaths } = await resolveBusyWorktreePaths("grok", {

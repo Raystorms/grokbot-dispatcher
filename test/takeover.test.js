@@ -68,7 +68,7 @@ async function settle(core) {
 function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, now, respond } = {}) {
   const posts = [];
   const logs = [];
-  const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "t3bot-takeover-")), "takeover.json");
+  const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "gd-takeover-")), "takeover.json");
   const holder = { projection, fetchGate };
   const core = createWatcherCore({
     state: state ?? { createdAt: T0, threads: {} },
@@ -129,7 +129,7 @@ describe("watcher: takeover", () => {
   });
 
   it("a free-form message wakes the bot once, then the thread stays quiet, across a restart, until handback", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const state = { createdAt: T0, threads: {} };
     const first = setup({ dir, state, projection: proj([LAUNCH]), sent: BOT_SENT });
     first.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
@@ -192,7 +192,7 @@ describe("watcher: takeover", () => {
   });
 
   it("a stepped-in wake that was not delivered is sent after a restart, once", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "paused", since: "2026-10-21T08:03:00.000Z", messageId: "mine", notified: false }), { takeoverFile });
     const { core, posts } = setup({ dir, state: { createdAt: T0, threads: {}, userSeen: { a: "2026-10-21T08:03:00.000Z" } }, projection: proj([LAUNCH]) });
@@ -218,7 +218,7 @@ describe("watcher: takeover", () => {
     assert.deepEqual(posts.map((p) => p.status), ["user-stepped-in"], "the user's own completed turn is not sent");
   });
 
-  it("is off for a bot whose t3bot records nothing it sends (its messages look like the user's)", async () => {
+  it("is off for a bot whose grokbot-dispatcher records nothing it sends (its messages look like the user's)", async () => {
     const mine = userMsg("unknown", "2026-10-21T08:03:00.000Z");
     const { core, posts, takeoverFile } = setup({ projection: proj([LAUNCH, mine]), hasSentLog: () => false });
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
@@ -230,7 +230,7 @@ describe("watcher: takeover", () => {
   });
 
   it("settling still ends tracking while taken over", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "taken-over", since: "2026-10-21T08:03:00.000Z", notified: true }), { takeoverFile });
     const { core, posts } = setup({ dir, state: { createdAt: T0, threads: {}, userSeen: { a: "2026-10-21T08:03:00.000Z" } }, projection: proj([LAUNCH]) });
@@ -251,7 +251,7 @@ describe("takeover: review fixes", () => {
   };
 
   it("serializes writers on a lock file, and takes over a stale lock", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     writeFileSync(`${takeoverFile}.lock`, "");
     assert.throws(() => updateTakeover("a", () => ({ state: "handed-back" }), { takeoverFile, lockWaitMs: 50 }), /locked/);
@@ -279,7 +279,7 @@ describe("takeover: review fixes", () => {
   });
 
   it("handback does not swallow a state reached after the handback", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "handed-back", at: "2026-10-21T08:07:00.000Z" }), { takeoverFile });
     const { core, posts } = setup({ dir, state: { createdAt: T0, threads: { a: { key: "completed:run_5" } }, userSeen: { a: "2026-10-21T08:05:00.000Z" } }, projection: proj([LAUNCH]) });
@@ -291,7 +291,7 @@ describe("takeover: review fixes", () => {
   it("keeps retrying a stepped-in wake whose delivery rounds all failed", async () => {
     let clock = Date.parse("2026-10-21T08:10:00.000Z");
     let down = true;
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "paused", since: "2026-10-21T08:03:00.000Z", messageId: "mine", notified: false }), { takeoverFile });
     const { core, posts } = setup({
@@ -317,7 +317,7 @@ describe("takeover: review fixes", () => {
 
   it("a classification started before a handback does not pause the thread again", async () => {
     const g = gate();
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     const { core, posts, holder } = setup({ dir, projection: projMsgs([msg("launch", "2026-10-21T08:00:00.000Z"), msg("mine", "2026-10-21T08:03:00.000Z")]), sent: BOT_SENT });
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
@@ -335,7 +335,7 @@ describe("takeover: review fixes", () => {
 
   it("an older delivery finishing after a handback does not replay what the handback absorbed", async () => {
     const g = gate();
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     const launch = msg("launch", "2026-10-21T08:00:00.000Z");
     const state = { createdAt: T0, threads: {} };
@@ -393,7 +393,7 @@ describe("takeover: review fixes", () => {
   });
 
   it("a stepped-in wake is not sent once the thread is settled", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-takeover-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "paused", since: "2026-10-21T08:03:00.000Z", messageId: "mine", notified: false }), { takeoverFile });
     const { core, posts } = setup({ dir, state: { createdAt: T0, threads: {}, userSeen: { a: "2026-10-21T08:03:00.000Z" } }, projection: proj([LAUNCH]) });

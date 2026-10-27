@@ -8,7 +8,7 @@ import { buildLaunchPayload } from "../lib/launch.js";
 
 describe("sent log", () => {
   it("records message ids and answered requests per bot and thread", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-sent-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-sent-"));
     const corebot = { sentLogFile: path.join(dir, "CoreBot.sent.json") };
     const scribebot = { sentLogFile: path.join(dir, "ScribeBot.sent.json") };
     recordSentMessage("CoreBot", "t1", "m1", corebot);

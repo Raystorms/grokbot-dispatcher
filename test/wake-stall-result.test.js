@@ -109,11 +109,11 @@ describe("stall window config", () => {
     assert.equal(resolveStallMs({}), DEFAULT_STALL_MS);
     assert.equal(DEFAULT_STALL_MS, 20 * MIN);
     assert.equal(resolveStallMs({ config: { stallMinutes: 5 } }), 5 * MIN);
-    assert.equal(resolveStallMs({ env: { T3BOT_STALL_MINUTES: "7" }, config: { stallMinutes: 5 } }), 7 * MIN);
-    assert.equal(resolveStallMs({ env: { T3BOT_STALL_MINUTES: "0.2" } }), 1 * MIN, "at least a minute");
-    assert.equal(resolveStallMs({ env: { T3BOT_STALL_MINUTES: "99999" } }), 24 * 60 * MIN, "at most a day");
+    assert.equal(resolveStallMs({ env: { GROKBOT_DISPATCHER_STALL_MINUTES: "7" }, config: { stallMinutes: 5 } }), 7 * MIN);
+    assert.equal(resolveStallMs({ env: { GROKBOT_DISPATCHER_STALL_MINUTES: "0.2" } }), 1 * MIN, "at least a minute");
+    assert.equal(resolveStallMs({ env: { GROKBOT_DISPATCHER_STALL_MINUTES: "99999" } }), 24 * 60 * MIN, "at most a day");
     for (const bad of ["0", "-3", "never", "", "  "]) {
-      assert.equal(resolveStallMs({ env: { T3BOT_STALL_MINUTES: bad }, config: { stallMinutes: 9 } }), 9 * MIN, `env "${bad}" falls through`);
+      assert.equal(resolveStallMs({ env: { GROKBOT_DISPATCHER_STALL_MINUTES: bad }, config: { stallMinutes: 9 } }), 9 * MIN, `env "${bad}" falls through`);
       assert.equal(resolveStallMs({ config: { stallMinutes: bad } }), DEFAULT_STALL_MS);
     }
   });
@@ -195,13 +195,13 @@ describe("watcher: stalled wake", () => {
     assert.equal(posts[0].idleSec, 10 * 60 + 1);
   });
 
-  it("the window comes from notify.json, then T3BOT_STALL_MINUTES", async () => {
+  it("the window comes from notify.json, then GROKBOT_DISPATCHER_STALL_MINUTES", async () => {
     const a = setup({ config: { stallMinutes: 3 } });
     a.core.applyHttpSnapshot({ threads: [shell()] });
     await a.core.evaluate();
     await a.tick(2 * MIN + 1000);
     assert.deepEqual(a.posts.map((p) => p.status), ["stalled"]);
-    const b = setup({ config: { stallMinutes: 3 }, env: { T3BOT_STALL_MINUTES: "30" } });
+    const b = setup({ config: { stallMinutes: 3 }, env: { GROKBOT_DISPATCHER_STALL_MINUTES: "30" } });
     b.core.applyHttpSnapshot({ threads: [shell()] });
     await b.core.evaluate();
     await b.tick(25 * MIN);

@@ -18,7 +18,7 @@ import {
 import { parseArgv } from "../lib/parse-args.js";
 
 function tmpDeps() {
-  const dir = mkdtempSync(path.join(tmpdir(), "t3bot-notifycfg-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "gd-notifycfg-"));
   return { configFile: path.join(dir, "notify.json"), secureSecretFile: () => {} };
 }
 

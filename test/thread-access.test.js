@@ -7,16 +7,16 @@ import { assertBotMayUseThread } from "../lib/thread-access.js";
 
 /**
  * Run fn with a temporary home. os.homedir() reads HOME on Unix but USERPROFILE on Windows,
- * so both are set; otherwise the test reads the real ~/.t3/bots on Windows.
+ * so both are set; otherwise the test reads the real ~/.grokbot-dispatcher on Windows.
  */
 function withTempHome(fn) {
-  const home = mkdtempSync(path.join(tmpdir(), "t3bot-home-"));
+  const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
   const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   try {
     assert.equal(homedir(), home);
-    const botsDir = path.join(home, ".t3", "bots");
+    const botsDir = path.join(home, ".grokbot-dispatcher");
     mkdirSync(botsDir, { recursive: true });
     fn(botsDir);
   } finally {

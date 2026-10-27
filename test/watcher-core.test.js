@@ -394,12 +394,12 @@ describe("watcher core: dry run", () => {
 });
 
 describe("watcher process helpers", () => {
-  const bin = path.resolve("C:/x/t3GrokBot/bin/t3bot.mjs");
+  const bin = path.resolve("C:/x/grokbot-dispatcher/bin/grokbot-dispatcher.mjs");
 
   it("only replaces an outdated watcher from the same checkout", () => {
     assert.equal(isReplaceableBy({ binPath: bin, codeStamp: 1 }, bin, 2), true);
     assert.equal(isReplaceableBy({ binPath: bin, codeStamp: 2 }, bin, 2), false);
-    assert.equal(isReplaceableBy({ binPath: "C:/x/t3GrokBot-wt-A/bin/t3bot.mjs", codeStamp: 1 }, bin, 2), false);
+    assert.equal(isReplaceableBy({ binPath: "C:/x/grokbot-dispatcher-wt-A/bin/grokbot-dispatcher.mjs", codeStamp: 1 }, bin, 2), false);
     assert.equal(isReplaceableBy({ codeStamp: 1 }, bin, 2), true, "legacy pid file without binPath");
     assert.equal(isReplaceableBy(null, bin, 2), false);
   });
@@ -414,18 +414,18 @@ describe("watcher process helpers", () => {
     assert.equal(JSON.parse(formatLogLine("x", { at: "payload-time", event: "spoof" }, T0)).at, T0);
   });
 
-  it("T3BOT_WATCH_DIR moves watcher runtime files but not the webhook config", () => {
-    const prev = process.env.T3BOT_WATCH_DIR;
+  it("GROKBOT_DISPATCHER_WATCH_DIR moves watcher runtime files but not the webhook config", () => {
+    const prev = process.env.GROKBOT_DISPATCHER_WATCH_DIR;
     const before = notifyConfigPath();
-    process.env.T3BOT_WATCH_DIR = path.resolve("C:/tmp/t3bot-watch-test");
+    process.env.GROKBOT_DISPATCHER_WATCH_DIR = path.resolve("C:/tmp/grokbot-dispatcher-watch-test");
     try {
       for (const p of [watcherPidPath(), watcherLogPath(), notifyStatePath()]) {
-        assert.equal(path.dirname(p), process.env.T3BOT_WATCH_DIR);
+        assert.equal(path.dirname(p), process.env.GROKBOT_DISPATCHER_WATCH_DIR);
       }
       assert.equal(notifyConfigPath(), before);
     } finally {
-      if (prev === undefined) delete process.env.T3BOT_WATCH_DIR;
-      else process.env.T3BOT_WATCH_DIR = prev;
+      if (prev === undefined) delete process.env.GROKBOT_DISPATCHER_WATCH_DIR;
+      else process.env.GROKBOT_DISPATCHER_WATCH_DIR = prev;
     }
   });
 });

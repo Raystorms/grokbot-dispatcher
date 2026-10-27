@@ -23,8 +23,8 @@ function runNode(code, args) {
 }
 
 describe("json store", () => {
-  it("parallel t3bot processes lose no sent-log, thread-log or read-state record", { timeout: 60_000 }, async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-store-"));
+  it("parallel grokbot-dispatcher processes lose no sent-log, thread-log or read-state record", { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const files = {
       sentLogFile: path.join(dir, "TestBot.sent.json"),
       threadLogFile: path.join(dir, "TestBot.threads.json"),
@@ -55,7 +55,7 @@ describe("json store", () => {
   });
 
   it("refuses to overwrite a file it cannot parse instead of wiping its records", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-store-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "x.json");
     writeFileSync(file, "{ not json", "utf8");
     assert.throws(() => updateJsonFile(file, (d) => (d.a = 1)), /not valid JSON/);
@@ -63,10 +63,10 @@ describe("json store", () => {
   });
 
   it("breaks a lock left by a crashed process and waits for a live one", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-store-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "y.json");
     writeFileSync(`${file}.lock`, "", "utf8");
-    assert.throws(() => withFileLock(file, () => 1, { lockWaitMs: 50 }), /locked by another t3bot process/);
+    assert.throws(() => withFileLock(file, () => 1, { lockWaitMs: 50 }), /locked by another grokbot-dispatcher process/);
     // An old lock (mtime past LOCK_STALE_MS) is taken over.
     const { utimesSync } = process.getBuiltinModule("node:fs");
     const old = new Date(Date.now() - 60_000);
@@ -75,7 +75,7 @@ describe("json store", () => {
   });
 
   it("retries a rename Windows refuses for a moment and cleans up the temp file when it can't", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-store-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "z.json");
     let calls = 0;
     const { renameSync } = process.getBuiltinModule("node:fs");

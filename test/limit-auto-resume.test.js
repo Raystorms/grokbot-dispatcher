@@ -575,7 +575,7 @@ describe("limit auto-resume, on by default", () => {
   });
 
   it("keeps what it sent across a restart", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-autoresume-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-autoresume-"));
     const stateFile = path.join(dir, "notify-state.json");
     const a = { runId: "run_1", resetAt: RESET, sentArm: true, fails: 3, at: AFTER };
     writeFileSync(stateFile, JSON.stringify({ createdAt: T0, threads: {}, limitArms: { a, bad: { runId: 1 } } }));
@@ -648,7 +648,7 @@ describe("limit auto-resume, on by default", () => {
 
 describe("auto-resume opt-outs (auto-resume.json)", () => {
   it("are kept per thread until opted back in", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-autoresume-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-autoresume-"));
     const deps = { autoResumeFile: path.join(dir, "auto-resume.json") };
     assert.deepEqual(readAutoResumeOptOuts(deps), {});
     setAutoResumeOptOut("a", false, {}, deps); // nothing to remove: no file written
@@ -663,7 +663,7 @@ describe("auto-resume opt-outs (auto-resume.json)", () => {
   });
 
   it("an unreadable file reads as unknown (null), and is not overwritten", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-autoresume-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-autoresume-"));
     const deps = { autoResumeFile: path.join(dir, "auto-resume.json") };
     writeFileSync(deps.autoResumeFile, "{ not json");
     assert.equal(readAutoResumeOptOuts(deps), null);

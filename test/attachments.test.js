@@ -20,7 +20,7 @@ const file = (name, bytes) => {
   return p;
 };
 before(() => {
-  dir = mkdtempSync(path.join(tmpdir(), "t3bot-attach-"));
+  dir = mkdtempSync(path.join(tmpdir(), "gd-attach-"));
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 

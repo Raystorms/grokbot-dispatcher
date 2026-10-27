@@ -617,7 +617,7 @@ describe("low-usage pause: the watcher", () => {
   });
 
   it("carries on after a restart from the state file", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "t3bot-pause-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-pause-"));
     try {
       const first = setup();
       await first.show(running("run_1"));

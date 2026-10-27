@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/thread-id.js";
+import { cliEnv } from "./cli-env.js";
 
-const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "t3bot.mjs");
+const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const FULL = "thread:project:aaaa0001-0000-4000-8000-000000000001:f00dcafe-1234-4abc-8def-0123456789ab";
 const OTHER = "thread:project:aaaa0001-0000-4000-8000-000000000001:f00daaaa-0000-0000-0000-000000000000";
 const ARCHIVED = "thread:project:p:5eed1234-0000-0000-0000-000000000000";
@@ -69,11 +70,11 @@ describe("review follow-up 7", () => {
 
 describe("commands taking --thread accept a short id (the CLI)", () => {
   it("compact with a short id of a thread the bot launched passes the ownership check", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "t3bot-shortid-"));
-    const bots = path.join(home, ".t3", "bots");
+    const home = mkdtempSync(path.join(tmpdir(), "gd-shortid-"));
+    const bots = path.join(home, ".grokbot-dispatcher");
     mkdirSync(bots, { recursive: true });
     writeFileSync(path.join(bots, "appbot.threads.json"), JSON.stringify({ threads: [{ threadId: FULL, projectId: "p", title: "t", createdAt: "2026-10-22T18:45:46.019Z" }] }));
-    const env = { ...process.env, HOME: home, USERPROFILE: home, T3BOT_NO_WATCH: "1" };
+    const env = cliEnv(home);
     for (const args of [
       ["compact", "--bot", "appbot", "--thread", "f00dcafe"],
       ["interrupt", "--bot", "appbot", "--thread", "f00dcafe"],

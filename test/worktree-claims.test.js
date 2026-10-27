@@ -14,7 +14,7 @@ import { planBotWorktree } from "../lib/worktree.js";
 
 describe("worktree claims", () => {
   it("reserves path until consumed or expired", () => {
-    const dir = mkdtempSync(join(tmpdir(), "t3bot-claims-"));
+    const dir = mkdtempSync(join(tmpdir(), "gd-claims-"));
     const claimsFile = join(dir, "bot.worktree-claims.json");
     const deps = { claimsFile };
     const now = Date.now();
