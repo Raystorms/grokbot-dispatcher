@@ -2,53 +2,15 @@
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
 import { inspectAttachmentPaths, summarizeAttachments } from "../lib/attachments.js";
 import { printJson, fail } from "../lib/output.js";
-import { ensureBotToken } from "../lib/auth.js";
-import { resolveToken } from "../lib/token-pick.js";
-import { getShellSnapshot, getThreadSnapshot, resolveProject } from "../lib/t3-client.js";
-import { readModelManifest } from "../lib/config.js";
-import { validateModelSelection } from "../lib/manifest.js";
-import {
-  buildLaunchPayload,
-  findThreadFromLostLaunch,
-  launchThreadWithAttachments,
-  readPromptForCommand,
-  resolveRuntimeMode,
-  withPreparedWorktree,
-  workspaceStrategyFromFlags,
-} from "../lib/launch.js";
+import { openWorker } from "../lib/backends/index.js";
+import { readPromptForCommand, resolveRuntimeMode, withPreparedWorktree } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
 import { consumeWorktreeClaim } from "../lib/worktree-claims.js";
 import { assertBotMayUseThread } from "../lib/thread-access.js";
-import { resolveThreadId } from "../lib/thread-id.js";
-import {
-  interruptThreadTurn,
-  sendThreadFollowUp,
-  stopThreadProviderSessions,
-} from "../lib/thread-control.js";
-import { parseTimeoutSec, waitForThreadSettled } from "../lib/thread-wait.js";
-import { compactThreadContext } from "../lib/thread-compact.js";
-import { readUsageFromCaches } from "../lib/usage.js";
-import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
-import { prepareLocalBranchForLaunch } from "../lib/local-branch.js";
+import { parseTimeoutSec } from "../lib/thread-wait.js";
 import { dryRunWatchDir, expandHome } from "../lib/paths.js";
-import { addProject } from "../lib/project-add.js";
-import { buildReadView, parseLast, readReadState, saveReadCursor } from "../lib/thread-read.js";
-import {
-  answerThreadQuestion,
-  botTitle,
-  buildArchiveCommand,
-  buildRenameCommand,
-  buildSettleCommand,
-  buildUnarchiveCommand,
-  buildUnsettleCommand,
-  dispatchSimple,
-  forkThread,
-  isThreadSettled,
-  parseAnswersJson,
-  respondToApproval,
-  setThreadModel,
-} from "../lib/thread-manage.js";
-import { getThreadProjectionOverWs } from "../lib/thread-control.js";
+import { parseLast, readReadState, saveReadCursor } from "../lib/thread-read.js";
+import { botTitle, parseAnswersJson } from "../lib/thread-manage.js";
 import {
   beginWait,
   endWait,
@@ -59,13 +21,9 @@ import {
 } from "../lib/sent-log.js";
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
-import { newMessageId } from "../lib/ws-rpc.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
-import { observeLanding } from "../lib/send-landing.js";
-import { setLimitAutoResume } from "../lib/usage-limit.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
-import { findShellThread } from "../lib/thread-id.js";
 
 /** Commands that lazily start the thread watcher (never on system startup). */
 const WATCHER_COMMANDS = new Set([
@@ -92,14 +50,6 @@ const WATCHER_COMMANDS = new Set([
   "auto-resume",
 ]);
 
-/** settle / unsettle / archive / unarchive: one command each, same payload as T3's UI. */
-const SIMPLE_THREAD_COMMANDS = {
-  settle: buildSettleCommand,
-  unsettle: buildUnsettleCommand,
-  archive: buildArchiveCommand,
-  unarchive: buildUnarchiveCommand,
-};
-
 /** Backstop on a `--wait` mark in the sent log, should the process die without clearing it. */
 const WAIT_MARK_SLACK_MS = 60_000;
 
@@ -107,10 +57,11 @@ const WAIT_MARK_SLACK_MS = 60_000;
  * `--wait` on a thread: the watcher holds the thread's wakes while this runs (`beginWait` must
  * already have been called) and won't wake the bot for what the result shows.
  */
-async function waitAndRecord(bot, threadId, token, timeoutSec) {
+async function waitAndRecord(worker, threadId, timeoutSec) {
+  const bot = worker.bot;
   let turn = null;
   try {
-    turn = await waitForThreadSettled(token, threadId, { timeoutSec });
+    turn = await worker.turns.wait(threadId, { timeoutSec });
     return turn;
   } finally {
     try {
@@ -138,19 +89,28 @@ function recordCreatedThread(threadId, what, fn) {
 }
 
 /**
- * The full thread id for a --thread value (or the id positional): a short one (`f00dcafe`) is resolved
- * from the bot's registry, else T3's threads, the same way for every command (see resolveThreadId).
+ * The worker side for a command: the selected backend (lib/backends/, `t3` unless T3BOT_BACKEND names
+ * another) bound to the bot's session. Commands reach T3 only through it.
  */
-function fullThreadId(raw, bot) {
-  return resolveThreadId(raw, { botName: bot, fetchShell: async () => getShellSnapshot((await resolveToken({ botName: bot })).token) });
+function workerFor(bot) {
+  return openWorker({ bot });
 }
 
-/** --bot and --thread (or the thread id as the first positional) for thread commands. */
+/**
+ * The full thread id for a --thread value (or the id positional): a short one (`f00dcafe`) is resolved
+ * from the bot's registry, else the backend's threads, the same way for every command (see resolveThreadId).
+ */
+function fullThreadId(raw, worker) {
+  return worker.threads.resolveId(raw);
+}
+
+/** --bot and --thread (or the thread id as the first positional) for thread commands, and the bot's worker. */
 async function botAndThread(cmd, parsed) {
   const bot = parsed.values.bot;
   const raw = parsed.values.thread ?? parsed.positional[1];
   if (!bot || !raw) fail(`${cmd} requires --bot <name> and --thread <id>`);
-  return { bot, threadId: await fullThreadId(raw, bot) };
+  const worker = workerFor(bot);
+  return { bot, worker, threadId: await fullThreadId(raw, worker) };
 }
 
 async function main() {
@@ -203,18 +163,14 @@ async function main() {
       case "auth": {
         const bot = values.bot;
         if (!bot) fail("auth requires --bot <name>");
-        const result = await ensureBotToken(bot);
+        const result = await workerFor(bot).auth.ensure();
         printJson({ ok: true, ...result, tokenPath: result.tokenPath });
         break;
       }
       case "projects": {
-        const { token } = await resolveToken({ botName: values.bot });
-        const shell = await getShellSnapshot(token);
-        const projects = (shell.projects ?? []).map((p) => ({
-          id: p.id,
-          title: p.title,
-          workspaceRoot: p.workspaceRoot,
-        }));
+        const worker = workerFor(values.bot);
+        await worker.connect();
+        const projects = await worker.projects.list();
         printJson({ ok: true, projects });
         break;
       }
@@ -223,18 +179,20 @@ async function main() {
         if (sub !== "add") fail('project requires subcommand "add"');
         const bot = values.bot;
         if (!bot || !values.path) fail("project add requires --bot <name> and --path <absolute folder>");
-        const { token } = await resolveToken({ botName: bot });
-        printJson(await addProject(token, { path: values.path, title: values.title }));
+        const worker = workerFor(bot);
+        await worker.connect();
+        printJson(await worker.projects.add({ path: values.path, title: values.title }));
         break;
       }
       case "threads": {
-        const { token, botName } = await resolveToken({ botName: values.bot });
-        const shell = await getShellSnapshot(token);
-        const shellThreads = shell.threads ?? [];
-        if (!values.bot) {
+        const botName = values.bot;
+        const worker = workerFor(botName);
+        await worker.connect();
+        if (!botName) {
+          const live = await worker.threads.list();
           printJson({
             ok: true,
-            threads: shellThreads.map((t) => ({
+            threads: live.map((t) => ({
               id: t.id,
               title: t.title,
               projectId: t.projectId,
@@ -243,9 +201,9 @@ async function main() {
           });
           break;
         }
+        const all = await worker.threads.list({ archived: true });
         const log = readThreadLog(botName);
-        const byId = new Map(shellThreads.map((t) => [t.id, t]));
-        for (const t of shell.archivedThreads ?? []) if (!byId.has(t.id)) byId.set(t.id, t);
+        const byId = new Map(all.map((t) => [t.id, t]));
         const takeovers = readTakeovers().threads;
         const merged = log.map((rec) => {
           const live = byId.get(rec.threadId);
@@ -253,7 +211,7 @@ async function main() {
             ...rec,
             status: live?.status ?? "unknown",
             liveTitle: live?.title ?? null,
-            ...(live ? { settled: isThreadSettled(live), archived: live.archivedAt != null } : {}),
+            ...(live ? { settled: live.settled, archived: live.archived } : {}),
             ...(HELD_STATES.has(takeovers[rec.threadId]?.state) ? { takeover: takeovers[rec.threadId].state } : {}),
           };
         });
@@ -262,9 +220,10 @@ async function main() {
       }
       case "thread": {
         if (!parsed.positional[1]) fail("thread requires <id>");
-        const threadId = await fullThreadId(parsed.positional[1], values.bot);
-        const { token } = await resolveToken({ botName: values.bot });
-        const detail = await getThreadSnapshot(token, threadId);
+        const worker = workerFor(values.bot);
+        const threadId = await fullThreadId(parsed.positional[1], worker);
+        await worker.connect();
+        const detail = await worker.threads.snapshot(threadId);
         printJson({ ok: true, threadId, snapshot: detail });
         break;
       }
@@ -272,17 +231,15 @@ async function main() {
         const bot = values.bot;
         const repoPath = values["repo-path"];
         if (!bot || !repoPath) fail("worktree requires --bot <name> and --repo-path <path>");
-        const { token } = await resolveToken({ botName: bot });
-        const result = await runWorktreeCommand(
-          {
-            botName: bot,
-            repoPath,
-            branch: values.branch,
-            explainOnly: Boolean(flags.explain),
-            skipLfs: Boolean(flags["skip-lfs"]),
-          },
-          { token },
-        );
+        const worker = workerFor(bot);
+        await worker.connect();
+        const result = await worker.worktrees.prepare({
+          botName: bot,
+          repoPath,
+          branch: values.branch,
+          explainOnly: Boolean(flags.explain),
+          skipLfs: Boolean(flags["skip-lfs"]),
+        });
         printJson(result);
         break;
       }
@@ -294,17 +251,12 @@ async function main() {
         if (!bot || !project || !instanceId || !model || !values.title?.trim()) {
           fail("launch requires --bot --project --instance --model --title");
         }
+        const worker = workerFor(bot);
         const title = botTitle(bot, values.title);
         const promptText = readPromptForCommand(values, "launch");
         // Checked before anything is created (worktree, branch, thread): a bad path fails the command.
         const attachments = inspectAttachmentPaths(parsed.lists.attach ?? []);
-        const manifest = readModelManifest();
-        const validation = validateModelSelection({
-          manifest,
-          instanceId,
-          model,
-          effort: values.effort,
-        });
+        const validation = await worker.models.validate({ instanceId, model, effort: values.effort });
         const { modelSelection, warnings: modelWarnings } = validation;
         const runtimeMode = resolveRuntimeMode(values, flags);
         // Low-usage pause threshold for this thread (null = off even if the bot has a default).
@@ -326,16 +278,13 @@ async function main() {
               branch: values.branch,
             };
           } else if (values["repo-path"]) {
-            const { token: wtToken } = await resolveToken({ botName: bot });
-            const wt = await runWorktreeCommand(
-              {
-                botName: bot,
-                repoPath: values["repo-path"],
-                branch: values.branch,
-                skipLfs: Boolean(flags["skip-lfs"]),
-              },
-              { token: wtToken },
-            );
+            await worker.connect();
+            const wt = await worker.worktrees.prepare({
+              botName: bot,
+              repoPath: values["repo-path"],
+              branch: values.branch,
+              skipLfs: Boolean(flags["skip-lfs"]),
+            });
             worktreeInfo = { path: wt.path, branch: wt.branch, skipLfs: Boolean(wt.skipLfs) };
             preparedWorktree = worktreeInfo;
           } else {
@@ -343,61 +292,28 @@ async function main() {
           }
         }
 
-        let token;
-        let shell;
-        let proj;
-        let launchBranch = worktreeInfo?.branch ?? null;
-        let workspaceStrategy;
-        let payload;
         let launched;
         let launchWaitError = null;
-        let recoveredLaunchWarning = null;
         try {
-          ({ token } = await resolveToken({ botName: bot }));
-          shell = await getShellSnapshot(token);
-          proj = resolveProject(shell, project);
-
-          if (!flags.worktree && values.branch) {
-            const prepared = await prepareLocalBranchForLaunch(
-              {
-                repoPath: proj.workspaceRoot,
-                branchName: values.branch,
-                token,
-                projectId: proj.id,
-              },
-              { shell },
-            );
-            launchBranch = prepared.branch;
-          }
-
-          workspaceStrategy = workspaceStrategyFromFlags(flags, worktreeInfo, launchBranch);
-
-          payload = buildLaunchPayload({
-            projectId: proj.id,
+          await worker.connect();
+          launched = await worker.turns.launch({
+            project,
             title,
             modelSelection,
             runtimeMode,
-            workspaceStrategy,
-            promptText,
-            messageId: newMessageId(),
+            workspace: flags.worktree
+              ? { type: "worktree", path: worktreeInfo?.path, branch: worktreeInfo?.branch }
+              : { type: "local", ...(values.branch ? { branch: values.branch } : {}) },
+            prompt: promptText,
+            attachments,
+            // A launch whose answer is lost may still have made the thread on the worktree t3bot prepared.
+            ...(preparedWorktree ? { recoverOnWorktree: preparedWorktree.path } : {}),
           });
-
-          launched = await launchThreadWithAttachments(token, payload, attachments);
         } catch (e) {
           if (!preparedWorktree) throw e;
-          // The request reached T3 but the answer was lost: T3 may have created the thread. If it
-          // did, take that thread as the launch result instead of suggesting a second launch.
-          const found =
-            e?.outcomeUnknown && shell
-              ? await findThreadFromLostLaunch(token, {
-                  worktreePath: preparedWorktree.path,
-                  threadIdsBefore: new Set([...(shell.threads ?? []), ...(shell.archivedThreads ?? [])].map((t) => t.id)),
-                })
-              : null;
-          if (!found) throw withPreparedWorktree(e, preparedWorktree);
-          launched = { threadId: found.id, resumed: false, attachments: [] };
-          recoveredLaunchWarning = `The launch answer was lost (${e.message}), but T3 created thread ${found.id} on ${preparedWorktree.path}; using it.${attachments.length ? " Its attachments may be missing (t3bot discarded the uploads)." : ""}`;
+          throw withPreparedWorktree(e, preparedWorktree);
         }
+        const recoveredLaunchWarning = launched.recovered?.warning ?? null;
         // Before the thread is tracked, so the watcher can't wake the bot for the run it waits on.
         let waitSec = null;
         if (flags.wait) {
@@ -412,18 +328,18 @@ async function main() {
         recordCreatedThread(launched.threadId, "Launch", () => {
           appendThreadRecord(bot, {
             threadId: launched.threadId,
-            projectId: proj.id,
-            projectTitle: proj.title,
+            projectId: launched.projectId,
+            projectTitle: launched.projectTitle,
             instanceId,
             model: modelSelection.model,
             workspace: flags.worktree ? "worktree" : "local",
             worktreePath: worktreeInfo?.path,
-            branch: launchBranch,
+            branch: launched.branch,
             title,
             ...(pauseAt !== undefined ? { pauseAt } : {}),
             createdAt: new Date().toISOString(),
           });
-          recordSentMessage(bot, launched.threadId, payload.initialMessage.messageId);
+          recordSentMessage(bot, launched.threadId, launched.messageId);
         });
         if (worktreeInfo?.path) {
           try {
@@ -437,8 +353,8 @@ async function main() {
           ok: true,
           threadId: launched.threadId,
           resumed: launched.resumed,
-          projectId: proj.id,
-          workspaceStrategy,
+          projectId: launched.projectId,
+          workspaceStrategy: launched.workspaceStrategy,
           ...(pauseAt !== undefined ? { pauseAt } : {}),
           ...(worktreeInfo?.skipLfs ? { skipLfs: true } : {}),
           ...(launched.attachments.length ? { attachments: summarizeAttachments(launched.attachments) } : {}),
@@ -451,7 +367,7 @@ async function main() {
           launchOut.wait = { ok: false, error: launchWaitError };
         } else if (waitSec !== null) {
           try {
-            launchOut.turn = await waitAndRecord(bot, launched.threadId, token, waitSec);
+            launchOut.turn = await waitAndRecord(worker, launched.threadId, waitSec);
           } catch (e) {
             launchOut.wait = { ok: false, error: e.message };
           }
@@ -462,10 +378,11 @@ async function main() {
       case "compact": {
         const bot = values.bot;
         if (!bot || !values.thread) fail("compact requires --bot <name> and --thread <id>");
-        const threadId = await fullThreadId(values.thread, bot);
+        const worker = workerFor(bot);
+        const threadId = await fullThreadId(values.thread, worker);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await compactThreadContext(token, threadId, {
+        await worker.connect();
+        const result = await worker.control.compact(threadId, {
           wait: Boolean(flags.wait),
           timeoutRaw: values.timeout,
           beforeDispatch: (messageId) => recordSentMessage(bot, threadId, messageId),
@@ -476,16 +393,17 @@ async function main() {
       case "send": {
         const bot = values.bot;
         if (!bot || !values.thread) fail("send requires --bot <name> and --thread <id>");
-        const threadId = await fullThreadId(values.thread, bot);
+        const worker = workerFor(bot);
+        const threadId = await fullThreadId(values.thread, worker);
         assertBotMayUseThread(bot, threadId, flags);
         const promptText = readPromptForCommand(values, "send");
         const attachments = inspectAttachmentPaths(parsed.lists.attach ?? []);
         const waitSec = flags.wait ? parseTimeoutSec(values.timeout) : null;
-        const { token } = await resolveToken({ botName: bot });
+        await worker.connect();
         let waitMarked = false;
         let sent;
         try {
-          sent = await sendThreadFollowUp(token, threadId, promptText, {
+          sent = await worker.turns.send(threadId, promptText, {
             attachments,
             beforeDispatch: (messageId) => {
               recordSentMessage(bot, threadId, messageId);
@@ -500,11 +418,11 @@ async function main() {
           throw e;
         }
         // Where it ended up: a new turn, steered into the running one, queued, held or stuck.
-        const landing = await observeLanding(token, threadId, sent.messageId);
+        const landing = await worker.turns.landing(threadId, sent.messageId);
         const out = { ok: true, threadId, ...sent, ...landing };
         if (waitSec !== null) {
           try {
-            out.turn = await waitAndRecord(bot, threadId, token, waitSec);
+            out.turn = await waitAndRecord(worker, threadId, waitSec);
           } catch (e) {
             out.wait = { ok: false, error: e.message };
           }
@@ -515,39 +433,40 @@ async function main() {
       case "interrupt": {
         const bot = values.bot;
         if (!bot || !values.thread) fail("interrupt requires --bot <name> and --thread <id>");
-        const threadId = await fullThreadId(values.thread, bot);
+        const worker = workerFor(bot);
+        const threadId = await fullThreadId(values.thread, worker);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await interruptThreadTurn(token, threadId);
+        await worker.connect();
+        const result = await worker.control.interrupt(threadId);
         printJson({ ok: true, threadId, ...result });
         break;
       }
       case "stop": {
         const bot = values.bot;
         if (!bot || !values.thread) fail("stop requires --bot <name> and --thread <id>");
-        const threadId = await fullThreadId(values.thread, bot);
+        const worker = workerFor(bot);
+        const threadId = await fullThreadId(values.thread, worker);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await stopThreadProviderSessions(token, threadId);
+        await worker.connect();
+        const result = await worker.control.stop(threadId);
         printJson({ ok: true, threadId, ...result });
         break;
       }
       case "read": {
-        // Reading changes nothing in T3, so it works on any thread (no ownership check).
+        // Reading changes nothing in the backend, so it works on any thread (no ownership check).
         const bot = values.bot;
         if (!bot || !(values.thread ?? parsed.positional[1])) fail("read requires a thread id and --bot <name> (read <id> --bot <name>)");
-        const threadId = await fullThreadId(values.thread ?? parsed.positional[1], bot);
+        const worker = workerFor(bot);
+        const threadId = await fullThreadId(values.thread ?? parsed.positional[1], worker);
         if (values.last !== undefined && flags.all) fail("use only one of --last or --all");
         const last = parseLast(values.last);
-        const { token } = await resolveToken({ botName: bot });
-        const detail = await getThreadSnapshot(token, threadId);
-        const projection = detail?.projection ?? detail;
-        const cursor = readReadState(bot).threads[threadId];
-        const { view, cursor: next } = buildReadView(projection, cursor, {
+        await worker.connect();
+        const { view, cursor: next } = await worker.messages.read(threadId, {
           last,
           all: Boolean(flags.all),
           steps: Boolean(flags.steps),
-          sent: sentByThread(threadId),
+          // After the thread is fetched, as before: a message sent meanwhile is still the bot's.
+          local: () => ({ cursor: readReadState(bot).threads[threadId], sent: sentByThread(threadId) }),
         });
         saveReadCursor(bot, threadId, next);
         const held = takeoverState(threadId);
@@ -578,7 +497,7 @@ async function main() {
       }
       case "auto-resume": {
         // T3 resumes a thread stopped by a usage limit once the limit resets (its own limit recovery).
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         const pause = pauseView(threadId);
         if (pause && !flags.off) {
@@ -586,9 +505,8 @@ async function main() {
           printJson({ ok: true, threadId, autoResume: true, by: "watcher", pause });
           break;
         }
-        const { token } = await resolveToken({ botName: bot });
-        const live = findShellThread(await getShellSnapshot(token), threadId);
-        const result = await setLimitAutoResume(token, live, { off: Boolean(flags.off) });
+        await worker.connect();
+        const result = await worker.limits.autoResume(threadId, { off: Boolean(flags.off) });
         printJson({ ok: true, threadId, by: "t3", ...result });
         break;
       }
@@ -596,33 +514,32 @@ async function main() {
       case "unsettle":
       case "archive":
       case "unarchive": {
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await dispatchSimple(token, SIMPLE_THREAD_COMMANDS[cmd](threadId));
+        await worker.connect();
+        // settle / unsettle / archive / unarchive: one backend call each (t3: the same payload as T3's UI).
+        const result = await worker.organize[cmd](threadId);
         printJson({ ok: true, threadId, action: cmd, ...result });
         break;
       }
       case "rename": {
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         // The bot's own threads keep the "<bot> · " prefix; a thread renamed with --any-thread does not get it.
         const own = readThreadLog(bot).some((r) => r.threadId === threadId);
-        const command = buildRenameCommand(threadId, own && values.title?.trim() ? botTitle(bot, values.title) : values.title);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await dispatchSimple(token, command);
-        printJson({ ok: true, threadId, title: command.title, ...result });
+        // No connect() first: rename refuses an empty title before the session is read.
+        const renamed = await worker.organize.rename(threadId, own && values.title?.trim() ? botTitle(bot, values.title) : values.title);
+        printJson({ ok: true, threadId, ...renamed });
         break;
       }
       case "fork": {
         // --run is the watcher's yes/no flag; a run id given that way would be silently dropped.
         if (flags.run) fail("fork takes the run as --from-run <runId>");
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const shell = await getShellSnapshot(token);
-        const source = [...(shell.threads ?? []), ...(shell.archivedThreads ?? [])].find((t) => t.id === threadId);
-        const forked = await forkThread(token, {
+        await worker.connect();
+        const source = await worker.threads.get(threadId);
+        const forked = await worker.organize.fork({
           threadId,
           runId: values["from-run"],
           title: values.title,
@@ -636,8 +553,8 @@ async function main() {
             threadId: forked.forkThreadId,
             projectId: source?.projectId ?? logged?.projectId,
             projectTitle: logged?.projectTitle,
-            instanceId: source?.providerInstanceId ?? logged?.instanceId,
-            model: source?.modelSelection?.model ?? logged?.model,
+            instanceId: source?.instanceId ?? logged?.instanceId,
+            model: source?.model ?? logged?.model,
             workspace: logged?.workspace ?? (source?.worktreePath ? "worktree" : "local"),
             worktreePath: source?.worktreePath ?? logged?.worktreePath,
             branch: source?.branch ?? logged?.branch ?? null,
@@ -652,31 +569,29 @@ async function main() {
         break;
       }
       case "model": {
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
         if (!values.model) fail("model requires --model <id> (and --instance <id> to change provider)");
-        const { token } = await resolveToken({ botName: bot });
+        await worker.connect();
         let instanceId = values.instance;
         if (!instanceId) {
-          const projection = await getThreadProjectionOverWs(token, threadId);
-          instanceId = projection?.thread?.providerInstanceId;
+          instanceId = await worker.models.instanceOf(threadId);
           if (!instanceId) fail("Could not read the thread's provider instance; pass --instance <id>");
         }
-        const { modelSelection, warnings } = validateModelSelection({
-          manifest: readModelManifest(),
+        const { modelSelection, warnings } = await worker.models.validate({
           instanceId,
           model: values.model,
           effort: values.effort,
         });
-        const result = await setThreadModel(token, { threadId, modelSelection });
+        const result = await worker.models.set({ threadId, modelSelection });
         printJson({ ok: true, threadId, ...result, ...(warnings?.length ? { warnings } : {}) });
         break;
       }
       case "answer": {
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await answerThreadQuestion(token, {
+        await worker.connect();
+        const result = await worker.requests.answer({
           threadId,
           requestId: values.request,
           answer: values.answer,
@@ -687,10 +602,10 @@ async function main() {
         break;
       }
       case "approve": {
-        const { bot, threadId } = await botAndThread(cmd, parsed);
+        const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
-        const { token } = await resolveToken({ botName: bot });
-        const result = await respondToApproval(token, {
+        await worker.connect();
+        const result = await worker.requests.approve({
           threadId,
           requestId: values.request,
           decision: values.decision,
@@ -700,7 +615,7 @@ async function main() {
         break;
       }
       case "usage": {
-        const summary = readUsageFromCaches();
+        const summary = await workerFor(values.bot).usage.read();
         printJson({ ok: true, ...summary });
         break;
       }
@@ -715,7 +630,7 @@ async function main() {
       if (values.bot) e.message = e.message.replace("--bot <name>", `--bot ${values.bot}`);
       fail(e, 1, { code: "auth-required", ...prepared });
     }
-    const known = ["already-answered", "not-limited", "no-reset-time"].includes(e?.code);
+    const known = ["already-answered", "not-limited", "no-reset-time", "unsupported-capability", "unknown-backend"].includes(e?.code);
     fail(e, 1, { ...(known ? { code: e.code } : {}), ...prepared });
   }
 }
