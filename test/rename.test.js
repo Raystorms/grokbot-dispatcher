@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { botTokenPath, dataDir } from "../lib/paths.js";
+import { sharedTokenPath, dataDir } from "../lib/paths.js";
 import { cliEnv } from "./cli-env.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -69,7 +69,7 @@ describe("data folder", () => {
     assert.equal(dataDir({}), path.join(homedir(), ".grokbot-dispatcher"));
     assert.equal(dataDir({ GROKBOT_DISPATCHER_HOME: path.resolve("C:/data/gd") }), path.resolve("C:/data/gd"));
     assert.equal(dataDir({ GROKBOT_DISPATCHER_HOME: "gd" }), path.join(homedir(), "gd"));
-    assert.equal(path.dirname(botTokenPath("grok")), dataDir());
+    assert.equal(path.dirname(sharedTokenPath()), dataDir());
   });
 
   it("the old ~/.t3/bots is neither read nor changed: a new install starts empty", () => {

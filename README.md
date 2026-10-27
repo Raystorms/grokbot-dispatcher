@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # grokbot-dispatcher
 
@@ -69,7 +69,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Safety**
 - Session tokens and webhook keys are never printed. Webhook keys are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
-- Each bot has its own T3 session token, and thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
+- All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
 - Full-access runtime is refused unless asked for explicitly.
 
 ## Backends
@@ -93,7 +93,7 @@ Neither install method installs these for you: the bot only checks what's there 
 
 Give your Grok Bot the repo URL and say "set this up":
 
-> https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
+> https://github.com/Raystorms/grokbot-dispatcher â€” set this up on my computer.
 
 The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs itself in to T3, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
 
@@ -108,10 +108,10 @@ The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder 
 
    From the clone, run `.\grokbot-dispatcher.cmd` (or `.\grokbot-dispatcher.ps1`) on Windows and `./bin/grokbot-dispatcher.mjs` on macOS or Linux. Or run `npm link` there once, on any OS, to put `grokbot-dispatcher` on your `PATH`; the examples below use that name.
 
-2. Give the bot a T3 session token (repeat per bot):
+2. Set up the shared T3 API key (once; all bots reuse it):
 
    ```powershell
-   grokbot-dispatcher auth --bot CoreBot
+   grokbot-dispatcher auth
    ```
 
 3. In Grok Bot, create a webhook routine for the bot's wake-ups (see [BOT_SETUP.md](BOT_SETUP.md#5-create-the-wake-up-routine) for a prompt). Then save its webhook: paste the routine's **Webhook URL** and **Authorization header** at the prompts (the key stays hidden and is never printed):
@@ -138,12 +138,13 @@ grokbot-dispatcher launch --bot CoreBot --project myapp --instance claudeAgent -
 
 A few minutes later the watcher wakes the bot's routine:
 
+
 ```json
 {
-  "bot": "CoreBot", "threadId": "…", "title": "CoreBot · Review PR 42",
+  "bot": "CoreBot", "threadId": "â€¦", "title": "CoreBot Â· Review PR 42",
   "status": "completed", "reason": "completed",
-  "result": { "lastMessage": { "text": "Two issues found: …" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
-  "usage": { "…": "usage left per account" }
+  "result": { "lastMessage": { "text": "Two issues found: â€¦" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
+  "usage": { "â€¦": "usage left per account" }
 }
 ```
 

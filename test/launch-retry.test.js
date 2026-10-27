@@ -446,7 +446,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
     writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
     writeFileSync(path.join(t3, "userdata", "model-manifest.json"), JSON.stringify({ providers: { codex: { models: [{ slug: "m1" }] } } }));
     writeFileSync(path.join(t3, "caches", "codex.json"), JSON.stringify({ instanceId: "codex", driver: "codex" }));
-    writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "t3-shared.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
     const env = cliEnv(home);
     const args = [
       "launch", "--bot", "grok", "--project", "game", "--instance", "codex", "--model", "m1",
@@ -572,7 +572,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
     writeFileSync(path.join(t3, "userdata", "model-manifest.json"), JSON.stringify({ providers: { codex: { models: [{ slug: "m1" }] } } }));
     writeFileSync(path.join(t3, "caches", "codex.json"), JSON.stringify({ instanceId: "codex", driver: "codex" }));
-    writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "t3-shared.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
     const env = cliEnv(home);
     try {
       const out = await runCli(

@@ -19,14 +19,14 @@ The full command reference, wake format and notes on how each part was checked a
 
 Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/userdata/server-runtime.json` for the port. It is a small Node ESM CLI with no dependencies, built against T3 Code server **v0.1.0**, orchestration protocol **2**. Designed for **PowerShell 5.1**: one approved wrapper command per action. Output is short JSON on stdout; tokens are never printed.
 
-**Data folder.** The tool keeps its own state (bot tokens, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME` (a relative path is taken from your home folder). It only reads T3's own files in `~/.t3` (`userdata`, `caches`).
+**Data folder.** The tool keeps its own state (the shared T3 API key, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME` (a relative path is taken from your home folder). It only reads T3's own files in `~/.t3` (`userdata`, `caches`).
 
 ### Wrappers
 
 From the clone directory:
 
 ```powershell
-.\grokbot-dispatcher.ps1 auth --bot MyBot
+.\grokbot-dispatcher.ps1 auth
 # or
 .\grokbot-dispatcher.cmd projects
 ```
@@ -49,16 +49,18 @@ git pull
 
 ## Commands
 
-All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the bot's session token (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `grokbot-dispatcher auth --bot <name>`.
+All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the shared T3 API key (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `grokbot-dispatcher auth`.
 
 Several grokbot-dispatcher commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.grokbot-dispatcher/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`, worktree claims and options, `notify.json`, `takeover.json`, `auto-resume.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
 
-### `auth --bot <name>`
+### `auth [--bot <name>]`
 
-Mint a bearer session (via `npx t3@latest auth session issue --base-dir ~/.t3 --token-only --label <bot>`) and save to `~/.grokbot-dispatcher/<bot>.token` with user-only ACL (`icacls` on Windows, `chmod 600` elsewhere). Skips issuance if the file already contains a token that passes `GET /api/orchestration/shell`.
+Make sure the one T3 API key all bots share exists: `~/.grokbot-dispatcher/t3-shared.token`, user-only ACL (`icacls` on Windows, `chmod 600` elsewhere). Reuses it if it holds a key that passes `GET /api/orchestration/shell`; else mints one (via `npx t3@latest auth session issue --base-dir ~/.t3 --token-only --label grokbot-dispatcher`). The key is never printed. Bots are told apart by `--bot`, not by the key; `--bot` here is optional.
+
+An install from before the key was shared has a `<bot>.token` per bot: with no shared key yet, any command copies the first of those that T3 accepts to `t3-shared.token` and uses that. The old files are left as they are (they can be deleted, and their T3 sessions revoked, by hand).
 
 ```powershell
-.\grokbot-dispatcher.ps1 auth --bot GuideBot
+.\grokbot-dispatcher.ps1 auth
 ```
 
 ### `projects`
@@ -69,7 +71,7 @@ List T3 projects from `GET /api/orchestration/shell`.
 .\grokbot-dispatcher.ps1 projects
 ```
 
-Uses the first valid `~/.grokbot-dispatcher/*.token` if you do not pass `--bot`.
+Uses the shared T3 API key (`~/.grokbot-dispatcher/t3-shared.token`).
 
 ### `project add --bot <name> --path <absolute folder> [--title <text>]`
 
