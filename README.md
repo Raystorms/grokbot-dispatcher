@@ -68,8 +68,8 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments. Files are checked first, so a bad file fails the command before any message goes out.
 
 **Safety**
-- Session tokens and webhook keys are never printed. Webhook keys are only typed at a hidden prompt, never passed on the command line.
-- Each bot has its own T3 session token, and thread commands act only on that bot's own threads unless `--any-thread` is passed.
+- Session tokens and webhook keys are never printed. Webhook keys are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
+- Each bot has its own T3 session token, and thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
 - Full-access runtime is refused unless asked for explicitly.
 
 ## Backends
@@ -106,7 +106,7 @@ The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder 
    cd C:\Users\me\grokbot-dispatcher
    ```
 
-   On Windows use `.\grokbot-dispatcher.cmd` (or `.\grokbot-dispatcher.ps1`). On macOS or Linux use `./bin/grokbot-dispatcher.mjs`, or run `npm link` once to put `grokbot-dispatcher` on your `PATH`. The examples below use `grokbot-dispatcher`.
+   From the clone, run `.\grokbot-dispatcher.cmd` (or `.\grokbot-dispatcher.ps1`) on Windows and `./bin/grokbot-dispatcher.mjs` on macOS or Linux. Or run `npm link` there once, on any OS, to put `grokbot-dispatcher` on your `PATH`; the examples below use that name.
 
 2. Give the bot a T3 session token (repeat per bot):
 
@@ -157,5 +157,5 @@ grokbot-dispatcher settle --bot CoreBot --thread f00dcafe
 
 - **Reference:** every command, flag, wake field and design note is in [docs/reference.md](docs/reference.md).
 - **Bot setup:** [BOT_SETUP.md](BOT_SETUP.md) and the skill in [skills/grokbot-dispatcher/SKILL.md](skills/grokbot-dispatcher/SKILL.md).
-- **Contributing:** run `npm run setup-hooks` once after cloning. It points git at the hooks in `.githooks/`, which block a commit whose staged changes or message contain a string from your private denylist: one literal per line, case-insensitive, in `~/.config/grokbot-dispatcher/denylist.txt` (or the file named by `GROKBOT_DISPATCHER_DENYLIST`). Put your real name, emails, user and machine names there; the list never goes in the repo, and without one the hooks do nothing. Pull requests and pushes to `main` also run a public check (`scripts/privacy-scan.mjs`, rules in `scripts/privacy-rules.mjs`) on added lines and commit messages; `npm run privacy-scan` runs it on the whole checkout. Run the tests with `npm test`. Coding agents working on the repo should read [AGENTS.md](AGENTS.md).
+- **Contributing:** run `npm run setup-hooks` once after cloning. It points git at the hooks in `.githooks/`, which block a commit whose staged changes or message contain a string from your private denylist: one literal per line, case-insensitive, in `~/.config/grokbot-dispatcher/denylist.txt` (or the file named by `GROKBOT_DISPATCHER_DENYLIST`). Put your real name, emails, user and machine names there; the list never goes in the repo, and without one the hooks do nothing. Pull requests and pushes to `main` also run a public check (`scripts/privacy-scan.mjs`, rules in `scripts/privacy-rules.mjs`) on added lines and commit messages: home paths with a real user name, real email addresses, token-shaped strings, and UUIDs outside `test/fixtures.js`. `npm run privacy-scan` runs it on the whole checkout. Run the tests with `npm test`. Coding agents working on the repo should read [AGENTS.md](AGENTS.md).
 - **License:** Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

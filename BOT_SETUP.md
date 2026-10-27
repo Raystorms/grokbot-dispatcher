@@ -50,6 +50,7 @@ Only a **Supported** backend can be set up today. If the user picks one marked c
 | Check | Windows (PowerShell) | macOS / Linux | Install page if missing |
 |-------|----------------------|---------------|-------------------------|
 | Node 22 or newer | `node --version` | `node --version` | https://nodejs.org/ |
+| npx (comes with Node's npm) | `npx --version` | `npx --version` | https://nodejs.org/ |
 | Git | `git --version` | `git --version` | https://git-scm.com/downloads |
 
 ### Check the backend
@@ -60,7 +61,7 @@ Only a **Supported** backend can be set up today. If the user picks one marked c
 |-------|----------------------|---------------|
 | T3 Code has run on this computer | `Test-Path "$env:USERPROFILE\.t3\userdata\server-runtime.json"` | `test -f ~/.t3/userdata/server-runtime.json && echo yes` |
 
-T3 Code also has to be running, signed in to at least one model provider. The file above can remain after T3 closes, so if `auth` in step 3 can't reach T3, ask the user to open it and wait.
+T3 Code also has to be running, signed in to at least one model provider. The file above can remain after T3 closes, so if `projects` in step 3 can't connect, ask the user to open it and wait.
 
 ### When something is missing
 
@@ -94,7 +95,7 @@ Then sign in to the backend the user chose, as yourself.
 grokbot-dispatcher auth --bot <bot>
 ```
 
-This mints a token with T3's own CLI and saves it under `~/.grokbot-dispatcher/<bot>.token`, readable only by the user. It prints the file path, never the token. Then check that T3 answers:
+This mints a token with T3's own CLI (`npx t3@latest auth session issue`, so npm fetches T3's CLI package the first time; that is part of the tool, not an app you install) and saves it under `~/.grokbot-dispatcher/<bot>.token`, readable only by the user. It prints the file path, never the token. Then check that T3 answers (this is the first command that talks to the running T3; if it can't connect, ask the user to open T3 Code and wait):
 
 ```powershell
 grokbot-dispatcher projects --bot <bot>

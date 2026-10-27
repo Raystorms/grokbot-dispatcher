@@ -17,7 +17,7 @@ The full command reference, wake format and notes on how each part was checked a
 
 ## Install details
 
-Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/userdata/server-runtime.json` for the port. It is a small Node ESM CLI with no dependencies, built against T3 Code server **v0.1.0**, orchestration protocol **2**. Output is short JSON on stdout; tokens are never printed.
+Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/userdata/server-runtime.json` for the port. It is a small Node ESM CLI with no dependencies, built against T3 Code server **v0.1.0**, orchestration protocol **2**. Designed for **PowerShell 5.1**: one approved wrapper command per action. Output is short JSON on stdout; tokens are never printed.
 
 **Data folder.** The tool keeps its own state (bot tokens, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME` (a relative path is taken from your home folder). It only reads T3's own files in `~/.t3` (`userdata`, `caches`).
 
@@ -31,7 +31,7 @@ From the clone directory:
 .\grokbot-dispatcher.cmd projects
 ```
 
-You can add the folder to `PATH` or define a single approved alias in your bot policy, e.g. `grokbot-dispatcher` → `powershell -File C:\Tools\grokbot-dispatcher\grokbot-dispatcher.ps1`.
+You can add the folder to `PATH` or define a single approved alias in your bot policy, e.g. `grokbot-dispatcher` → `powershell -File C:\Users\me\grokbot-dispatcher\grokbot-dispatcher.ps1`.
 
 On macOS or Linux, run `./bin/grokbot-dispatcher.mjs` from the clone, or run `npm link` there once to put `grokbot-dispatcher` on your `PATH`.
 
