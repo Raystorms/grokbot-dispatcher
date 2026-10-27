@@ -113,9 +113,19 @@ Create a routine of your own with a **webhook trigger**, named for example "T3 T
 
 The routine panel shows a **Webhook URL** and an **Authorization header** with a key. Don't copy them yourself; the user pastes them in the next step.
 
-## 6. Connect the webhook (the user does this)
+## 6. Connect the webhook
 
-The key must go from the routine panel straight into the CLI, never through you. Open a **new terminal window** on the user's computer running `notify set`, so the user can paste into its prompt:
+The key must go from the routine panel straight to the user's browser, never through you. Run the local setup page on the user's computer:
+
+```powershell
+grokbot-dispatcher setup ui --bot <bot>
+```
+
+This prints a one-time link like `http://127.0.0.1:<port>/s/<token>`. The link is local to that computer and works once. Send it to the user and say:
+
+> I started the setup page on your computer. Open this link in your browser: `<link>` — it's a one-time page, local to your machine. Paste the routine's **Webhook URL** in the first field and its **Authorization header** in the second field, then click **Save**. The key goes directly into the tool and I never see it. You can close the tab afterwards. Please don't paste the key in our chat.
+
+If the page can't be used (for example on a headless server or over SSH where `127.0.0.1` can't be opened from another device), fall back to the terminal prompt instead: open a **new terminal window** on the user's computer and run:
 
 - **Windows:**
 
@@ -131,9 +141,7 @@ The key must go from the routine panel straight into the CLI, never through you.
 
 - **Linux:** ask the user to open a terminal and run `<install-path>/bin/grokbot-dispatcher.mjs notify set --bot <bot>`.
 
-Then tell the user:
-
-> A terminal window opened. Paste the routine's **Webhook URL** at the first prompt and press Enter, then paste its **Authorization header** at the second prompt (the key stays hidden while you type) and press Enter. You can close the window afterwards. Please don't paste the key in our chat.
+Then tell the user: "A terminal window opened. Paste the routine's **Webhook URL** at the first prompt and press Enter, then paste its **Authorization header** at the second prompt (the key stays hidden while you type) and press Enter. Please don't paste the key in our chat."
 
 When the user says it's done, check that it was saved (this shows only the URL's host and the header name):
 
