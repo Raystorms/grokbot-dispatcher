@@ -280,7 +280,8 @@ describe("data dir migration from ~/.t3/bots", () => {
 
   it("one migration at a time: another command's migration holds this one off", () => {
     const h = legacyHome();
-    writeFileSync(`${h.to}.migrate.lock`, `${process.pid}:other`);
+    // In the old folder: migrations into any data dir take turns.
+    writeFileSync(path.join(h.from, "grokbot-dispatcher-migrate.lock"), `${process.pid}:other`);
     assert.throws(() => run(h, { lockWaitMs: 50 }), /locked by another grokbot-dispatcher process/);
     assert.equal(existsSync(h.to), false);
   });
@@ -341,25 +342,21 @@ describe("data dir migration from ~/.t3/bots", () => {
 
   it("copies only once: a later empty data dir (another GROKBOT_DISPATCHER_HOME, a reset) starts empty", () => {
     const h = legacyHome();
-    assert.equal(run(h, { defaultTo: h.to }).result.migrated, true);
+    assert.equal(run(h).result.migrated, true);
     const other = path.join(h.home, "other-instance");
-    assert.deepEqual(run({ ...h, to: other }, { defaultTo: h.to }).result, { migrated: false, reason: "moved-before" });
+    assert.deepEqual(run({ ...h, to: other }).result, { migrated: false, reason: "moved-before" });
     assert.equal(existsSync(other), false);
     rmSync(h.to, { recursive: true });
-    assert.deepEqual(run(h, { defaultTo: h.to }).result, { migrated: false, reason: "moved-before" }, "a reset of the default one too");
+    assert.deepEqual(run(h).result, { migrated: false, reason: "moved-before" }, "a reset of the first one too");
     // Copying again on purpose: without the note it does.
     rmSync(path.join(h.from, MOVED_NOTE));
-    assert.equal(run({ ...h, to: other }, { defaultTo: h.to }).result.migrated, true);
+    assert.equal(run({ ...h, to: other }).result.migrated, true);
   });
 
-  it("a first copy to a one-off GROKBOT_DISPATCHER_HOME still leaves one for the default data dir", () => {
+  it("a data dir path that can't be read as a folder fails clearly instead of being skipped", () => {
     const h = legacyHome();
-    const oneOff = path.join(h.home, "try");
-    assert.equal(run({ ...h, to: oneOff }, { defaultTo: h.to }).result.migrated, true);
-    assert.equal(run(h, { defaultTo: h.to }).result.migrated, true);
-    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
-    const note = readFileSync(path.join(h.from, MOVED_NOTE), "utf8");
-    assert.ok(note.includes(`Copied to: ${oneOff}`) && note.includes(`Copied to: ${h.to}`), note);
+    writeFileSync(h.to, "not a folder");
+    assert.throws(() => run(h), /Could not copy this tool's data .*: (ENOTDIR|EEXIST|ENOENT|EINVAL)/);
   });
 
   it("does nothing when the data dir is pointed at the old folder", () => {
@@ -454,7 +451,7 @@ describe("a watcher still running from ~/.t3/bots", () => {
 
   it("with mayStop false only says it would stop it", () => {
     const s = setup();
-    assert.deepEqual(retireLegacyWatcher({ ...s.deps, mayStop: false }), { retired: false, reason: "would-stop", pid: 4242 });
+    assert.deepEqual(retireLegacyWatcher({ ...s.deps, mayStop: false }), { retired: false, reason: "would-stop", pid: 4242, info: s.record });
     assert.ok(existsSync(s.legacyPidFile));
   });
 
