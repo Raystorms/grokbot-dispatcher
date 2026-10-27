@@ -70,16 +70,21 @@ function Report-Error($e) {
   Out-Line $line
 }
 
-# Removes the icon (no ghost icon in the notification area) and ends the message loop.
+# Removes the icon, so no ghost icon is left in the notification area.
+function Remove-Icon {
+  if ($script:icon) {
+    try { $script:icon.Visible = $false; $script:icon.Dispose() } catch {}
+    $script:icon = $null
+  }
+}
+
+# Removes the icon and ends the message loop.
 function Stop-Tray([int]$code) {
   if ($script:quitting) { return }
   $script:quitting = $true
   $script:exitCode = $code
   if ($script:timer) { try { $script:timer.Stop() } catch {} }
-  if ($script:icon) {
-    try { $script:icon.Visible = $false; $script:icon.Dispose() } catch {}
-    $script:icon = $null
-  }
+  Remove-Icon
   if ($script:loopRunning) { [System.Windows.Forms.Application]::ExitThread() } else { exit $code }
 }
 
@@ -238,6 +243,10 @@ try {
   $open.add_Click({ try { Out-Line 'action:open-setup' } catch { Report-Error $_ } })
   $stop = New-Object System.Windows.Forms.ToolStripMenuItem('Stop watcher')
   $stop.add_Click({
+    # The supervisor kills this process as soon as it reads the line (TerminateProcess, no cleanup),
+    # so the icon goes first.
+    if ($script:timer) { $script:timer.Stop() }
+    Remove-Icon
     Out-Line 'action:stop'
     Stop-Tray 0
   })
@@ -287,11 +296,11 @@ try {
     [System.Windows.Forms.Application]::Run()
   } finally {
     $script:loopRunning = $false
-    if ($script:icon) { try { $script:icon.Visible = $false; $script:icon.Dispose() } catch {} }
+    Remove-Icon
   }
   exit $script:exitCode
 } catch {
   Report-Error $_
-  if ($script:icon) { try { $script:icon.Visible = $false; $script:icon.Dispose() } catch {} }
+  Remove-Icon
   exit 1
 }

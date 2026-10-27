@@ -86,6 +86,14 @@ it("checks the watcher on a WinForms timer against a held process handle", () =>
   assert.match(src, /\$watcher\.HasExited/);
 });
 
+// The supervisor kills the helper as soon as it reads `action:stop` (TerminateProcess on Windows runs
+// no cleanup), so Stop watcher must remove the icon before it prints the line.
+it("removes the icon before it prints action:stop", () => {
+  const src = readFileSync(HELPER, "utf8");
+  const handler = src.slice(src.indexOf("$stop.add_Click"));
+  assert.ok(handler.indexOf("Remove-Icon") > 0 && handler.indexOf("Remove-Icon") < handler.indexOf("Out-Line 'action:stop'"));
+});
+
 it("reads no file but watch.pid.json", () => {
   const src = readFileSync(HELPER, "utf8").replace(/^\s*#.*$/gm, "");
   assert.deepEqual([...new Set(src.match(/[\w.-]+\.(json|token|key)\b/g))], ["watch.pid.json"]);
