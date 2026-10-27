@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -102,6 +102,25 @@ describe("data folder", () => {
     assert.deepEqual(out.bots ?? [], []);
     assert.deepEqual(readFileSync(path.join(old, "notify.json"), "utf8"), '{"bots":{"grok":{"url":"https://example.invalid/hook"}}}\n');
     assert.equal(existsSync(path.join(old, "MOVED-TO-GROKBOT-DISPATCHER.txt")), false);
+  });
+
+  it("an old watcher in ~/.t3/bots can be stopped after the update, as the README says", async () => {
+    const home = emptyHome();
+    const old = path.join(home, ".t3", "bots");
+    mkdirSync(old, { recursive: true });
+    const oldWatcher = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    try {
+      const now = new Date().toISOString();
+      writeFileSync(path.join(old, "watch.pid.json"), JSON.stringify({ pid: oldWatcher.pid, startedAt: now, heartbeatAt: now }));
+      const exited = new Promise((resolve) => oldWatcher.once("exit", resolve));
+      const env = cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: "~/.t3/bots" });
+      const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "t3bot.mjs"), "watch", "--stop"], { encoding: "utf8", env });
+      assert.deepEqual(JSON.parse(r.stdout), { ok: true, stopped: true, pid: oldWatcher.pid, wasRunning: true });
+      await exited;
+      assert.equal(existsSync(path.join(home, ".grokbot-dispatcher")), false);
+    } finally {
+      oldWatcher.kill();
+    }
   });
 });
 

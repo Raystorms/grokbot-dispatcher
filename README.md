@@ -17,7 +17,7 @@ Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/use
 
 **Data folder.** The tool keeps its own state (bot tokens, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME` (a relative path is taken from your home folder). It only reads T3's own files in `~/.t3` (`userdata`, `caches`).
 
-**Moving from `t3bot`.** Versions before the rename kept that state in `~/.t3/bots`. This version doesn't read or change that folder, so a new install starts empty. To keep your state, stop the old watcher (`t3bot watch --stop` with the old version) and copy the files you want from `~/.t3/bots` to `~/.grokbot-dispatcher` before the first command; the `watch-dry-run` folder can come along too.
+**Moving from `t3bot`.** Versions before the rename kept that state in `~/.t3/bots`. This version doesn't read or change that folder, so a new install starts empty. An old watcher still running keeps working on the old folder, so stop it first: `t3bot watch --stop` before you update, or, once updated, `grokbot-dispatcher watch --stop` with `GROKBOT_DISPATCHER_WATCH_DIR` set to `~/.t3/bots` for that one command (in PowerShell: `$env:GROKBOT_DISPATCHER_WATCH_DIR = "~/.t3/bots"; grokbot-dispatcher watch --stop; Remove-Item Env:GROKBOT_DISPATCHER_WATCH_DIR`). To keep your state, then copy the files you want from `~/.t3/bots` to `~/.grokbot-dispatcher` before the first command; the `watch-dry-run` folder can come along too.
 
 Environment variables are now `GROKBOT_DISPATCHER_*`; the old `T3BOT_*` names still work when the new one is unset (or empty).
 
