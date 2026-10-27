@@ -48,7 +48,7 @@ const CLAUDE = cacheFile({
 const CODEX = cacheFile({
   instanceId: "codex",
   driver: "codex",
-  displayName: "Codex-Main",
+  displayName: "Codex-Work",
   windows: [
     { id: "primary", label: "Session", kind: "session", usedPercent: 4, resetsAt: FUTURE },
     { id: "secondary", label: "Weekly", kind: "weekly", usedPercent: 1, resetsAt: LATER },
@@ -133,10 +133,10 @@ describe("wake usage block", () => {
   });
 
   it("fits a real set of accounts whole, with no `more`", () => {
-    const accounts = ["claudeAgent", "claudeAgent_secondary", "claudeAgent_work", "codex", "codex_andy", "codex_secondary"].map((id) =>
+    const accounts = ["claudeAgent", "claudeAgent_b", "claudeAgent_work", "codex", "codex_work", "codex_secondary"].map((id) =>
       ({ ...(id.startsWith("codex") ? CODEX : CLAUDE), instanceId: id, displayName: "ChatGPT - Personal", auth: { email: "someone.long.name@example.com" } }),
     );
-    const block = buildUsageBlock(accountsOf(...accounts), { instanceId: "codex_andy", nowMs: NOW });
+    const block = buildUsageBlock(accountsOf(...accounts), { instanceId: "codex_work", nowMs: NOW });
     assert.equal(block.more, undefined);
     assert.equal(Object.keys(block.claude).length + Object.keys(block.codex).length, 6);
   });
@@ -175,7 +175,7 @@ describe("wake usage block", () => {
   });
 
   it("finds the thread's instance on the shell thread, else its model selection, else the launch log", () => {
-    assert.equal(threadInstanceId({ providerInstanceId: "codex_andy" }), "codex_andy");
+    assert.equal(threadInstanceId({ providerInstanceId: "codex_work" }), "codex_work");
     assert.equal(threadInstanceId({ modelSelection: { instanceId: "claudeAgent" } }), "claudeAgent");
     assert.equal(threadInstanceId(undefined, { instanceId: "codex" }), "codex");
     assert.equal(threadInstanceId(null, null), null);
@@ -309,7 +309,7 @@ describe("wake usage: on every watcher POST", () => {
     latestRunId: `run_${id}`,
     latestRunCompletedAt: AFTER,
     pendingRuntimeRequest: null,
-    providerInstanceId: "claudeAgent_secondary",
+    providerInstanceId: "claudeAgent_work",
     ...extra,
   });
   function setup(usageForWake, extra = {}) {
@@ -336,8 +336,8 @@ describe("wake usage: on every watcher POST", () => {
     core.applyHttpSnapshot({ threads: [thread("a")] });
     await core.evaluate();
     assert.equal(posts.length, 1);
-    assert.deepEqual(asked, ["claudeAgent_secondary"]);
-    assert.deepEqual(posts[0].usage, { at: AFTER, self: { instanceId: "claudeAgent_secondary", provider: "claude" } });
+    assert.deepEqual(asked, ["claudeAgent_work"]);
+    assert.deepEqual(posts[0].usage, { at: AFTER, self: { instanceId: "claudeAgent_work", provider: "claude" } });
     assert.equal(posts[0].status, "completed");
   });
 

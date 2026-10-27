@@ -17,15 +17,6 @@ Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/use
 
 **Data folder.** The tool keeps its own state (bot tokens, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME` (a relative path is taken from your home folder). It only reads T3's own files in `~/.t3` (`userdata`, `caches`).
 
-**Moving from `t3bot`.** Versions before the rename kept that state in `~/.t3/bots`. This version doesn't read or change that folder, so a new install starts empty. To keep your state, move it by hand while your bots are idle (a bot command restarts the watcher; PowerShell shown):
-
-1. Stop the old watchers; they keep working on the old folder otherwise. Before you update, that's `t3bot watch --stop` (and `t3bot watch --stop --dry-run` if you used the dry run). Once updated, point `GROKBOT_DISPATCHER_WATCH_DIR` at the old folder for one command each: `$env:GROKBOT_DISPATCHER_WATCH_DIR = "~/.t3/bots"; grokbot-dispatcher watch --stop`, then the same with `"~/.t3/bots/watch-dry-run"`, then `Remove-Item Env:GROKBOT_DISPATCHER_WATCH_DIR`.
-2. If a command already ran after the update, it started a new watcher on the empty folder, which would write over what you copy: stop it with `grokbot-dispatcher watch --stop` (and `--dry-run`).
-3. Copy the files you want from `~/.t3/bots` to `~/.grokbot-dispatcher` (the `watch-dry-run` folder can come along too). Leave out `*.lock` files, which would block the new commands until they expire, and any other folder, such as a checkout of this repo that the old install steps put there. The next command starts the watcher again.
-4. A copy doesn't keep the old files' user-only access. Restrict the bot tokens and `notify.json` again: `Get-ChildItem ~/.grokbot-dispatcher/*.token, ~/.grokbot-dispatcher/notify.json | ForEach-Object { icacls $_.FullName /inheritance:r /grant:r "$($env:USERNAME):F" }` (on macOS or Linux, `chmod 600` them).
-
-Environment variables are now `GROKBOT_DISPATCHER_*`; the old `T3BOT_*` names still work when the new one is unset (or empty).
-
 ### Wrappers
 
 From the clone directory:
@@ -37,8 +28,6 @@ From the clone directory:
 ```
 
 You can add the folder to `PATH` or define a single approved alias in your bot policy, e.g. `grokbot-dispatcher` → `powershell -File C:\Tools\grokbot-dispatcher\grokbot-dispatcher.ps1`.
-
-`t3bot` (`t3bot.ps1`, `t3bot.cmd`, `bin/t3bot.mjs`, and the `t3bot` bin in `package.json`) is a legacy alias that runs the same CLI, kept for bots that still call it; it may be dropped before the public release.
 
 ## Update
 
@@ -478,8 +467,8 @@ Set the window with the environment variable `GROKBOT_DISPATCHER_STALL_MINUTES` 
 "usage": {
   "at": "2026-10-23T21:41:34.163Z",
   "claude": {
-    "claudeAgent_secondary": {
-      "name": "Secondary", "email": "me@example.com", "checkedAt": "2026-10-23T21:40:14.000Z", "minPercentLeft": 72,
+    "claudeAgent_work": {
+      "name": "Work", "email": "me@example.com", "checkedAt": "2026-10-23T21:40:14.000Z", "minPercentLeft": 72,
       "windows": [
         { "id": "five_hour", "label": "Session", "kind": "session", "percentLeft": 72, "resetsAt": "2026-10-24T01:30:00.232Z" },
         { "id": "seven_day_fable", "label": "Weekly · Fable", "kind": "weekly", "percentLeft": 100, "resetsAt": "2026-10-27T01:00:00.000Z" }
@@ -488,14 +477,14 @@ Set the window with the environment variable `GROKBOT_DISPATCHER_STALL_MINUTES` 
   },
   "codex": {
     "codex": {
-      "name": "Codex-Main", "checkedAt": "2026-10-23T21:38:32.059Z", "minPercentLeft": 96,
+      "name": "Codex-Work", "checkedAt": "2026-10-23T21:38:32.059Z", "minPercentLeft": 96,
       "windows": [
         { "id": "primary", "label": "Session", "kind": "session", "percentLeft": 96, "resetsAt": "2026-10-23T23:11:24.000Z" },
         { "id": "secondary", "label": "Weekly", "kind": "weekly", "percentLeft": 99, "resetsAt": "2026-10-30T18:11:24.000Z" }
       ]
     }
   },
-  "self": { "instanceId": "claudeAgent_secondary", "provider": "claude" }
+  "self": { "instanceId": "claudeAgent_work", "provider": "claude" }
 }
 ```
 

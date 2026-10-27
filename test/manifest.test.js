@@ -53,9 +53,9 @@ const wrappedManifestOnDisk = {
   },
 };
 
-/** Shape from real ~/.t3/caches/claudeAgent_secondary.json (abbreviated) */
-const claudeAgentSecondaryCache = {
-  instanceId: "claudeAgent_secondary",
+/** Shape from ~/.t3/caches/claudeAgent_work.json (abbreviated) */
+const claudeAgentWorkCache = {
+  instanceId: "claudeAgent_work",
   driver: "claudeAgent",
   models: [
     {
@@ -97,13 +97,13 @@ describe("validateModelSelection", () => {
   it("accepts effort from provider cache when manifest is wrapped and profile empty", () => {
     const r = validateModelSelection({
       manifest: wrappedManifestOnDisk,
-      instanceId: "claudeAgent_secondary",
+      instanceId: "claudeAgent_work",
       model: "claude-opus-5-5",
       effort: "high",
-      caches: { claudeAgent_secondary: claudeAgentSecondaryCache },
+      caches: { claudeAgent_work: claudeAgentWorkCache },
     });
     assert.deepEqual(r.modelSelection.options, [{ id: "effort", value: "high" }]);
-    assert.equal(r.modelSelection.instanceId, "claudeAgent_secondary");
+    assert.equal(r.modelSelection.instanceId, "claudeAgent_work");
   });
 
   it("unwrapModelManifest returns nested manifest", () => {
@@ -112,7 +112,7 @@ describe("validateModelSelection", () => {
 
   it("prefers cache optionDescriptors over manifest profile", () => {
     const descriptors = optionDescriptorsForModel({
-      cacheModel: claudeAgentSecondaryCache.models[0],
+      cacheModel: claudeAgentWorkCache.models[0],
       manifest: manifest,
       driver: "claudeAgent",
       manifestEntry: { profile: "sonnet-5" },
