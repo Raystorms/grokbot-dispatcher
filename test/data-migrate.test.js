@@ -85,10 +85,11 @@ const run = (h, deps = {}) => {
       return true;
     },
     retireLegacyWatcher: (opts) => {
-      // Called before anything is copied: no staging folder holds a file yet.
+      // What a full copy made before the stop holds.
       const parent = path.dirname(h.to);
       const staged = readdirSync(parent).filter((n) => n.includes(".migrating-")).flatMap((n) => readdirSync(path.join(parent, n)));
       retired.push({ ...opts, staged });
+      deps.onStop?.(opts);
       return deps.stopResult ?? { retired: false, reason: "not-running" };
     },
     ...deps,
@@ -129,13 +130,14 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.equal(statSync(path.join(h.to, "notify-state.json")).mtimeMs, OLD_MTIME.getTime());
     // Secrets get a user-only ACL again.
     assert.deepEqual(secured.sort(), ["grok.token", "notify.json"]);
-    // Both old watchers (main and dry run) were asked to stop before the copy.
+    // Both old watchers (main and dry run) were asked to stop, once a full copy had worked.
     assert.deepEqual(retired.map((r) => r.legacyPidFile), [path.join(h.from, "watch.pid.json"), path.join(h.from, "watch-dry-run", "watch.pid.json")]);
     for (const r of retired) {
-      assert.deepEqual(r.staged, []);
+      assert.ok(r.staged.includes("grok.token"));
       assert.equal(r.recordLast, false);
       assert.equal(r.mayStop, true);
     }
+    assert.equal(result.stopped, 0, "none was running");
     // The old folder: every file as it was, plus the note naming the new place.
     const after = snapshot(h.from);
     const note = after[MOVED_NOTE];
@@ -209,6 +211,24 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.deepEqual(stagingLeft(h), []);
   });
 
+  it("stops the old watcher only after a full copy worked, then copies the files as it left them", () => {
+    // A failing copy: no watcher was asked to stop, so it keeps running.
+    const failing = legacyHome();
+    const asked = [];
+    assert.throws(() => run(failing, { secureSecretFile: () => false, onStop: (o) => asked.push(o) }));
+    assert.deepEqual(asked, []);
+    // A stopped watcher's last writes (made while it stopped) are in the copy.
+    const h = legacyHome();
+    const onStop = (o) => {
+      if (!o.legacyPidFile.includes("watch-dry-run")) writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
+    };
+    const stopResult = { retired: true, pid: 4242 };
+    const { result } = run(h, { onStop, stopResult });
+    assert.equal(result.stopped, 2);
+    assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
+    assert.deepEqual(stagingLeft(h), []);
+  });
+
   it("another process finishing first wins: this one discards its copy", () => {
     const h = legacyHome();
     let raced = false;
@@ -222,7 +242,7 @@ describe("data dir migration from ~/.t3/bots", () => {
         return true;
       },
     });
-    assert.deepEqual(result, { migrated: false, reason: "exists" });
+    assert.deepEqual(result, { migrated: false, reason: "exists", stopped: 0 });
     assert.deepEqual(snapshot(h.to), { "winner.json": "{}" });
     assert.deepEqual(stagingLeft(h), []);
   });
@@ -271,13 +291,25 @@ describe("data dir migration from ~/.t3/bots", () => {
 
   it("copies only once: a later empty data dir (another GROKBOT_DISPATCHER_HOME, a reset) starts empty", () => {
     const h = legacyHome();
-    assert.equal(run(h).result.migrated, true);
+    assert.equal(run(h, { defaultTo: h.to }).result.migrated, true);
     const other = path.join(h.home, "other-instance");
-    assert.deepEqual(run({ ...h, to: other }).result, { migrated: false, reason: "moved-before" });
+    assert.deepEqual(run({ ...h, to: other }, { defaultTo: h.to }).result, { migrated: false, reason: "moved-before" });
     assert.equal(existsSync(other), false);
+    rmSync(h.to, { recursive: true });
+    assert.deepEqual(run(h, { defaultTo: h.to }).result, { migrated: false, reason: "moved-before" }, "a reset of the default one too");
     // Copying again on purpose: without the note it does.
     rmSync(path.join(h.from, MOVED_NOTE));
-    assert.equal(run({ ...h, to: other }).result.migrated, true);
+    assert.equal(run({ ...h, to: other }, { defaultTo: h.to }).result.migrated, true);
+  });
+
+  it("a first copy to a one-off GROKBOT_DISPATCHER_HOME still leaves one for the default data dir", () => {
+    const h = legacyHome();
+    const oneOff = path.join(h.home, "try");
+    assert.equal(run({ ...h, to: oneOff }, { defaultTo: h.to }).result.migrated, true);
+    assert.equal(run(h, { defaultTo: h.to }).result.migrated, true);
+    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
+    const note = readFileSync(path.join(h.from, MOVED_NOTE), "utf8");
+    assert.ok(note.includes(`Copied to: ${oneOff}`) && note.includes(`Copied to: ${h.to}`), note);
   });
 
   it("does nothing when the data dir is pointed at the old folder", () => {
@@ -397,7 +429,14 @@ describe("a watcher still running from ~/.t3/bots", () => {
     utimesSync(s.mark, old, old);
     assert.deepEqual(retireLegacyWatcher(s.deps), { retired: true, pid: 4242 });
     assert.deepEqual(s.killed, [4242]);
-    assert.equal(readFileSync(s.mark, "utf8"), "", "the dead claim is left as it was");
+    assert.equal(existsSync(s.mark), false, "the dead claim is removed once the new attempt recorded its outcome");
+    assert.ok(JSON.parse(readFileSync(legacyStopMarkPath(s.legacyPidFile, { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z" }, 1), "utf8")).stoppedAt);
+  });
+
+  it("leaves a watcher alone whose pid file doesn't name its checkout (from before that was recorded)", () => {
+    const s = setup({});
+    assert.equal(retireLegacyWatcher(s.deps).reason, "other-checkout");
+    assert.deepEqual(s.killed, []);
   });
 
   it("two commands retrying at once: only the one that creates the next mark kills", () => {
@@ -452,7 +491,11 @@ describe("a watcher still running from ~/.t3/bots", () => {
     // Once the hold-off is over, a later command tries again, under a new mark: a claim is never replaced.
     assert.equal(retireLegacyWatcher({ ...denied.deps, retryAfterMs: 0 }).reason, "could-not-stop");
     assert.deepEqual(denied.killed, [4242, 4242]);
-    assert.ok(existsSync(denied.mark) && existsSync(legacyStopMarkPath(denied.legacyPidFile, { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z" }, 1)));
+    // Only the latest mark stays: the marks don't pile up while it keeps failing.
+    const marks = () => readdirSync(path.dirname(denied.legacyPidFile)).filter((n) => n.startsWith(LEGACY_STOP_MARK_PREFIX));
+    assert.deepEqual(marks(), [path.basename(legacyStopMarkPath(denied.legacyPidFile, { pid: 4242, startedAt: "2026-10-27T08:00:00.000Z" }, 1))]);
+    retireLegacyWatcher({ ...denied.deps, retryAfterMs: 0 });
+    assert.equal(marks().length, 1);
     const survivor = setup({ binPath: OURS }, { survives: true });
     assert.equal(retireLegacyWatcher(survivor.deps).reason, "could-not-stop");
     assert.equal(retireLegacyWatcher(survivor.deps).reason, "could-not-stop");
@@ -488,8 +531,11 @@ describe("a watcher still running from ~/.t3/bots", () => {
 
   it("the CLI stops it (and the dry-run one) on any command (also `watch --run`), unless an isolated watch dir is set", () => {
     const src = readFileSync(path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "utf8");
-    const retireAt = src.indexOf('if (!envValue("WATCH_DIR")) retireLegacyWatchers();');
+    const retireAt = src.indexOf('if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired) || stoppedOld;');
     assert.ok(retireAt > 0 && retireAt < src.indexOf("switch (cmd)"), "called in main before any command runs");
+    // A stopped one is replaced at once, also for commands that don't start the watcher themselves.
+    assert.ok(src.includes("stoppedOld = migrateLegacyData().stopped > 0;"));
+    assert.ok(src.includes("if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();"));
   });
 });
 
