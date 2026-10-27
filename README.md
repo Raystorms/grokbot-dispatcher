@@ -647,6 +647,12 @@ Unit tests cover notify state/dedupe/catch-up (questions, idle-unsettled, settle
 | `npx t3 auth session issue` flags | **From skill / T3 docs**; not executed in this VM |
 | WebSocket success on a real Windows T3 desktop | **Not tested here** — run `auth` + `launch` once on your machine |
 
+## Contributing
+
+Run `npm run setup-hooks` once after cloning. It points git at the versioned hooks in `.githooks/`, which block a commit whose staged changes or message contain a string from your private denylist: one literal per line, case-insensitive, in `~/.config/grokbot-dispatcher/denylist.txt` (or the file named by `GROKBOT_DISPATCHER_DENYLIST`). Put your real name, emails, user and machine names there; the list never goes in the repo, and without one the hooks do nothing.
+
+Pull requests and pushes to `main` also run a public check (`scripts/privacy-scan.mjs`, rules in `scripts/privacy-rules.mjs`) on added lines and commit messages: home paths with a real user name, real email addresses, token-shaped strings, and UUIDs outside `test/fixtures.js`. `npm run privacy-scan` runs it on the whole checkout. See [AGENTS.md](AGENTS.md) for the example names to use.
+
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

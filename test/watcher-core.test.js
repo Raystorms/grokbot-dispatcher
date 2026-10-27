@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { createWatcherCore, MAX_DELIVERY_ROUNDS } from "../lib/watcher-core.js";
 import { formatLogLine, isReplaceableBy } from "../lib/watcher.js";
+import { THREAD_ID } from "./fixtures.js";
 import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
@@ -405,7 +406,7 @@ describe("watcher process helpers", () => {
   });
 
   it("keeps thread ids readable in the log and redacts error text", () => {
-    const id = "thread:project:aaaa0002-0000-4000-8000-000000000002:bbbb0002-0000-4000-8000-000000000002";
+    const id = THREAD_ID;
     const line = JSON.parse(
       formatLogLine("notify-failed", { threadId: id, error: "failed: Bearer abcdefghijklmnopqrstuvwxyz0123" }, T0),
     );

@@ -1,0 +1,18 @@
+/**
+ * Fake ids shared by the tests. Never paste a real thread, project or command id into a test: take one
+ * from here, or add one. This is the only file the public check (scripts/privacy-scan.mjs) lets hold
+ * UUIDs. Short placeholders such as "th_1" or "proj_1" are fine inline.
+ */
+
+export const PROJECT_UUID = "aaaa0001-0000-4000-8000-000000000001";
+export const THREAD_UUID = "f00dcafe-1234-4abc-8def-0123456789ab";
+/** Shares its first four characters with THREAD_UUID. */
+export const OTHER_THREAD_UUID = "f00daaaa-0000-0000-0000-000000000000";
+export const ARCHIVED_THREAD_UUID = "5eed1234-0000-0000-0000-000000000000";
+export const COMMAND_UUID = "cccc0001-0000-4000-8000-000000000001";
+
+/** A thread id the way T3 writes it: `thread:project:<project>:<thread>`. */
+export const threadKey = (project, thread) => `thread:project:${project}:${thread}`;
+
+export const THREAD_ID = threadKey(PROJECT_UUID, THREAD_UUID);
+export const OTHER_THREAD_ID = threadKey(PROJECT_UUID, OTHER_THREAD_UUID);

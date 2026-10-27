@@ -1,0 +1,14 @@
+#!/bin/sh
+# Blocks a commit whose staged additions (or file names) contain a string from the private denylist.
+# Set up once with `npm run setup-hooks`. See denylist.sh.
+. "$(dirname "$0")/denylist.sh"
+[ -f "$DENYLIST" ] || exit 0
+
+tmp=$(mktemp "${TMPDIR:-/tmp}/denylist-diff.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+git -c core.quotePath=false diff --cached --no-color --no-ext-diff --no-textconv --no-renames --no-prefix -U0 --diff-filter=AMT >"$tmp" || {
+  echo "Commit blocked: could not read the staged changes for the denylist check." >&2
+  exit 1
+}
+DENYLIST_INPUT=$tmp
+denylist_scan diff "the staged changes"

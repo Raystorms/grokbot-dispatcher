@@ -1,0 +1,10 @@
+#!/bin/sh
+# Blocks a commit whose message contains a string from the private denylist. Comment lines are skipped.
+# Set up once with `npm run setup-hooks`. See denylist.sh.
+. "$(dirname "$0")/denylist.sh"
+[ -f "$DENYLIST" ] || exit 0
+
+cc=$(git config core.commentChar)
+case "$cc" in "" | auto) cc="#" ;; esac
+DENYLIST_INPUT=$1
+denylist_scan msg "the commit message" -v cc="$cc"

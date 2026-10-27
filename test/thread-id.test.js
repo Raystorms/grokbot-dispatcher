@@ -7,11 +7,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/thread-id.js";
 import { cliEnv } from "./cli-env.js";
+import { ARCHIVED_THREAD_UUID, OTHER_THREAD_ID, THREAD_ID, threadKey } from "./fixtures.js";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
-const FULL = "thread:project:aaaa0001-0000-4000-8000-000000000001:f00dcafe-1234-4abc-8def-0123456789ab";
-const OTHER = "thread:project:aaaa0001-0000-4000-8000-000000000001:f00daaaa-0000-0000-0000-000000000000";
-const ARCHIVED = "thread:project:p:5eed1234-0000-0000-0000-000000000000";
+const FULL = THREAD_ID;
+const OTHER = OTHER_THREAD_ID;
+const ARCHIVED = threadKey("p", ARCHIVED_THREAD_UUID);
 
 const log = (ids) => () => ids.map((threadId) => ({ threadId }));
 const shell = { threads: [{ id: FULL }, { id: OTHER }], archivedThreads: [{ id: ARCHIVED }] };

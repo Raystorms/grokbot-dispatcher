@@ -10,6 +10,7 @@ import { redactSecrets } from "../lib/output.js";
 import { rpcFailureError } from "../lib/ws-rpc.js";
 import { getShellSnapshot } from "../lib/t3-client.js";
 import { summarizeThreadTurn } from "../lib/thread-wait.js";
+import { COMMAND_UUID, THREAD_ID } from "./fixtures.js";
 
 describe("--wait marks in the sent log", () => {
   it("shows a live wait, forgets it after endWait, and keeps what the wait saw", () => {
@@ -71,13 +72,13 @@ describe("lazy watcher start", () => {
 
 describe("error text", () => {
   it("redacts tokens and keys but keeps ids, instance names and error tags readable", () => {
-    const id = "thread:project:aaaa0003-0000-4000-8000-000000000003:bbbb0003-0000-4000-8000-000000000003";
+    const id = THREAD_ID;
     const text = redactSecrets(
-      `OrchestrationCommandRejectedError OrchestrationV2DispatchCommandError on ${id} (instance codex_secondary, command cccc0001-0000-4000-8000-000000000001): ` +
+      `OrchestrationCommandRejectedError OrchestrationV2DispatchCommandError on ${id} (instance codex_secondary, command ${COMMAND_UUID}): ` +
         "Bearer abc.def key=sk-ant-api03-AbCdEfGh1234567890XyZ token eyJhbGciOiJIUzI1NiJ9abc.eyJzdWIiOiIxMjM0NTY3ODkwIn0x " +
         "raw AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
     );
-    for (const keep of ["OrchestrationCommandRejectedError", "OrchestrationV2DispatchCommandError", id, "codex_secondary", "cccc0001-0000-4000-8000-000000000001"]) {
+    for (const keep of ["OrchestrationCommandRejectedError", "OrchestrationV2DispatchCommandError", id, "codex_secondary", COMMAND_UUID]) {
       assert.ok(text.includes(keep), `${keep} kept: ${text}`);
     }
     for (const secret of ["abc.def", "sk-ant-api03", "eyJhbGciOiJIUzI1NiJ9abc", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"]) {
