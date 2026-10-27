@@ -15,15 +15,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ALLOWLIST, RULES, RULES_FILE } from "./privacy-rules.mjs";
 
-/** Findings `{ rule, line, column }` for one line of text. `where.file` is a repo path, or null for a commit message. */
+/** Findings `{ rule, column, length }` for one line of text. `where.file` is a repo path, or null for a commit message. */
 export function scanLine(text, where = { file: null }) {
   const found = [];
   for (const rule of RULES) {
     rule.re.lastIndex = 0;
     for (const m of text.matchAll(rule.re)) {
       if (rule.allow?.(m, where)) continue;
-      if (ALLOWLIST.some((a) => a.rule === rule.id && a.file === where.file && a.text === m[0])) continue;
-      found.push({ rule: rule.id, column: m.index + 1 });
+      const listed = (a) => a.rule === rule.id && a.text === m[0] && (a.file === where.file || where.file === RULES_FILE);
+      if (ALLOWLIST.some(listed)) continue;
+      found.push({ rule: rule.id, column: m.index + 1, length: m[0].length });
     }
   }
   return found;
@@ -31,7 +32,6 @@ export function scanLine(text, where = { file: null }) {
 
 /** Findings `{ file, line, rule, column }` for every line of `text`. */
 export function scanText(text, file = null, firstLine = 1) {
-  if (file === RULES_FILE) return [];
   const out = [];
   text.split(/\r?\n/).forEach((line, i) => {
     for (const f of scanLine(line, { file })) out.push({ file, line: firstLine + i, ...f });
@@ -76,11 +76,37 @@ export function addedLines(diff) {
   return out;
 }
 
-/** Findings for the added lines of a unified diff. */
+/** The new-side file names of a unified diff. */
+export function diffFiles(diff) {
+  const files = [];
+  let inHeader = false;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("diff --git ")) inHeader = true;
+    else if (raw.startsWith("@@ ")) inHeader = false;
+    if (!inHeader || !raw.startsWith("+++ ")) continue;
+    const name = raw.slice(4).replace(/\t$/, "");
+    if (name !== "/dev/null") files.push(name.replace(/^b\//, ""));
+  }
+  return files;
+}
+
+/** Findings `{ file, path: true, rule, masked }` for a file name; `masked` is the name with each match replaced by ***. */
+export function scanPath(file) {
+  const found = scanLine(file, { file });
+  return found.map((f) => {
+    let masked = file;
+    for (const g of [...found].sort((a, b) => b.column - a.column)) {
+      masked = masked.slice(0, g.column - 1) + "***" + masked.slice(g.column - 1 + g.length);
+    }
+    return { file, path: true, rule: f.rule, masked };
+  });
+}
+
+/** Findings for the added lines and the file names of a unified diff. */
 export function scanDiff(diff) {
   const out = [];
+  for (const file of diffFiles(diff)) out.push(...scanPath(file));
   for (const a of addedLines(diff)) {
-    if (a.file === RULES_FILE) continue;
     for (const f of scanLine(a.text, { file: a.file })) out.push({ file: a.file, line: a.line, ...f });
   }
   return out;
@@ -92,6 +118,7 @@ export function scanMessage(message, commit) {
 }
 
 export function formatFinding(f) {
+  if (f.path) return `file name ${f.masked}: looks like personal info (${f.rule})`;
   const where = f.commit ? `commit ${f.commit.slice(0, 10)} message line ${f.line}` : `${f.file}:${f.line}:${f.column}`;
   return `${where}: looks like personal info (${f.rule})`;
 }
@@ -111,15 +138,16 @@ function revExists(rev) {
   }
 }
 
-/** Findings for base...head (added lines) and base..head (commit messages). A missing base scans head's own commit only. */
+/**
+ * Findings for base...head (added lines, file names) and base..head (commit messages). Without a usable
+ * base (a new branch, or a force push whose old tip isn't fetched) the whole of head and all its history's
+ * messages are scanned.
+ */
 export function scanRange(base, head) {
-  const usable = base && !/^0+$/.test(base) && revExists(base);
-  const parent = revExists(`${head}^`) ? `${head}^` : null;
-  const from = usable ? base : parent;
-  const diffArgs = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--diff-filter=AM"];
+  const from = base && !/^0+$/.test(base) && revExists(base) ? base : null;
+  const diffArgs = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--diff-filter=AMT"];
   const diff = git([...diffArgs, from ? `${from}...${head}` : EMPTY_TREE, ...(from ? [] : [head])]);
-  const range = usable ? `${base}..${head}` : null;
-  const log = git(["log", "--format=%H%x00%B%x1e", ...(range ? [range] : ["-1", head])]);
+  const log = git(["log", "--format=%H%x00%B%x1e", from ? `${from}..${head}` : head]);
   const out = scanDiff(diff);
   for (const entry of log.split("\x1e")) {
     const [sha, message] = entry.replace(/^\n/, "").split("\x00");
@@ -128,7 +156,7 @@ export function scanRange(base, head) {
   return out;
 }
 
-/** Findings for every line of every tracked text file of the checkout at `cwd`. */
+/** Findings for every tracked file name and every line of every tracked text file of the checkout at `cwd`. */
 export function scanTree(cwd = process.cwd()) {
   const out = [];
   for (const file of git(["-c", "core.quotePath=false", "ls-files", "-z"], cwd).split("\0").filter(Boolean)) {
@@ -138,6 +166,7 @@ export function scanTree(cwd = process.cwd()) {
     } catch {
       continue;
     }
+    out.push(...scanPath(file));
     if (buf.includes(0)) continue;
     out.push(...scanText(buf.toString("utf8"), file));
   }

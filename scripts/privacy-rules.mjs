@@ -1,8 +1,8 @@
 /**
  * Generic patterns for personal info the public check (scripts/privacy-scan.mjs) refuses in added lines
  * and commit messages. Personal strings themselves never go here: they belong in the private denylist
- * the local hooks read (.githooks/). This file is not scanned itself, so keep it to patterns and the
- * allowlist below.
+ * the local hooks read (.githooks/). This file is scanned too (any allowlisted text may appear in it),
+ * so keep it to patterns and the allowlist below.
  */
 
 /** Home-folder names that are fine in examples and tests (compared case-insensitively). */
@@ -23,8 +23,9 @@ export const RULES_FILE = "scripts/privacy-rules.mjs";
 export const RULES = [
   {
     id: "home-path",
-    // C:\Users\<name> (any number of backslashes, or slashes), /Users/<name>, /home/<name>.
-    re: /(?<![\p{L}\p{N}_.~-])(?:[a-z]:(?:\\+|\/)users|\/users|\/home)(?:\\+|\/)([\p{L}\p{N}_-](?:[\p{L}\p{N}._-]*[\p{L}\p{N}_-])?)/giu,
+    // C:\Users\<name> (any number of backslashes, or slashes), /Users/<name>, /home/<name>, also nested
+    // (/mnt/c/Users/<name>, /var/home/<name>), but not a URL path (example.com/home/page).
+    re: /(?:(?<![\p{L}\p{N}_])[a-z]:(?:\\+|\/)users|(?<!\.[a-z]{2,63})\/(?:users|home))(?:\\+|\/)([\p{L}\p{N}_-](?:[\p{L}\p{N}._-]*[\p{L}\p{N}_-])?)/giu,
     allow: (m) => NEUTRAL_USERS.has(m[1].toLowerCase()),
   },
   {

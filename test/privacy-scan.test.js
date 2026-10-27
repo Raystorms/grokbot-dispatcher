@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { addedLines, formatFinding, scanDiff, scanLine, scanMessage, scanText, scanTree } from "../scripts/privacy-scan.mjs";
+import { addedLines, formatFinding, scanDiff, scanLine, scanMessage, scanPath, scanText, scanTree } from "../scripts/privacy-scan.mjs";
 import { THREAD_UUID } from "./fixtures.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,6 +22,8 @@ describe("public personal-info scan", () => {
     assert.deepEqual(rules(`c:/users/${realName}/x`), ["home-path"]);
     assert.deepEqual(rules(`cd /Users/${realName}/code`), ["home-path"]);
     assert.deepEqual(rules(`"/home/${realName}/.config"`), ["home-path"]);
+    assert.deepEqual(rules(`/mnt/c/Users/${realName}/repo`), ["home-path"]);
+    assert.deepEqual(rules(`/var/home/${realName}`), ["home-path"]);
   });
 
   it("allows the neutral example home paths and placeholders", () => {
@@ -100,14 +102,26 @@ describe("public personal-info scan", () => {
       "+++ b/scripts/privacy-rules.mjs",
       "@@ -1,0 +1 @@",
       `+  { rule: "uuid", text: "${THREAD_UUID}" },`,
+      `+  { rule: "bearer", text: "Bearer ${"abcdefghijklmnopqrstuvwxyz0123"}" },`,
+      `diff --git a/docs/${realName}${at}gmail.com.md b/docs/${realName}${at}gmail.com.md`,
+      "--- /dev/null",
+      `+++ b/docs/${realName}${at}gmail.com.md`,
+      "@@ -0,0 +1 @@",
+      "+fine",
     ].join("\n");
     assert.deepEqual(
       addedLines(diff).map((a) => `${a.file}:${a.line}`),
-      ["lib/a.js:9", "lib/a.js:10", "lib/a.js:11", "new file.txt:1", "scripts/privacy-rules.mjs:1"],
+      ["lib/a.js:9", "lib/a.js:10", "lib/a.js:11", "new file.txt:1", "scripts/privacy-rules.mjs:1", "scripts/privacy-rules.mjs:2", `docs/${realName}${at}gmail.com.md:1`],
     );
     const found = scanDiff(diff);
-    assert.deepEqual(found.map((f) => `${f.file}:${f.line} ${f.rule}`), ["lib/a.js:10 home-path", "new file.txt:1 email"]);
+    assert.deepEqual(found.map((f) => `${f.file}:${f.line} ${f.rule}`), [`docs/${realName}${at}gmail.com.md:undefined email`, "lib/a.js:10 home-path", "new file.txt:1 email", "scripts/privacy-rules.mjs:1 uuid"]);
     for (const f of found) assert.ok(!formatFinding(f).includes(realName), formatFinding(f));
+    assert.equal(formatFinding(found[0]), "file name docs/***: looks like personal info (email)");
+  });
+
+  it("masks every match in a file name", () => {
+    assert.deepEqual(scanPath(`a/${realName}${at}gmail.com/C_Users/b.txt`).map(formatFinding), ["file name a/***/C_Users/b.txt: looks like personal info (email)"]);
+    assert.deepEqual(scanPath("lib/ok.js"), []);
   });
 
   it("reports commit message findings by commit and line", () => {
@@ -158,6 +172,22 @@ describe("local denylist hooks", () => {
     assert.notEqual(res.status, 0, res.stderr);
     assert.match(res.stderr, /notes\.txt:3 \(denylist line 2\)/);
     assert.doesNotMatch(res.stderr, /zebulon/i);
+  });
+
+  it("reads a denylist saved with a BOM and refuses one saved as UTF-16", () => {
+    const r = repo();
+    const bom = path.join(r.dir, "bom.txt");
+    writeFileSync(bom, "﻿zebulon quux\r\n");
+    const utf16 = path.join(r.dir, "utf16.txt");
+    writeFileSync(utf16, Buffer.from("﻿zebulon quux\r\n", "utf16le"));
+    r.write("a.txt", "zebulon quux\n");
+    r.run(["add", "."]);
+    const res = r.run(["commit", "-qm", "a"], { GROKBOT_DISPATCHER_DENYLIST: bom });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /a\.txt:1 \(denylist line 1\)/);
+    const res16 = r.run(["commit", "-qm", "a"], { GROKBOT_DISPATCHER_DENYLIST: utf16 });
+    assert.notEqual(res16.status, 0);
+    assert.match(res16.stderr, /UTF-16/);
   });
 
   it("masks a denylisted string in a file name", () => {
