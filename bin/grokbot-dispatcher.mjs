@@ -163,10 +163,9 @@ async function main() {
         break;
       }
       case "auth": {
-        const bot = values.bot;
-        if (!bot) fail("auth requires --bot <name>");
-        const result = await workerFor(bot).auth.ensure();
-        printJson({ ok: true, ...result, tokenPath: result.tokenPath });
+        // One key for every bot; --bot is optional and only echoed (bots are told apart by --bot, not the key).
+        const result = await workerFor(values.bot).auth.ensure();
+        printJson({ ok: true, ...(values.bot ? { bot: values.bot } : {}), ...result });
         break;
       }
       case "projects": {
@@ -641,8 +640,6 @@ async function main() {
     // A launch that failed after grokbot-dispatcher prepared a worktree: name it and how to retry into it.
     const prepared = e?.preparedWorktree ?? {};
     if (e?.code === "t3-auth") {
-      // Name the bot whose token was refused (the client code doesn't know it).
-      if (values.bot) e.message = e.message.replace("--bot <name>", `--bot ${values.bot}`);
       fail(e, 1, { code: "auth-required", ...prepared });
     }
     const known = ["already-answered", "not-limited", "no-reset-time", "unsupported-capability", "unknown-backend"].includes(e?.code);

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -265,7 +265,7 @@ async function fakeT3({ shell, threads = {} }) {
   const t3 = path.join(home, ".t3");
   for (const d of [path.join(t3, "userdata"), path.join(t3, "caches"), path.join(home, ".grokbot-dispatcher")]) mkdirSync(d, { recursive: true });
   writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
-  writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${TOKEN}\n`);
+  writeFileSync(path.join(home, ".grokbot-dispatcher", "t3-shared.token"), `${TOKEN}\n`);
   return { server, seen, home, env: cliEnv(home), withHome: (fn) => withHome(home, fn) };
 }
 
@@ -381,6 +381,26 @@ describe("the t3 backend through the contract (fake T3)", () => {
       const usage = await runCli(["usage"], t3.env);
       assert.equal(usage.json.ok, true);
       for (const out of [projects, threads, mine, read, again, usage]) assert.doesNotMatch(out.stdout, new RegExp(TOKEN.slice(0, 10)));
+    } finally {
+      t3.server.close();
+    }
+  });
+
+  it("an install with only a per-bot key keeps working: the first command adopts it as the shared key", async () => {
+    const t3 = await fakeT3({ shell });
+    const data = path.join(t3.home, ".grokbot-dispatcher");
+    const shared = path.join(data, "t3-shared.token");
+    // As an install from before the key was shared: one <bot>.token, no shared key file.
+    writeFileSync(path.join(data, "grok.token"), readFileSync(shared, "utf8"));
+    rmSync(shared);
+    try {
+      const projects = await runCli(["projects"], t3.env);
+      assert.equal(projects.json?.ok, true, projects.stdout);
+      assert.equal(readFileSync(shared, "utf8"), `${TOKEN}\n`);
+      assert.equal(readFileSync(path.join(data, "grok.token"), "utf8"), `${TOKEN}\n`, "the old file is kept");
+      const auth = await runCli(["auth", "--bot", "grok"], t3.env);
+      assert.deepEqual(auth.json, { ok: true, bot: "grok", tokenPath: shared, created: false, skipped: true });
+      for (const out of [projects, auth]) assert.doesNotMatch(out.stdout, new RegExp(TOKEN.slice(0, 10)));
     } finally {
       t3.server.close();
     }

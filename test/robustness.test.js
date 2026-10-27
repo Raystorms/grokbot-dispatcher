@@ -102,7 +102,7 @@ describe("error text", () => {
     const fetch = async () => new Response(JSON.stringify({ _tag: "AuthError", code: "auth_invalid", reason: "invalid_credential" }), { status: 401 });
     await assert.rejects(
       getShellSnapshot("tok", { fetch, serverRuntime: { baseUrl: "http://x" } }),
-      (e) => e.code === "t3-auth" && /401: AuthError, auth_invalid, invalid_credential\)\. Re-run auth: grokbot-dispatcher auth --bot <name>/.test(e.message),
+      (e) => e.code === "t3-auth" && /^T3 refused the shared T3 API key \(401: AuthError, auth_invalid, invalid_credential\)\. Re-run auth: grokbot-dispatcher auth$/.test(e.message),
     );
   });
 });
