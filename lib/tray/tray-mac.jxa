@@ -205,7 +205,9 @@ function main(argv) {
   }
 
   refresh();
-  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(POLL_SECONDS, target, "tick:", $(), true);
+  // Common modes: the checks go on while the menu is open (event tracking), not only when idle.
+  const timer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(POLL_SECONDS, target, "tick:", $(), true);
+  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSRunLoopCommonModes);
   out("ready");
   app.run;
 }

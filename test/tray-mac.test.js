@@ -3,7 +3,7 @@
 // menu itself is checked by hand (see the PR).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -62,6 +62,14 @@ async function goneWithin(pid) {
 }
 
 const writePidFile = (dir, pid) => writeFileSync(path.join(dir, "watch.pid.json"), `${JSON.stringify({ pid, trackedThreads: 2, lastError: null })}\n`);
+
+// Opening the menu can't be scripted on a runner, so this guards the fix by source: a timer in the
+// default mode only stops while the menu is open, and a watcher killed then left the icon behind.
+it("runs its liveness timer in the common run-loop modes (so it ticks while the menu is open)", () => {
+  const src = readFileSync(HELPER, "utf8");
+  assert.match(src, /addTimerForMode\(timer, \$\.NSRunLoopCommonModes\)/);
+  assert.doesNotMatch(src, /scheduledTimerWithTimeInterval/);
+});
 
 describe("macOS tray helper", { skip: process.platform !== "darwin" && "macOS only" }, () => {
   it("--self-test prints ready and exits 0", () => {
