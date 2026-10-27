@@ -18,6 +18,7 @@ import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/launch.js
 import { normalizePathNative, pathsEqual, planBotWorktree } from "../lib/worktree.js";
 import { resolveBusyWorktreePaths } from "../lib/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
+import { cliEnv, withHome } from "./cli-env.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
@@ -446,7 +447,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
     writeFileSync(path.join(t3, "userdata", "model-manifest.json"), JSON.stringify({ providers: { codex: { models: [{ slug: "m1" }] } } }));
     writeFileSync(path.join(t3, "caches", "codex.json"), JSON.stringify({ instanceId: "codex", driver: "codex" }));
     writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
-    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" };
+    const env = cliEnv(home);
     const args = [
       "launch", "--bot", "grok", "--project", "game", "--instance", "codex", "--model", "m1",
       "--title", "t", "--prompt", "p", "--worktree", "--repo-path", repo, "--branch", "feature/x",
@@ -504,10 +505,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
     git(repo, "remote", "set-head", "origin", "main");
     const home = path.join(root, "home");
     mkdirSync(home);
-    const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
+    await withHome(home, async () => {
       const err = await runWorktreeCommand(
         { botName: "grok", repoPath: repo, branch: "feature/x" },
         {
@@ -522,12 +520,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
       assert.equal(err.preparedWorktree.branch, "feature/x");
       assert.match(err.preparedWorktree.retry, /^--worktree --worktree-path .+ --branch feature\/x$/);
       assert.equal(git(wt, "branch", "--show-current"), "feature/x");
-    } finally {
-      for (const [k, v] of Object.entries(prev)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
+    });
   });
 });
 
@@ -580,7 +573,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     writeFileSync(path.join(t3, "userdata", "model-manifest.json"), JSON.stringify({ providers: { codex: { models: [{ slug: "m1" }] } } }));
     writeFileSync(path.join(t3, "caches", "codex.json"), JSON.stringify({ instanceId: "codex", driver: "codex" }));
     writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
-    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" };
+    const env = cliEnv(home);
     try {
       const out = await runCli(
         [

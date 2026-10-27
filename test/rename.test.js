@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { envValue } from "../lib/env.js";
@@ -10,15 +11,18 @@ import { resolveStallMs } from "../lib/notify-state.js";
 import { resolveJobHoldMs } from "../lib/worktree-jobs.js";
 import { lazyStartDryRun } from "../lib/watcher.js";
 import { watchDir } from "../lib/paths.js";
+import { cliEnv } from "./cli-env.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIN = 60_000;
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
-/** Run an entry with --help in a home that has no state, so nothing real is read or migrated. */
+/** A home that has no state, so nothing real is read or migrated. */
+const emptyHome = () => mkdtempSync(path.join(tmpdir(), "gd-rename-"));
+
+/** Run an entry with --help in an empty home. */
 function help(file, args = ["--help"], { shell = false } = {}) {
-  const home = path.join(ROOT, "test", "no-such-home");
-  const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" };
+  const env = cliEnv(emptyHome());
   const r = shell
     ? spawnSync(`"${file}" ${args.join(" ")}`, { env, encoding: "utf8", shell: true })
     : spawnSync(process.execPath, [file, ...args], { env, encoding: "utf8" });
@@ -42,7 +46,7 @@ describe("the grokbot-dispatcher name", () => {
 
   it("the legacy t3bot entry script runs the same CLI", () => {
     assert.deepEqual(help(path.join(ROOT, "bin", "t3bot.mjs")), help(path.join(ROOT, "bin", "grokbot-dispatcher.mjs")));
-    const unknown = (entry) => spawnSync(process.execPath, [path.join(ROOT, "bin", entry), "no-such-command"], { encoding: "utf8", env: { ...process.env, HOME: path.join(ROOT, "test", "no-such-home"), USERPROFILE: path.join(ROOT, "test", "no-such-home") } });
+    const unknown = (entry) => spawnSync(process.execPath, [path.join(ROOT, "bin", entry), "no-such-command"], { encoding: "utf8", env: cliEnv(emptyHome()) });
     const [a, b] = [unknown("t3bot.mjs"), unknown("grokbot-dispatcher.mjs")];
     assert.equal(a.status, 1);
     assert.equal(a.stdout, b.stdout);
@@ -57,7 +61,7 @@ describe("the grokbot-dispatcher name", () => {
       JSON.parse(
         execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(ROOT, file), "--help"], {
           encoding: "utf8",
-          env: { ...process.env, HOME: path.join(ROOT, "test", "no-such-home"), USERPROFILE: path.join(ROOT, "test", "no-such-home"), GROKBOT_DISPATCHER_NO_WATCH: "1" },
+          env: cliEnv(emptyHome()),
         }),
       );
     assert.deepEqual(ps("t3bot.ps1"), ps("grokbot-dispatcher.ps1"));

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/thread-id.js";
+import { cliEnv } from "./cli-env.js";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const FULL = "thread:project:aaaa0001-0000-4000-8000-000000000001:f00dcafe-1234-4abc-8def-0123456789ab";
@@ -73,7 +74,7 @@ describe("commands taking --thread accept a short id (the CLI)", () => {
     const bots = path.join(home, ".grokbot-dispatcher");
     mkdirSync(bots, { recursive: true });
     writeFileSync(path.join(bots, "appbot.threads.json"), JSON.stringify({ threads: [{ threadId: FULL, projectId: "p", title: "t", createdAt: "2026-10-22T18:45:46.019Z" }] }));
-    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" };
+    const env = cliEnv(home);
     for (const args of [
       ["compact", "--bot", "appbot", "--thread", "f00dcafe"],
       ["interrupt", "--bot", "appbot", "--thread", "f00dcafe"],

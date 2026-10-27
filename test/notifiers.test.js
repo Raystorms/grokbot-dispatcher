@@ -12,6 +12,7 @@ import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake-format.js";
 import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher-core.js";
 import { codeDirs } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
+import { withHome } from "./cli-env.js";
 
 const noSleep = { sleep: async () => {}, retryDelaysMs: [1, 1] };
 /** notify.json as saved before connectors existed: no `type` anywhere. */
@@ -304,21 +305,13 @@ describe("unknown connector type", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
     mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
     writeFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), RAW);
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
+    await withHome(home, async () => {
       await assert.rejects(
         runNotifyCommand("test", { values: { bot: "Lead" }, flags: {} }),
         (e) => /Bot "Lead" can't be notified: unknown connector type "webhook" \(known: grokbot\)/.test(e.message) && !e.message.includes("topsecret"),
       );
       await assert.rejects(runNotifyCommand("test", { values: { bot: "lead" }, flags: { "dry-run": true } }), /unknown connector type/);
-    } finally {
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
+    });
   });
 });
 

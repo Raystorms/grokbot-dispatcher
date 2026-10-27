@@ -21,6 +21,7 @@ import {
 } from "../lib/backends/index.js";
 import { t3Backend, threadSummary } from "../lib/backends/t3.js";
 import { codeDirs } from "../lib/watcher.js";
+import { cliEnv, withHome } from "./cli-env.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
@@ -224,7 +225,7 @@ describe("an unsupported capability", () => {
 
   it("the CLI reports it with its code, like other known failures", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-backend-"));
-    const env = { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1", GROKBOT_DISPATCHER_BACKEND: "nope" };
+    const env = cliEnv(home, { GROKBOT_DISPATCHER_BACKEND: "nope" });
     const out = await runCli(["projects"], env);
     assert.equal(out.code, 1);
     assert.equal(out.json.ok, false);
@@ -265,20 +266,7 @@ async function fakeT3({ shell, threads = {} }) {
   for (const d of [path.join(t3, "userdata"), path.join(t3, "caches"), path.join(home, ".grokbot-dispatcher")]) mkdirSync(d, { recursive: true });
   writeFileSync(path.join(t3, "userdata", "server-runtime.json"), JSON.stringify({ port: server.address().port }));
   writeFileSync(path.join(home, ".grokbot-dispatcher", "grok.token"), `${TOKEN}\n`);
-  const withHome = async (fn) => {
-    const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
-      return await fn();
-    } finally {
-      for (const [k, v] of Object.entries(prev)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
-  };
-  return { server, seen, home, env: { ...process.env, HOME: home, USERPROFILE: home, GROKBOT_DISPATCHER_NO_WATCH: "1" }, withHome };
+  return { server, seen, home, env: cliEnv(home), withHome: (fn) => withHome(home, fn) };
 }
 
 describe("the t3 backend through the contract (fake T3)", () => {
