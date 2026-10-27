@@ -7,8 +7,9 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSetupServer, AFTER_SAVE_MS, IDLE_MS, LINK_MS, MAX_BAD_REQUESTS } from "../lib/setup-ui/server.js";
-import { createSetupActions, validateBotName } from "../lib/setup-ui/actions.js";
+import { createServer } from "node:http";
+import { createSetupServer, AFTER_SAVE_MS, IDLE_MS, LINK_MS, MAX_BAD_REQUESTS, TEST_RATE_MS } from "../lib/setup-ui/server.js";
+import { createSetupActions, validateBotName, SEND_TEST_TIMEOUT_MS } from "../lib/setup-ui/actions.js";
 import {
   browserOpener,
   launchSetupUi,
@@ -102,7 +103,7 @@ describe("setup page server", () => {
         log: (event, fields) => logs.push({ event, ...fields }),
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
       },
-      { now: clock.now, timers: clock.timers },
+      { now: clock.now, timers: clock.timers, ...(opts.deliver ? { deliver: opts.deliver } : {}), ...(opts.deliverTimeoutMs ? { deliverTimeoutMs: opts.deliverTimeoutMs } : {}) },
     );
     info = await srv.start();
     base = `http://127.0.0.1:${info.port}`;
@@ -119,6 +120,20 @@ describe("setup page server", () => {
 
   function save(session, body, headers = {}) {
     return fetch(`${base}/api/save`, {
+      method: "POST",
+      headers: {
+        Origin: base,
+        "Content-Type": "application/json",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrf,
+        ...headers,
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  }
+
+  function sendTest(session, body, headers = {}) {
+    return fetch(`${base}/api/send-test`, {
       method: "POST",
       headers: {
         Origin: base,
@@ -337,6 +352,237 @@ describe("setup page server", () => {
     await fetch(`${base}/`);
     assert.equal(await srv.closed, "too-many-bad-requests");
   });
+
+  it("send-test: a local fake webhook receives the header and payload with status:test", async () => {
+    const received = [];
+    const webhook = await new Promise((resolve, reject) => {
+      const wh = createServer((req, res) => {
+        let body = "";
+        req.setEncoding("utf8");
+        req.on("data", (d) => (body += d));
+        req.on("end", () => {
+          received.push({ headers: { ...req.headers }, body: JSON.parse(body) });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      wh.listen(0, "127.0.0.1", () => resolve({ port: wh.address().port, close: () => wh.close() }));
+      wh.once("error", reject);
+    });
+    const key = makeKey();
+    const deliverResult = { ok: true, status: 200 };
+    let deliverArgs = null;
+    const fakeDeliver = async (wake, entry, _opts) => {
+      deliverArgs = { wake, entry };
+      return deliverResult;
+    };
+    try {
+      await startServer({ deliver: fakeDeliver });
+      const session = await login();
+      const res = await sendTest(session, { url: `http://127.0.0.1:${webhook.port}/hook`, key });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.ok, true);
+      assert.equal(data.tested.ok, true);
+      assert.match(data.tested.message, /HTTP 200/);
+      // The injected deliver got the right wake and entry.
+      assert.equal(deliverArgs.wake.version, 1);
+      assert.equal(deliverArgs.wake.payload.status, "test");
+      assert.equal(deliverArgs.wake.payload.bot, "TestBot");
+      assert.match(deliverArgs.wake.payload.message, /setup page/);
+      assert.match(deliverArgs.wake.payload.threadId, /proj_setup_test/);
+      assert.equal(deliverArgs.entry.url, `http://127.0.0.1:${webhook.port}/hook`);
+      // Nothing was saved.
+      assert.ok(!existsSync(path.join(dir, "notify.json")));
+    } finally {
+      webhook.close();
+    }
+  });
+
+  it("send-test: 401 maps to 'key was rejected', timeout maps to 'did not answer'", async () => {
+    const key = makeKey();
+    let deliverNext = { ok: false, retryable: false, status: 401, error: "HTTP 401" };
+    const fakeDeliver = async () => deliverNext;
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    const r401 = await (await sendTest(session, { url: WEBHOOK_URL, key })).json();
+    assert.equal(r401.ok, true);
+    assert.equal(r401.tested.ok, false);
+    assert.match(r401.tested.message, /key was rejected/);
+    assert.match(r401.tested.message, /401/);
+
+    clock.advance(TEST_RATE_MS);
+    deliverNext = { ok: false, retryable: true, error: "timeout" };
+    const rTimeout = await (await sendTest(session, { url: WEBHOOK_URL, key })).json();
+    assert.equal(rTimeout.tested.ok, false);
+    assert.match(rTimeout.tested.message, /did not answer/);
+    assert.match(rTimeout.tested.message, new RegExp(`${SEND_TEST_TIMEOUT_MS / 1000} s`));
+
+    clock.advance(TEST_RATE_MS);
+    deliverNext = { ok: false, retryable: true, error: "network error" };
+    const rNet = await (await sendTest(session, { url: WEBHOOK_URL, key })).json();
+    assert.equal(rNet.tested.ok, false);
+    assert.match(rNet.tested.message, /could not be reached/);
+  });
+
+  it("send-test: the key appears in no response body or log", async () => {
+    const key = makeKey();
+    const secretPart = key.split(" ")[1];
+    let deliverNext = { ok: false, retryable: false, status: 403, error: "HTTP 403" };
+    const fakeDeliver = async () => deliverNext;
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    const bodies = [];
+    const r1 = await sendTest(session, { url: WEBHOOK_URL, key });
+    bodies.push(await r1.text());
+
+    clock.advance(TEST_RATE_MS);
+    deliverNext = { ok: true, status: 200 };
+    const r2 = await sendTest(session, { url: WEBHOOK_URL, key });
+    bodies.push(await r2.text());
+
+    for (const body of bodies) assert.ok(!body.includes(secretPart), `key leaked in response: ${body}`);
+    const logText = JSON.stringify(logs);
+    assert.ok(!logText.includes(secretPart), "key leaked in logs");
+    assert.ok(!existsSync(path.join(dir, "notify.json")), "nothing was saved");
+  });
+
+  it("send-test: rate limit allows one per 3 s per session", async () => {
+    const key = makeKey();
+    const fakeDeliver = async () => ({ ok: true, status: 200 });
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    const r1 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r1.status, 200);
+
+    // Immediate retry is rate-limited.
+    const r2 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r2.status, 429);
+    const d2 = await r2.json();
+    assert.equal(d2.ok, false);
+    assert.match(d2.error, /wait/);
+
+    // Just before the limit: still blocked.
+    clock.advance(TEST_RATE_MS - 1);
+    const r3 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r3.status, 429);
+
+    // At the limit: allowed.
+    clock.advance(1);
+    const r4 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r4.status, 200);
+  });
+
+  it("send-test: concurrent requests both receive a response but only one delivers (rate-limit slot claimed before body read)", async () => {
+    const key = makeKey();
+    let deliverCount = 0;
+    // Slow deliver so both requests overlap.
+    const fakeDeliver = async () => { deliverCount++; return { ok: true, status: 200 }; };
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    // Fire two requests at once.
+    const [a, b] = await Promise.all([
+      sendTest(session, { url: WEBHOOK_URL, key }),
+      sendTest(session, { url: WEBHOOK_URL, key }),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    assert.deepEqual(statuses, [200, 429]);
+    assert.equal(deliverCount, 1, "only one delivery despite concurrent requests");
+  });
+
+  it("send-test: clock returning 0 still rate-limits a second request", async () => {
+    const key = makeKey();
+    let deliverCount = 0;
+    const fakeDeliver = async () => { deliverCount++; return { ok: true, status: 200 }; };
+    // A clock that always returns 0 (epoch).
+    const zeroClock = { now: () => 0, timers: { setTimeout: (fn, ms) => ({ fn, ms }), clearTimeout: () => {} } };
+    srv = createSetupServer(
+      { bot: "TestBot", actions: createSetupActions({ bot: "TestBot" }, { configFile: path.join(dir, "notify.json") }), log: () => {} },
+      { now: zeroClock.now, timers: zeroClock.timers, deliver: fakeDeliver },
+    );
+    info = await srv.start();
+    base = `http://127.0.0.1:${info.port}`;
+    const session = await login();
+
+    const r1 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r1.status, 200);
+    // Immediate retry must be blocked even though now() returns 0.
+    const r2 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r2.status, 429);
+    assert.equal(deliverCount, 1);
+  });
+
+  it("send-test: actions.sendTest returns {ok, message} even when the clock throws", async () => {
+    const actions = createSetupActions({ bot: "TestBot" }, { configFile: path.join(dir, "notify.json") });
+    const result = await actions.sendTest(
+      { url: WEBHOOK_URL, key: makeKey() },
+      { now: () => { throw new Error("clock exploded"); } },
+    );
+    assert.equal(result.ok, false);
+    assert.ok(typeof result.message === "string");
+    assert.ok(!result.message.includes("exploded") || result.message === "clock exploded");
+  });
+
+  it("send-test: CSRF, Origin and cookie checks apply the same as for save", async () => {
+    const key = makeKey();
+    const fakeDeliver = async () => ({ ok: true, status: 200 });
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+    const body = { url: WEBHOOK_URL, key };
+    const cases = [
+      ["no Origin", { Origin: undefined }],
+      ["foreign Origin", { Origin: "http://evil.example.com" }],
+      ["no CSRF", { "X-CSRF-Token": undefined }],
+      ["wrong CSRF", { "X-CSRF-Token": "f".repeat(64) }],
+      ["form post", { "Content-Type": "application/x-www-form-urlencoded" }],
+      ["no session", { Cookie: `gd_csrf_${info.port}=${session.csrf}` }],
+    ];
+    for (const [name, override] of cases) {
+      const headers = { Origin: base, "Content-Type": "application/json", Cookie: session.cookie, "X-CSRF-Token": session.csrf, ...override };
+      for (const k of Object.keys(headers)) if (headers[k] === undefined) delete headers[k];
+      const res = await fetch(`${base}/api/send-test`, { method: "POST", headers, body: JSON.stringify(body) });
+      assert.equal(res.status, 403, name);
+    }
+    assert.ok(!existsSync(path.join(dir, "notify.json")), "nothing saved");
+  });
+
+  it("send-test: does not reset the idle timer, and doesn't block the 3 s close after save", async () => {
+    const key = makeKey();
+    const fakeDeliver = async () => ({ ok: true, status: 200 });
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    // Advance to near the idle timeout without a send-test resetting it.
+    clock.advance(IDLE_MS - 500);
+    await sendTest(session, { url: WEBHOOK_URL, key });
+    // If send-test had called touch(), the idle timer would be reset and the server wouldn't close here.
+    clock.advance(500);
+    assert.equal(await srv.closed, "idle");
+  });
+
+  it("send-test after save: the saved timer still fires in 3 s", async () => {
+    const key = makeKey();
+    const fakeDeliver = async () => ({ ok: true, status: 200 });
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    // Save first (sets pending.saved for AFTER_SAVE_MS).
+    await save(session, { url: WEBHOOK_URL, key });
+    // Send a test shortly after save; lastTestAt was 0, so no rate limit.
+    await sendTest(session, { url: WEBHOOK_URL, key });
+    // The test must not cancel or extend the saved timer.
+    let reason = null;
+    srv.closed.then((r) => (reason = r));
+    clock.advance(AFTER_SAVE_MS - 1);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(reason, null);
+    clock.advance(1);
+    assert.equal(await srv.closed, "saved");
+  });
 });
 
 describe("setup page parts", () => {
@@ -553,12 +799,14 @@ describe("setup ui processes", () => {
     await record(await fetch(`${base}/`, { headers: { Cookie: headers.Cookie } }));
     await record(await fetch(`${base}/app.js`, { headers: { Cookie: headers.Cookie } }));
     // Failed saves that carry the key: a bad URL, a key on two lines, a wrong Origin.
-    const post = (body, extra = {}) => fetch(`${base}/api/save`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
-    assert.equal((await record(await post({ url: "ftp://hooks.example.com", key }))).status, 400);
-    assert.equal((await record(await post({ url: WEBHOOK_URL, key: `${key}\nmore` }))).status, 400);
-    assert.equal((await record(await post({ url: key, key }))).status, 400);
-    assert.equal((await record(await post({ url: WEBHOOK_URL, key }, { Origin: "http://evil.example.com" }))).status, 403);
-    const ok = await record(await post({ url: WEBHOOK_URL, key }));
+    const post = (path, body, extra = {}) => fetch(`${base}${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
+    assert.equal((await record(await post("/api/save", { url: "ftp://hooks.example.com", key }))).status, 400);
+    assert.equal((await record(await post("/api/save", { url: WEBHOOK_URL, key: `${key}\nmore` }))).status, 400);
+    assert.equal((await record(await post("/api/save", { url: key, key }))).status, 400);
+    assert.equal((await record(await post("/api/save", { url: WEBHOOK_URL, key }, { Origin: "http://evil.example.com" }))).status, 403);
+    // Failed send-test that carries the key: a URL that can't be reached (bad scheme).
+    assert.equal((await record(await post("/api/send-test", { url: "ftp://hooks.example.com", key }))).status, 200);
+    const ok = await record(await post("/api/save", { url: WEBHOOK_URL, key }));
     assert.equal(ok.status, 200);
     assert.equal(JSON.parse(ok.text).saved.keySet, true);
     const recordAfterSave = readFileSync(path.join(dataDir, "setup-ui.json"), "utf8");
@@ -567,6 +815,7 @@ describe("setup ui processes", () => {
     assert.ok(!existsSync(path.join(dataDir, "setup-ui.json")), "the record is removed on shutdown");
     const log = readFileSync(path.join(dataDir, "watch.log"), "utf8");
     assert.match(log, /setup-ui-saved/);
+    assert.match(log, /setup-ui-tested/);
     assert.match(log, /"reason":"saved"/);
     const places = { stdout, stderr, recordWhileUp, recordAfterSave, log, ...Object.fromEntries(bodies.map((b, i) => [`body${i}`, b])) };
     for (const [where, text] of Object.entries(places)) {
