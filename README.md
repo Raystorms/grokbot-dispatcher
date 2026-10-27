@@ -1,6 +1,11 @@
 ﻿<div align="center">
 
-# grokbot-dispatcher
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-wordmark-dark.svg" width="420">
+  <img src="assets/logo/logo-wordmark.svg" alt="grokbot-dispatcher" width="420">
+</picture>
+
+<br>
 
 **Let your Grok Bot hand coding work to T3 Code agents on your computer, and get woken the moment a thread needs it.**
 
