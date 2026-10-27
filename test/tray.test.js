@@ -6,7 +6,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
-import { codeStamp, trayStatus, watcherStatus } from "../lib/watcher.js";
+import { codeStamp, killTrayOf, trayStatus, watcherStatus } from "../lib/watcher.js";
 import { readSettings } from "../lib/settings.js";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
@@ -215,6 +215,16 @@ describe("watch --status tray field", () => {
       reason: "process-gone",
     });
     assert.deepEqual(trayStatus(null, { running: false }), { running: false, pid: null, reason: "watcher-not-running" });
+  });
+
+  it("whoever kills the watcher kills its recorded helper too (Windows skips exit handlers)", () => {
+    const killed = [];
+    const kill = (pid) => killed.push(pid);
+    assert.equal(killTrayOf({ tray: { running: true, pid: 777 } }, { kill }), true);
+    assert.equal(killTrayOf({ tray: { running: false, pid: null, reason: "failed" } }, { kill }), false);
+    assert.equal(killTrayOf({}, { kill }), false);
+    assert.equal(killTrayOf({ tray: { running: true, pid: process.pid } }, { kill }), false, "never itself");
+    assert.deepEqual(killed, [777]);
   });
 
   it("watcherStatus includes it", () => {
