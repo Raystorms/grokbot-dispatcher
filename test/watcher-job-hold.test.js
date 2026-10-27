@@ -50,7 +50,7 @@ function processTable(o = {}) {
     // T3's own git status, started after the turn ended.
     proc(30, 10, "git.exe", { cwd: `${WT}\\`, createdMs: DONE_MS + 30_000 }),
     // The shared watcher (detached, started from the worktree) and what it runs.
-    proc(40, 999, "node.exe", { cmd: `"C:\\Program Files\\nodejs\\node.exe" ${WT}\\bin\\t3bot.mjs watch --run`, cwd: `${WT}\\` }),
+    proc(40, 999, "node.exe", { cmd: `"C:\\Program Files\\nodejs\\node.exe" ${WT}\\bin\\grokbot-dispatcher.mjs watch --run`, cwd: `${WT}\\` }),
     proc(41, 40, "powershell.exe", { cwd: `${WT}\\` }),
     // The user's own terminal, outside T3.
     proc(50, 1, "explorer.exe", { createdMs: DONE_MS - 900 * MIN }),
@@ -88,7 +88,7 @@ describe("background jobs: which processes count", () => {
     );
   });
 
-  it("leaves out the watcher by its command line, whether started as grokbot-dispatcher or through the legacy t3bot", () => {
+  it("leaves out the watcher by its command line", () => {
     const extra = [
       proc(42, 998, "node.exe", { cmd: `"C:\\Program Files\\nodejs\\node.exe" ${WT}\\bin\\grokbot-dispatcher.mjs watch --run`, cwd: `${WT}\\` }),
       proc(43, 42, "powershell.exe", { cwd: `${WT}\\` }),

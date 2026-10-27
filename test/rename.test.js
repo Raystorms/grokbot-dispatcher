@@ -5,16 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { envValue } from "../lib/env.js";
-import { backendName } from "../lib/backends/index.js";
-import { resolveStallMs } from "../lib/notify-state.js";
-import { resolveJobHoldMs } from "../lib/worktree-jobs.js";
-import { lazyStartDryRun } from "../lib/watcher.js";
-import { botTokenPath, dataDir, watchDir } from "../lib/paths.js";
+import { botTokenPath, dataDir } from "../lib/paths.js";
 import { cliEnv } from "./cli-env.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const MIN = 60_000;
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
 /** A home that has no state, so nothing real is read. */
@@ -31,9 +25,9 @@ function help(file, args = ["--help"], { shell = false } = {}) {
 }
 
 describe("the grokbot-dispatcher name", () => {
-  it("package.json: name, bins (t3bot kept as a legacy alias) and Apache-2.0", () => {
+  it("package.json: name, bin and Apache-2.0", () => {
     assert.equal(pkg.name, "grokbot-dispatcher");
-    assert.deepEqual(pkg.bin, { "grokbot-dispatcher": "./bin/grokbot-dispatcher.mjs", t3bot: "./bin/t3bot.mjs" });
+    assert.deepEqual(pkg.bin, { "grokbot-dispatcher": "./bin/grokbot-dispatcher.mjs" });
     assert.equal(pkg.license, "Apache-2.0");
   });
 
@@ -41,30 +35,17 @@ describe("the grokbot-dispatcher name", () => {
     const out = help(path.join(ROOT, "bin", "grokbot-dispatcher.mjs"));
     assert.match(out.help, /^grokbot-dispatcher — /);
     assert.ok(out.help.includes("<bot>.threads.json in the data folder, ~/.grokbot-dispatcher by default"));
-    assert.ok(!/t3bot|\.t3\/bots/.test(out.help), "no old name in the help");
+    assert.ok(!out.help.includes(".t3/bots"), "no old data folder in the help");
   });
 
-  it("the legacy t3bot entry script runs the same CLI", () => {
-    assert.deepEqual(help(path.join(ROOT, "bin", "t3bot.mjs")), help(path.join(ROOT, "bin", "grokbot-dispatcher.mjs")));
-    const unknown = (entry) => spawnSync(process.execPath, [path.join(ROOT, "bin", entry), "no-such-command"], { encoding: "utf8", env: cliEnv(emptyHome()) });
-    const [a, b] = [unknown("t3bot.mjs"), unknown("grokbot-dispatcher.mjs")];
-    assert.equal(a.status, 1);
-    assert.equal(a.stdout, b.stdout);
-  });
-
-  it("the legacy t3bot.cmd shim runs the same CLI as grokbot-dispatcher.cmd", { skip: process.platform !== "win32" }, () => {
-    assert.deepEqual(help(path.join(ROOT, "t3bot.cmd"), ["--help"], { shell: true }), help(path.join(ROOT, "grokbot-dispatcher.cmd"), ["--help"], { shell: true }));
-  });
-
-  it("the PowerShell wrappers run the same CLI", { skip: process.platform !== "win32" }, () => {
-    const ps = (file) =>
-      JSON.parse(
-        execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(ROOT, file), "--help"], {
-          encoding: "utf8",
-          env: cliEnv(emptyHome()),
-        }),
-      );
-    assert.deepEqual(ps("t3bot.ps1"), ps("grokbot-dispatcher.ps1"));
+  it("the PowerShell wrapper runs the CLI", { skip: process.platform !== "win32" }, () => {
+    const out = JSON.parse(
+      execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(ROOT, "grokbot-dispatcher.ps1"), "--help"], {
+        encoding: "utf8",
+        env: cliEnv(emptyHome()),
+      }),
+    );
+    assert.match(out.help, /^grokbot-dispatcher — /);
   });
 
   it("LICENSE is Apache 2.0 and NOTICE credits the author", () => {
@@ -123,42 +104,5 @@ describe("data folder", () => {
       }
     }
     assert.equal(existsSync(path.join(home, ".grokbot-dispatcher")), false);
-  });
-});
-
-describe("environment variables: GROKBOT_DISPATCHER_*, with the legacy T3BOT_* names", () => {
-  it("the new name wins, the legacy one is read when the new one is unset", () => {
-    assert.equal(envValue("X", { GROKBOT_DISPATCHER_X: "new", T3BOT_X: "old" }), "new");
-    assert.equal(envValue("X", { T3BOT_X: "old" }), "old");
-    assert.equal(envValue("X", {}), undefined);
-    // An empty new one counts as unset (PowerShell can't even set one).
-    assert.equal(envValue("X", { GROKBOT_DISPATCHER_X: "", T3BOT_X: "old" }), "old");
-    assert.equal(envValue("X", { GROKBOT_DISPATCHER_X: "" }), "");
-  });
-
-  it("backend, stall window, job-hold cap and lazy dry run read both names", () => {
-    assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: "T3" } }), "t3");
-    assert.equal(backendName({ env: { T3BOT_BACKEND: "Other" } }), "other");
-    assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: "t3", T3BOT_BACKEND: "other" } }), "t3");
-    assert.equal(resolveStallMs({ env: { T3BOT_STALL_MINUTES: "7" } }), 7 * MIN);
-    assert.equal(resolveStallMs({ env: { GROKBOT_DISPATCHER_STALL_MINUTES: "8", T3BOT_STALL_MINUTES: "7" } }), 8 * MIN);
-    assert.equal(resolveJobHoldMs({ env: { T3BOT_JOB_HOLD_MINUTES: "50" } }), 50 * MIN);
-    assert.equal(resolveJobHoldMs({ env: { GROKBOT_DISPATCHER_JOB_HOLD_MINUTES: "45", T3BOT_JOB_HOLD_MINUTES: "50" } }), 45 * MIN);
-    assert.equal(lazyStartDryRun({ env: { T3BOT_WATCH_DIR: "C:/tmp/iso" } }), true);
-    assert.equal(lazyStartDryRun({ env: { GROKBOT_DISPATCHER_WATCH_DIR: "C:/tmp/iso" } }), true);
-  });
-
-  it("the legacy T3BOT_WATCH_DIR still moves the watcher's files", () => {
-    const prev = { n: process.env.GROKBOT_DISPATCHER_WATCH_DIR, o: process.env.T3BOT_WATCH_DIR };
-    delete process.env.GROKBOT_DISPATCHER_WATCH_DIR;
-    process.env.T3BOT_WATCH_DIR = path.resolve("C:/tmp/gd-legacy-watch");
-    try {
-      assert.equal(watchDir(), path.resolve("C:/tmp/gd-legacy-watch"));
-    } finally {
-      for (const [k, v] of [["GROKBOT_DISPATCHER_WATCH_DIR", prev.n], ["T3BOT_WATCH_DIR", prev.o]]) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
   });
 });

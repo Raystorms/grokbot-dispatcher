@@ -4,8 +4,7 @@
   "description": "Let your Grok Bot drive T3 Code agents and get woken when they're done. Community project, not affiliated with xAI or T3.",
   "type": "module",
   "bin": {
-    "grokbot-dispatcher": "./bin/grokbot-dispatcher.mjs",
-    "t3bot": "./bin/t3bot.mjs"
+    "grokbot-dispatcher": "./bin/grokbot-dispatcher.mjs"
   },
   "scripts": {
     "test": "node --test test/**/*.test.js",
