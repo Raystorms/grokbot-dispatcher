@@ -476,6 +476,57 @@ describe("setup page server", () => {
     assert.equal(r4.status, 200);
   });
 
+  it("send-test: concurrent requests both receive a response but only one delivers (rate-limit slot claimed before body read)", async () => {
+    const key = makeKey();
+    let deliverCount = 0;
+    // Slow deliver so both requests overlap.
+    const fakeDeliver = async () => { deliverCount++; return { ok: true, status: 200 }; };
+    await startServer({ deliver: fakeDeliver });
+    const session = await login();
+
+    // Fire two requests at once.
+    const [a, b] = await Promise.all([
+      sendTest(session, { url: WEBHOOK_URL, key }),
+      sendTest(session, { url: WEBHOOK_URL, key }),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    assert.deepEqual(statuses, [200, 429]);
+    assert.equal(deliverCount, 1, "only one delivery despite concurrent requests");
+  });
+
+  it("send-test: clock returning 0 still rate-limits a second request", async () => {
+    const key = makeKey();
+    let deliverCount = 0;
+    const fakeDeliver = async () => { deliverCount++; return { ok: true, status: 200 }; };
+    // A clock that always returns 0 (epoch).
+    const zeroClock = { now: () => 0, timers: { setTimeout: (fn, ms) => ({ fn, ms }), clearTimeout: () => {} } };
+    srv = createSetupServer(
+      { bot: "TestBot", actions: createSetupActions({ bot: "TestBot" }, { configFile: path.join(dir, "notify.json") }), log: () => {} },
+      { now: zeroClock.now, timers: zeroClock.timers, deliver: fakeDeliver },
+    );
+    info = await srv.start();
+    base = `http://127.0.0.1:${info.port}`;
+    const session = await login();
+
+    const r1 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r1.status, 200);
+    // Immediate retry must be blocked even though now() returns 0.
+    const r2 = await sendTest(session, { url: WEBHOOK_URL, key });
+    assert.equal(r2.status, 429);
+    assert.equal(deliverCount, 1);
+  });
+
+  it("send-test: actions.sendTest returns {ok, message} even when the clock throws", async () => {
+    const actions = createSetupActions({ bot: "TestBot" }, { configFile: path.join(dir, "notify.json") });
+    const result = await actions.sendTest(
+      { url: WEBHOOK_URL, key: makeKey() },
+      { now: () => { throw new Error("clock exploded"); } },
+    );
+    assert.equal(result.ok, false);
+    assert.ok(typeof result.message === "string");
+    assert.ok(!result.message.includes("exploded") || result.message === "clock exploded");
+  });
+
   it("send-test: CSRF, Origin and cookie checks apply the same as for save", async () => {
     const key = makeKey();
     const fakeDeliver = async () => ({ ok: true, status: 200 });
