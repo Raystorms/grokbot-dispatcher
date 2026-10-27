@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -280,9 +280,9 @@ describe("data dir migration from ~/.t3/bots", () => {
 
   it("one migration at a time: another command's migration holds this one off", () => {
     const h = legacyHome();
-    // In the old folder: migrations into any data dir take turns.
-    writeFileSync(path.join(h.from, "grokbot-dispatcher-migrate.lock"), `${process.pid}:other`);
-    assert.throws(() => run(h, { lockWaitMs: 50 }), /locked by another grokbot-dispatcher process/);
+    const lockPath = path.join(h.home, "migrate");
+    writeFileSync(`${lockPath}.lock`, `${process.pid}:other`);
+    assert.throws(() => run(h, { lockPath, lockWaitMs: 50 }), /locked by another grokbot-dispatcher process/);
     assert.equal(existsSync(h.to), false);
   });
 
@@ -308,12 +308,62 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
   });
 
+  it("copies again only what changed while the watcher stopped: the rest is linked from the first copy", () => {
+    const h = legacyHome();
+    const onStop = (o) => {
+      if (!o.legacyPidFile.includes("watch-dry-run")) writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
+    };
+    const { result, secured } = run(h, { onStop, stopResult: { retired: true, pid: 4242 } });
+    assert.equal(result.migrated, true);
+    assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), '{"final":true}\n');
+    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
+    assert.deepEqual(secured.sort(), ["grok.token", "notify.json"], "unchanged secrets were not copied (or restricted) twice");
+    assert.deepEqual(stagingLeft(h), []);
+  });
+
+  it("removes a pid file a heartbeat wrote back just as it was removed, then waits for the exit", () => {
+    const h = legacyHome();
+    const pidFile = path.join(h.from, "watch.pid.json");
+    // The stop "lost the race": the pid file is still (again) there, and the watcher runs while it is.
+    const info = { ...PID_RECORD, heartbeatAt: new Date().toISOString() };
+    writeFileSync(pidFile, JSON.stringify(info));
+    const kill = (pid, sig) => {
+      if (sig === 0 && pid === 4242 && existsSync(pidFile)) return;
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    };
+    const retire = (o) => (o.legacyPidFile === pidFile ? { retired: true, pid: 4242, info } : { retired: false, reason: "not-running" });
+    const { result } = run(h, { retireLegacyWatcher: retire, kill, exitWaitMs: 5000 });
+    assert.deepEqual(result.stopped, [""]);
+    assert.equal(existsSync(pidFile), false);
+  });
+
+  it("copies a symlinked state file's content", { skip: process.platform === "win32" }, () => {
+    const h = legacyHome();
+    const real = path.join(h.home, "dotfiles-notify.json");
+    writeFileSync(real, '{"bots":{}}\n');
+    rmSync(path.join(h.from, "notify.json"));
+    symlinkSync(real, path.join(h.from, "notify.json"));
+    run(h);
+    assert.equal(readFileSync(path.join(h.to, "notify.json"), "utf8"), '{"bots":{}}\n');
+  });
+
+  it("a data dir that is a link to the old folder counts as the old folder", () => {
+    const h = legacyHome();
+    symlinkSync(h.from, h.to, "junction");
+    assert.deepEqual(run(h).result, { migrated: false, reason: "same-dir" });
+    const stops = retireLegacyWatchers({ from: h.from, to: h.to, retireOne: () => assert.fail("nothing to stop") });
+    assert.deepEqual(stops.map((s) => s.reason), ["same-dir"]);
+  });
+
   it("keeps the first copy when the copy after the stop fails: complete, only without the last writes", () => {
     const h = legacyHome();
     let secured = 0;
     const onStop = (o) => {
-      if (!o.legacyPidFile.includes("watch-dry-run")) writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
+      if (o.legacyPidFile.includes("watch-dry-run")) return;
+      writeFileSync(path.join(h.from, "notify-state.json"), '{"final":true}\n');
+      writeFileSync(path.join(h.from, "grok.token"), "cccccccccccccccccccc.dddddddddddddddddddd\n");
     };
+    // The changed token is copied again, and can't be restricted this time.
     const { result } = run(h, { onStop, stopResult: { retired: true, pid: 4242 }, secureSecretFile: () => ++secured <= 2 });
     assert.equal(result.migrated, true);
     assert.equal(readFileSync(path.join(h.to, "notify-state.json"), "utf8"), h.files["notify-state.json"]);
@@ -407,7 +457,6 @@ describe("a watcher still running from ~/.t3/bots", () => {
     const signals = [];
     const deps = {
       legacyPidFile,
-      lastFile: path.join(dir, "new", "watch.last.json"),
       nowMs: NOW_MS,
       // Only probes: nothing is ever killed.
       kill: (pid, sig) => {
@@ -425,7 +474,6 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.equal(existsSync(s.legacyPidFile), false);
     assert.ok(s.signals.every((sig) => sig === 0), "only liveness probes");
     // The new watcher catches up from what it had seen; the old folder's other files stay.
-    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).lastPollAt, s.record.lastPollAt);
     assert.equal(readFileSync(path.join(s.dir, "notify-state.json"), "utf8"), "{}");
   });
 
@@ -455,15 +503,14 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.ok(existsSync(s.legacyPidFile));
   });
 
-  it("does not set the new watcher's catch-up back: a newer watch.last.json stays", () => {
-    const s = setup();
-    mkdirSync(path.dirname(s.deps.lastFile), { recursive: true });
-    writeFileSync(s.deps.lastFile, JSON.stringify({ pid: 9000, lastPollAt: "2026-10-27T09:59:59.000Z" }));
-    assert.equal(retireLegacyWatcher(s.deps).retired, true);
-    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).pid, 9000);
+  it("keepNewer: an older watcher's record does not set a newer catch-up point back", () => {
+    const lastFile = path.join(mkdtempSync(path.join(tmpdir(), "gd-last-")), "watch.last.json");
+    writeFileSync(lastFile, JSON.stringify({ pid: 9000, lastPollAt: "2026-10-27T09:59:59.000Z" }));
+    recordLastWatcher({ pid: 1, lastPollAt: "2026-10-27T09:00:00.000Z" }, { lastFile, keepNewer: true });
+    assert.equal(JSON.parse(readFileSync(lastFile, "utf8")).pid, 9000);
     // Without keepNewer (`watch --stop` of the current watcher) it is written as before.
-    recordLastWatcher({ pid: 1, lastPollAt: "2026-01-01T00:00:00.000Z" }, { lastFile: s.deps.lastFile });
-    assert.equal(JSON.parse(readFileSync(s.deps.lastFile, "utf8")).pid, 1);
+    recordLastWatcher({ pid: 1, lastPollAt: "2026-01-01T00:00:00.000Z" }, { lastFile });
+    assert.equal(JSON.parse(readFileSync(lastFile, "utf8")).pid, 1);
   });
 
   it("retires both old watchers, naming each one's folder, and lists the ones still running", () => {
@@ -473,10 +520,7 @@ describe("a watcher still running from ~/.t3/bots", () => {
     const seen = [];
     const results = retireLegacyWatchers({ from, to, retireOne: (o) => (seen.push(o), { retired: false, reason: "not-running" }) });
     assert.deepEqual(results.map((r) => [r.rel, r.dir]), [["", from], ["watch-dry-run", path.join(from, "watch-dry-run")]]);
-    assert.deepEqual(seen.map((o) => [o.legacyPidFile, o.lastFile]), [
-      [path.join(from, "watch.pid.json"), path.join(to, "watch.last.json")],
-      [path.join(from, "watch-dry-run", "watch.pid.json"), path.join(to, "watch-dry-run", "watch.last.json")],
-    ]);
+    assert.deepEqual(seen.map((o) => o.legacyPidFile), [path.join(from, "watch.pid.json"), path.join(from, "watch-dry-run", "watch.pid.json")]);
     mkdirSync(path.join(from, "watch-dry-run"), { recursive: true });
     const beat = new Date().toISOString();
     writeFileSync(path.join(from, "watch-dry-run", "watch.pid.json"), JSON.stringify({ pid: process.pid, heartbeatAt: beat, binPath: "C:/elsewhere/bin/t3bot.mjs" }));
@@ -526,7 +570,7 @@ describe("a watcher still running from ~/.t3/bots", () => {
 
   it("the CLI stops it (and the dry-run one) on any command (also `watch --run`), unless an isolated watch dir is set", () => {
     const src = readFileSync(path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "utf8");
-    const retireAt = src.indexOf('if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers({ recordLast: false }).some((r) => r.retired && r.rel === "") || stoppedOld;');
+    const retireAt = src.indexOf('if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired && r.rel === "") || stoppedOld;');
     assert.ok(retireAt > 0 && retireAt < src.indexOf("switch (cmd)"), "called in main before any command runs");
     // A stopped one is replaced at once, also for commands that don't start the watcher themselves.
     // Only for the real watcher: an old dry-run one is not replaced by one that POSTs real wakes.

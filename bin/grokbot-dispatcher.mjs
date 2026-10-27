@@ -143,7 +143,7 @@ async function main() {
   // Every command (also `watch --run`): a watcher running from ~/.t3/bots (main or dry run, any checkout's)
   // goes away, so there is never one per folder. It only tracked the old folder's threads, so its last-seen
   // times are not the new watcher's. An isolated watch dir (a test setup) never stops one.
-  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers({ recordLast: false }).some((r) => r.retired && r.rel === "") || stoppedOld;
+  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired && r.rel === "") || stoppedOld;
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
