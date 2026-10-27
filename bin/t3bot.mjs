@@ -21,6 +21,7 @@ import {
 } from "../lib/sent-log.js";
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
+import { setAutoResumeOptOut } from "../lib/limit-resume.js";
 import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
@@ -496,18 +497,31 @@ async function main() {
         break;
       }
       case "auto-resume": {
-        // T3 resumes a thread stopped by a usage limit once the limit resets (its own limit recovery).
+        // On by default: the watcher has T3 resume a bot's thread stopped by a usage limit once the limit
+        // resets (T3's own limit recovery). `--off` opts the thread out, for every later limit stop too;
+        // without it, the thread is back in, and armed now if it is stopped.
         const { bot, worker, threadId } = await botAndThread(cmd, parsed);
         assertBotMayUseThread(bot, threadId, flags);
+        const off = Boolean(flags.off);
+        // Kept before T3 is told: a watcher arming the thread meanwhile reads it once its arm lands, and undoes it.
+        setAutoResumeOptOut(threadId, off, { bot });
         const pause = pauseView(threadId);
-        if (pause && !flags.off) {
+        if (pause && !off) {
           // Paused for low usage: the watcher resumes it, nothing to arm.
-          printJson({ ok: true, threadId, autoResume: true, by: "watcher", pause });
+          printJson({ ok: true, threadId, autoResume: true, by: "watcher", optOut: false, pause });
           break;
         }
         await worker.connect();
-        const result = await worker.limits.autoResume(threadId, { off: Boolean(flags.off) });
-        printJson({ ok: true, threadId, by: "t3", ...result });
+        let result;
+        try {
+          result = await worker.limits.autoResume(threadId, { off });
+        } catch (e) {
+          // Not stopped by a limit now (or, opting out, nothing T3 could have armed): only the choice changed.
+          if (e?.code !== "not-limited" && !(off && e?.code === "no-reset-time")) throw e;
+          printJson({ ok: true, threadId, autoResume: !off, optOut: off, limited: e.code !== "not-limited" });
+          break;
+        }
+        printJson({ ok: true, threadId, by: "t3", optOut: off, ...result });
         break;
       }
       case "settle":

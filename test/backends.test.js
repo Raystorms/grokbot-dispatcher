@@ -341,6 +341,21 @@ describe("the t3 backend through the contract (fake T3)", () => {
     }
   });
 
+  it("auto-resume --off opts a thread out for later limit stops, even when it isn't stopped now; without --off, back in", async () => {
+    const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
+    const file = path.join(t3.home, ".t3", "bots", "auto-resume.json");
+    try {
+      const off = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--off", "--any-thread"], t3.env);
+      assert.deepEqual(off.json, { ok: true, threadId: live.id, autoResume: false, optOut: true, limited: false }, off.stdout + off.stderr);
+      assert.equal(JSON.parse(readFileSync(file, "utf8")).threads[live.id].off, true);
+      const on = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--any-thread"], t3.env);
+      assert.deepEqual(on.json, { ok: true, threadId: live.id, autoResume: true, optOut: false, limited: false }, on.stdout + on.stderr);
+      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).threads, {});
+    } finally {
+      t3.server.close();
+    }
+  });
+
   it("the CLI prints the same JSON as before for projects, threads, read and usage", async () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
     writeFileSync(

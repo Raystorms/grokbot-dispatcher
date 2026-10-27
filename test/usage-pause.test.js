@@ -545,6 +545,56 @@ describe("low-usage pause: the watcher", () => {
     t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
     await t.show(ended("run_2", "completed", t.now()));
     assert.equal(texts(t.dispatched).at(-1), RESUME_MESSAGE);
+    // The compaction's own end wakes nobody, even after the question in it woke the bot.
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage", "question-pending"]);
+  });
+
+  it("a long compaction's end wakes nobody even when the question in it is recorded after that end", async () => {
+    const usageGate = {};
+    const t = setup({ usageGate });
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(running("run_2"));
+    t.advance(COMPACT_WAIT_MS);
+    await t.show(running("run_2"));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    // The question's wake waits on its usage read while the compaction is answered and ends.
+    let release;
+    usageGate.promise = new Promise((r) => (release = r));
+    await t.glance(running("run_2", { status: "waiting", pendingRuntimeRequest: { id: "q_1", kind: "user_input", createdAt: new Date(t.now()).toISOString() } }));
+    await t.glance(ended("run_2", "completed", t.now()));
+    usageGate.promise = null;
+    release();
+    await t.flush();
+    await t.show(ended("run_2", "completed", t.now()));
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage", "question-pending"]);
+    assert.ok(t.state.pauses.a, "the pause is kept for its resume");
+  });
+
+  it("a long compaction's end wakes nobody even when the question in it is recorded after the resume (review round 4)", async () => {
+    const usageGate = {};
+    const t = setup({ usageGate });
+    await t.show(running("run_1"));
+    await t.show(ended("run_1"));
+    await t.show(running("run_2"));
+    t.advance(COMPACT_WAIT_MS);
+    await t.show(running("run_2"));
+    let release;
+    usageGate.promise = new Promise((r) => (release = r));
+    await t.glance(running("run_2", { status: "waiting", pendingRuntimeRequest: { id: "q_1", kind: "user_input", createdAt: new Date(t.now()).toISOString() } }));
+    await t.glance(ended("run_2", "completed", t.now()));
+    // Reset time: resumed (the pause is gone) while the question's wake is still on its way.
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
+    await t.glance(ended("run_2", "completed", t.now()));
+    usageGate.promise = null;
+    release();
+    await t.flush();
+    await t.show(ended("run_2", "completed", t.now()));
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.ok(!t.state.pauses.a, "resumed");
+    assert.equal(texts(t.dispatched).at(-1), RESUME_MESSAGE);
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage", "question-pending"]);
   });
 
   it("marks the pause woken when its wake is recorded, so a record written over it never brings it back", async () => {
