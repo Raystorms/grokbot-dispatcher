@@ -9,6 +9,7 @@ import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } fr
 import { codeStamp, trayStatus, watcherStatus } from "../lib/watcher.js";
 import { readSettings } from "../lib/settings.js";
 import { cliEnv } from "./cli-env.js";
+import { SESSION_TOKEN } from "./fixtures.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(HERE, "tray-fake-helper.mjs");
@@ -108,7 +109,7 @@ describe("tray supervisor", () => {
       await t.waitFor(() => t.logs.some((l) => l.event === "tray-error"), "error line");
       const { error } = t.logs.find((l) => l.event === "tray-error");
       assert.match(error, /could not load icon/);
-      assert.doesNotMatch(error, /sk-abcdefghijklmnop/);
+      assert.ok(!error.includes(SESSION_TOKEN.slice(0, 20)), error);
     } finally {
       t.tray.stop();
     }
