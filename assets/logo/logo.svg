@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="160 140 720 720" width="720" height="720">
+  <title>grokbot-dispatcher</title>
+  <defs>
+    <radialGradient id="orb" cx="0.62" cy="0.28" r="0.85">
+      <stop offset="0" stop-color="#25306B"/>
+      <stop offset="0.55" stop-color="#141D45"/>
+      <stop offset="1" stop-color="#0A1128"/>
+    </radialGradient>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g id="ring">
+    <path d="M329.49 701.62 A212 212 0 0 1 329.49 298.38" stroke="#1F6BFF" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <path d="M347.31 293.43 A212 212 0 0 1 424.50 290.06" stroke="#1F6BFF" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <path d="M446.29 294.30 A212 212 0 0 1 487.93 309.46" stroke="#1F6BFF" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <path d="M507.34 320.21 A212 212 0 0 1 552.55 358.14" stroke="#1F6BFF" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <path d="M552.55 641.86 A212 212 0 0 1 507.34 679.79" stroke="#1F6BFF" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <path d="M487.93 690.54 A212 212 0 0 1 446.29 705.70" stroke="#1F6BFF" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <path d="M424.50 709.94 A212 212 0 0 1 347.31 706.57" stroke="#1F6BFF" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <line x1="340.22" y1="302.46" x2="336.47" y2="288.96" stroke="#1F6BFF" stroke-width="3" stroke-linecap="round"/>
+    <line x1="434.12" y1="298.77" x2="436.79" y2="285.02" stroke="#1F6BFF" stroke-width="3" stroke-linecap="round"/>
+    <line x1="361.17" y1="702.19" x2="358.85" y2="716.00" stroke="#1F6BFF" stroke-width="3" stroke-linecap="round"/>
+    <line x1="434.12" y1="701.23" x2="436.79" y2="714.98" stroke="#1F6BFF" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <g id="links" stroke="#0E1838" stroke-width="5" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M569 478 H600 L725 354 H790" />
+    <path d="M569 500 H820" />
+    <path d="M569 522 H600 L725 646 H790" />
+  </g>
+  <g id="nodes"><rect x="794" y="336" width="36" height="36" rx="6" fill="#1F6BFF"/><rect x="824" y="482" width="36" height="36" rx="6" fill="#1F6BFF"/><rect x="794" y="628" width="36" height="36" rx="6" fill="#1F6BFF"/></g>
+  <circle id="orb" cx="395" cy="500" r="178" fill="url(#orb)"/>
+  <g id="eyes" filter="url(#glow)">
+    <rect x="399.45" y="411.00" width="37.38" height="92.56" rx="18.69" transform="rotate(-34 418.14 457.28)" fill="#F4F7FF"/>
+    <rect x="481.33" y="379.85" width="37.38" height="92.56" rx="18.69" transform="rotate(-34 500.02 426.13)" fill="#F4F7FF"/>
+  </g>
+</svg>
