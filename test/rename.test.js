@@ -40,7 +40,7 @@ describe("the grokbot-dispatcher name", () => {
   it("help names the CLI and its data dir", () => {
     const out = help(path.join(ROOT, "bin", "grokbot-dispatcher.mjs"));
     assert.match(out.help, /^grokbot-dispatcher — /);
-    assert.ok(out.help.includes("~/.grokbot-dispatcher/<bot>.threads.json"));
+    assert.ok(out.help.includes("<bot>.threads.json in the data folder, ~/.grokbot-dispatcher by default"));
     assert.ok(!/t3bot|\.t3\/bots/.test(out.help), "no old name in the help");
   });
 

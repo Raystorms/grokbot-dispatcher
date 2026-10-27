@@ -140,9 +140,10 @@ async function main() {
   } catch (e) {
     fail(e, 1, { code: "data-migration-failed" });
   }
-  // Every command (also `watch --run`): the watchers this checkout started from ~/.t3/bots (main and
-  // dry run) go away, so there is never one per folder. An isolated watch dir (a test setup) never stops them.
-  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers().some((r) => r.retired && r.rel === "") || stoppedOld;
+  // Every command (also `watch --run`): a watcher running from ~/.t3/bots (main or dry run, any checkout's)
+  // goes away, so there is never one per folder. It only tracked the old folder's threads, so its last-seen
+  // times are not the new watcher's. An isolated watch dir (a test setup) never stops one.
+  if (!envValue("WATCH_DIR")) stoppedOld = retireLegacyWatchers({ recordLast: false }).some((r) => r.retired && r.rel === "") || stoppedOld;
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
@@ -165,7 +166,7 @@ async function main() {
           break;
         }
         if (flags.status) {
-          // A watcher still running from ~/.t3/bots (another checkout's, or one that can't be stopped) wakes bots too.
+          // A watcher still running from ~/.t3/bots (its pid file couldn't be removed) wakes bots from the old files.
           const legacy = legacyWatchersRunning();
           printJson({ ok: true, ...watcherStatus(), ...(legacy.length ? { legacyWatchers: legacy } : {}) });
           break;
