@@ -82,7 +82,12 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 ## Install
 
-You need **Node 22+** and **T3 Code** installed and running on the computer the agents will run on.
+You need, on the computer the agents will run on:
+
+- **Node 22+** and **Git**.
+- A **backend** for the worker agents, installed and running. Today that is [T3 Code](https://github.com/pingdotgg/t3code); Claude Code and Codex are coming soon (see [Backends](#backends)).
+
+Neither install method installs these for you: the bot only checks what's there and, if something is missing, gives you the install page and waits.
 
 ### Let your bot install it (recommended)
 
@@ -90,7 +95,7 @@ Give your Grok Bot the repo URL and say "set this up":
 
 > https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
 
-The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use, checks the prerequisites, clones the repo, signs itself in to T3, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
+The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs itself in to T3, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
 
 ### Manual install
 
