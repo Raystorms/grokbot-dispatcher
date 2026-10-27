@@ -58,6 +58,8 @@ describe("public personal-info scan", () => {
       `x${at}nowhere.invalid`,
       "npm i left-pad@1.3.0",
       "git clone git@github.com:owner/repo.git",
+      `mark-template${at}2x.png`,
+      `icon${at}1.5x.webp`,
       "@types/node",
     ]) {
       assert.deepEqual(rules(ok), [], ok);
