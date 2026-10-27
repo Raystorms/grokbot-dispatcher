@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>grokbot-dispatcher mark</title>
+  <circle cx="32" cy="32" r="31" fill="#141D45"/>
+  <rect x="32.47" y="16.19" width="7.13" height="16.74" rx="3.56" transform="rotate(-34 36.03 24.56)" fill="#FFFFFF"/>
+    <rect x="46.73" y="10.76" width="7.13" height="16.74" rx="3.56" transform="rotate(-34 50.29 19.13)" fill="#FFFFFF"/>
+</svg>
