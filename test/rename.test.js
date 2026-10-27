@@ -104,23 +104,25 @@ describe("data folder", () => {
     assert.equal(existsSync(path.join(old, "MOVED-TO-GROKBOT-DISPATCHER.txt")), false);
   });
 
-  it("an old watcher in ~/.t3/bots can be stopped after the update, as the README says", async () => {
+  it("old watchers in ~/.t3/bots (main and dry run) can be stopped after the update, as the README says", async () => {
     const home = emptyHome();
-    const old = path.join(home, ".t3", "bots");
-    mkdirSync(old, { recursive: true });
-    const oldWatcher = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
-    try {
-      const now = new Date().toISOString();
-      writeFileSync(path.join(old, "watch.pid.json"), JSON.stringify({ pid: oldWatcher.pid, startedAt: now, heartbeatAt: now }));
-      const exited = new Promise((resolve) => oldWatcher.once("exit", resolve));
-      const env = cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: "~/.t3/bots" });
-      const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "t3bot.mjs"), "watch", "--stop"], { encoding: "utf8", env });
-      assert.deepEqual(JSON.parse(r.stdout), { ok: true, stopped: true, pid: oldWatcher.pid, wasRunning: true });
-      await exited;
-      assert.equal(existsSync(path.join(home, ".grokbot-dispatcher")), false);
-    } finally {
-      oldWatcher.kill();
+    for (const rel of ["~/.t3/bots", "~/.t3/bots/watch-dry-run"]) {
+      const old = path.join(home, rel.slice(2));
+      mkdirSync(old, { recursive: true });
+      const oldWatcher = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+      try {
+        const now = new Date().toISOString();
+        writeFileSync(path.join(old, "watch.pid.json"), JSON.stringify({ pid: oldWatcher.pid, startedAt: now, heartbeatAt: now }));
+        const exited = new Promise((resolve) => oldWatcher.once("exit", resolve));
+        const env = cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: rel });
+        const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "watch", "--stop"], { encoding: "utf8", env });
+        assert.deepEqual(JSON.parse(r.stdout), { ok: true, stopped: true, pid: oldWatcher.pid, wasRunning: true }, rel);
+        await exited;
+      } finally {
+        oldWatcher.kill();
+      }
     }
+    assert.equal(existsSync(path.join(home, ".grokbot-dispatcher")), false);
   });
 });
 

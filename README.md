@@ -17,7 +17,12 @@ Requires **Node 22+**. T3 Code must be running locally; the CLI reads `~/.t3/use
 
 **Data folder.** The tool keeps its own state (bot tokens, thread logs, sent logs, read positions, worktree claims and options, `notify.json`, takeover and the watcher's files) in `~/.grokbot-dispatcher`, or in the folder named by `GROKBOT_DISPATCHER_HOME` (a relative path is taken from your home folder). It only reads T3's own files in `~/.t3` (`userdata`, `caches`).
 
-**Moving from `t3bot`.** Versions before the rename kept that state in `~/.t3/bots`. This version doesn't read or change that folder, so a new install starts empty. An old watcher still running keeps working on the old folder, so stop it first: `t3bot watch --stop` before you update, or, once updated, `grokbot-dispatcher watch --stop` with `GROKBOT_DISPATCHER_WATCH_DIR` set to `~/.t3/bots` for that one command (in PowerShell: `$env:GROKBOT_DISPATCHER_WATCH_DIR = "~/.t3/bots"; grokbot-dispatcher watch --stop; Remove-Item Env:GROKBOT_DISPATCHER_WATCH_DIR`). To keep your state, then copy the files you want from `~/.t3/bots` to `~/.grokbot-dispatcher` before the first command; the `watch-dry-run` folder can come along too.
+**Moving from `t3bot`.** Versions before the rename kept that state in `~/.t3/bots`. This version doesn't read or change that folder, so a new install starts empty. To keep your state, move it by hand while your bots are idle (a bot command restarts the watcher; PowerShell shown):
+
+1. Stop the old watchers; they keep working on the old folder otherwise. Before you update, that's `t3bot watch --stop` (and `t3bot watch --stop --dry-run` if you used the dry run). Once updated, point `GROKBOT_DISPATCHER_WATCH_DIR` at the old folder for one command each: `$env:GROKBOT_DISPATCHER_WATCH_DIR = "~/.t3/bots"; grokbot-dispatcher watch --stop`, then the same with `"~/.t3/bots/watch-dry-run"`, then `Remove-Item Env:GROKBOT_DISPATCHER_WATCH_DIR`.
+2. If a command already ran after the update, it started a new watcher on the empty folder, which would write over what you copy: stop it with `grokbot-dispatcher watch --stop` (and `--dry-run`).
+3. Copy the files you want from `~/.t3/bots` to `~/.grokbot-dispatcher` (the `watch-dry-run` folder can come along too). The next command starts the watcher again.
+4. A copy doesn't keep the old files' user-only access. Restrict the bot tokens and `notify.json` again: `Get-ChildItem ~/.grokbot-dispatcher/*.token, ~/.grokbot-dispatcher/notify.json | ForEach-Object { icacls $_.FullName /inheritance:r /grant:r "$($env:USERNAME):F" }` (on macOS or Linux, `chmod 600` them).
 
 Environment variables are now `GROKBOT_DISPATCHER_*`; the old `T3BOT_*` names still work when the new one is unset (or empty).
 
