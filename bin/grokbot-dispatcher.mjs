@@ -157,7 +157,8 @@ async function main() {
   // An old watcher stopped here is replaced at once, whatever the command. `watch` (not --dry-run, which is
   // about the dry-run watcher) starts, runs or stops the real one itself; only its --status leaves that to this.
   const realWatch = cmd === "watch" && !flags["dry-run"];
-  const replacesOld = stoppedOld && (!realWatch || (flags.status && !flags.run && !flags.stop));
+  // Not from an isolated watch dir (a test setup): the watcher started there would be a dry run.
+  const replacesOld = stoppedOld && !envValue("WATCH_DIR") && (!realWatch || (flags.status && !flags.run && !flags.stop));
   if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();
 
   try {

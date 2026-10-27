@@ -345,6 +345,33 @@ describe("data dir migration from ~/.t3/bots", () => {
     assert.equal(statSync(h.to).isDirectory(), true);
   });
 
+  it("a data dir holding only OS folder metadata counts as empty", () => {
+    const h = legacyHome();
+    mkdirSync(h.to);
+    writeFileSync(path.join(h.to, ".DS_Store"), "x");
+    writeFileSync(path.join(h.to, "desktop.ini"), "x");
+    assert.equal(run(h).result.migrated, true);
+    assert.equal(readFileSync(path.join(h.to, "grok.token"), "utf8"), h.files["grok.token"]);
+  });
+
+  it("a data dir that is a link to nothing fails clearly", { skip: process.platform === "win32" }, () => {
+    const h = legacyHome();
+    symlinkSync(path.join(h.home, "not-there"), h.to);
+    assert.throws(() => run(h), /The data folder .* can't be used: it links to .*not-there, which doesn't exist/);
+  });
+
+  it("the migration's marker in the old watch.last.json is cleared once the move is done", () => {
+    const h = legacyHome(null, { pid: false });
+    const last = path.join(h.from, "watch.last.json");
+    writeFileSync(last, JSON.stringify({ ...PID_RECORD, stoppedBy: "grokbot-dispatcher-migration" }));
+    assert.equal(run(h).result.startWatcher, true);
+    assert.equal(JSON.parse(readFileSync(last, "utf8")).stoppedBy, undefined);
+    // Copying again later (README) doesn't restart a watcher the user stopped meanwhile.
+    rmSync(h.to, { recursive: true });
+    rmSync(path.join(h.from, MOVED_NOTE));
+    assert.equal(run(h).result.startWatcher, false);
+  });
+
   it("an old folder path that is a file holds no old data", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-migrate-file-"));
     mkdirSync(path.join(home, ".t3"));
@@ -664,7 +691,7 @@ describe("a watcher still running from ~/.t3/bots", () => {
     assert.ok(src.includes("stoppedOld = moved.startWatcher ?? false;"));
     // `watch` (not --dry-run) starts, runs or stops the real one itself; its --status leaves it to main.
     assert.ok(src.includes('const realWatch = cmd === "watch" && !flags["dry-run"];'));
-    assert.ok(src.includes("const replacesOld = stoppedOld && (!realWatch || (flags.status && !flags.run && !flags.stop));"));
+    assert.ok(src.includes('const replacesOld = stoppedOld && !envValue("WATCH_DIR") && (!realWatch || (flags.status && !flags.run && !flags.stop));'));
     assert.ok(src.includes("if (WATCHER_COMMANDS.has(cmd) || replacesOld) ensureWatcherRunning();"));
   });
 });
