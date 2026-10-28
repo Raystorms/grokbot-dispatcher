@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync as spawnSyncReal } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -51,14 +51,14 @@ describe("local branch checkout for launch", () => {
     const behind = planLocalBranchCheckout(target({ localSha: "c0", relation: "behind" }), "main");
     assert.deepEqual(behind.steps, [
       { cmd: "switch", args: ["feature/x"] },
-      { cmd: "merge", args: ["--ff-only", "c1"] },
+      { cmd: "merge", args: ["--ff-only", "c1"], branch: "feature/x" },
     ]);
     assert.equal(behind.fastForward, true);
   });
 
   it("plans only the fast-forward when the branch is checked out there already", () => {
     const plan = planLocalBranchCheckout(target({ localSha: "c0", relation: "behind", checkedOutAt: { path: "/Users/me/dev/myapp", clean: true } }), "feature/x");
-    assert.deepEqual(plan.steps, [{ cmd: "merge", args: ["--ff-only", "c1"] }]);
+    assert.deepEqual(plan.steps, [{ cmd: "merge", args: ["--ff-only", "c1"], branch: "feature/x" }]);
   });
 
   it("plans a tracking branch for one only on origin, and a branch with no upstream for a new one", () => {
@@ -192,7 +192,8 @@ function pushFromElsewhere(ctx, branch) {
   return git(other, "rev-parse", "HEAD");
 }
 
-const launchLocal = (repo, branchName, base) => prepareLocalBranchForLaunch({ repoPath: repo, branchName, base, token: null, projectId: null });
+const launchLocal = (repo, branchName, base, deps) =>
+  prepareLocalBranchForLaunch({ repoPath: repo, branchName, base, token: null, projectId: null }, deps);
 
 describe("launch --local --branch (real git)", () => {
   it("fast-forwards an existing local branch that is behind origin/<branch>", async () => {
@@ -216,6 +217,21 @@ describe("launch --local --branch (real git)", () => {
     const out = await launchLocal(ctx.repo, "main");
     assert.equal(out.fastForwarded, true);
     assert.equal(git(ctx.repo, "rev-parse", "HEAD"), pushed);
+  });
+
+  it("does not fast-forward a checkout that got changes while it was being fetched", async () => {
+    const ctx = setupRepo();
+    const before = git(ctx.repo, "rev-parse", "HEAD");
+    pushFromElsewhere(ctx, "main");
+    // Work appears in the checkout after the first clean check, during the fetch.
+    const spawnSync = (cmd, args, opts) => {
+      const r = spawnSyncReal(cmd, args, opts);
+      if (args[0] === "fetch") writeFileSync(path.join(ctx.repo, "wip.txt"), "work in progress\n");
+      return r;
+    };
+    await assert.rejects(launchLocal(ctx.repo, "main", undefined, { spawnSync }), (e) => e.code === "worktree-dirty");
+    assert.equal(git(ctx.repo, "rev-parse", "HEAD"), before);
+    assert.equal(readFileSync(path.join(ctx.repo, "wip.txt"), "utf8"), "work in progress\n");
   });
 
   it("keeps a branch with unpushed commits that has diverged from origin, and says so", async () => {

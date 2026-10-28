@@ -370,7 +370,10 @@ describe("fast-forward checks at the last moment (real git)", () => {
     const before = git(ctx.wt1, "rev-parse", "HEAD");
 
     git(ctx.wt1, "switch", "-q", "-c", "feature/other");
-    assert.throws(() => executeWorktreePlan(plan), /no longer on branch feature\/x \(now feature\/other\)/);
+    assert.throws(
+      () => executeWorktreePlan(plan),
+      (e) => e.code === "worktree-branch-mismatch" && e.worktreePath === ctx.wt1 && /now "feature\/other"/.test(e.message) && Boolean(e.hint),
+    );
     assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), before);
 
     git(ctx.wt1, "switch", "-q", "feature/x");
@@ -424,6 +427,23 @@ describe("listMergedBranches (real git)", () => {
 });
 
 describe("executeWorktreePlan cleanup after a failed worktree add (real git)", () => {
+  it("does not delete a branch another process made between the check and the add", () => {
+    const ctx = setupRepo();
+    const main = git(ctx.repo, "rev-parse", "origin/main");
+    const other = commitOnBranch(ctx.repo, "feat/race");
+    // What the plan saw: no feat/race. It appears (the commit above) before `add -b` runs.
+    let checks = 0;
+    const spawnSync = (cmd, args, opts) => {
+      if (args[0] === "rev-parse" && args.includes("refs/heads/feat/race") && checks++ === 0) return { status: 1, stdout: "", stderr: "" };
+      return execFileSyncResult(cmd, args, opts);
+    };
+    const plan = {
+      steps: [{ cmd: "worktree", args: ["add", "--no-track", "-b", "feat/race", ctx.wt1, main], cwd: ctx.repo, createdBranch: "feat/race", startSha: main }],
+    };
+    assert.throws(() => executeWorktreePlan(plan, { spawnSync }), (e) => /already exists/.test(e.message) && !/Removed branch/.test(e.message));
+    assert.equal(branchSha(ctx.repo, "feat/race"), other);
+  });
+
   it("does not delete an existing pushed branch that a stale plan asked to create with -b", () => {
     const ctx = setupRepo();
     const sha = commitOnBranch(ctx.repo, "feat/work");

@@ -110,6 +110,7 @@ describe("worktree safety", () => {
     assert.equal(atTarget.action, "create");
     assert.deepEqual(atTarget.steps.map((st) => st.args), [["add", atTarget.path, "feature/existing"]]);
     assert.equal(atTarget.steps[0].createdBranch, null);
+    assert.equal(atTarget.steps[0].startSha, undefined);
 
     const behind = planBotWorktree({ ...base, branchTarget: target({ branch: "feature/existing", localSha: "c0", relation: "behind" }) });
     assert.deepEqual(behind.steps.map((st) => [st.cmd, ...st.args]), [
@@ -151,6 +152,7 @@ describe("worktree safety", () => {
     });
     assert.deepEqual(plan.steps[0].args, ["add", "--track", "-b", "feature/pr-42", plan.path, "refs/remotes/origin/feature/pr-42"]);
     assert.equal(plan.steps[0].createdBranch, "feature/pr-42");
+    assert.equal(plan.steps[0].startSha, "c9");
     assert.equal(plan.base, "origin/feature/pr-42");
   });
 
@@ -324,12 +326,12 @@ describe("worktree safety", () => {
 
 describe("executeWorktreePlan worktree add cleanup", () => {
   /** Fake git where `worktree add` makes the branch (when `makesBranch`) and then fails. */
-  function fakeGit({ existsBefore, makesBranch }) {
+  function fakeGit({ existsBefore, makesBranch, sha = "c1" }) {
     const calls = [];
     let exists = existsBefore;
     const spawnSync = (cmd, args) => {
       calls.push(args);
-      if (args[0] === "rev-parse") return { status: exists ? 0 : 1, stdout: "", stderr: "" };
+      if (args[0] === "rev-parse") return { status: exists ? 0 : 1, stdout: exists ? `${sha}\n` : "", stderr: "" };
       if (args[0] === "worktree") {
         if (makesBranch) exists = true;
         return { status: 1, stdout: "", stderr: "fatal: already exists" };
@@ -345,6 +347,7 @@ describe("executeWorktreePlan worktree add cleanup", () => {
         args: ["add", "C:\\dev\\myrepo-wt-CoreBot-1", "-b", "feature/x", "origin/main"],
         cwd: "C:\\dev\\myrepo",
         createdBranch: "feature/x",
+        startSha: "c1",
       },
     ],
   };
@@ -362,6 +365,12 @@ describe("executeWorktreePlan worktree add cleanup", () => {
       () => executeWorktreePlan(plan, { spawnSync }),
       (e) => /worktree add failed/.test(e.message) && !/Removed branch|Could not remove/.test(e.message),
     );
+    assert.equal(deleted(calls), false);
+  });
+
+  it("never deletes a branch that appeared meanwhile at another commit", () => {
+    const { calls, spawnSync } = fakeGit({ existsBefore: false, makesBranch: true, sha: "c7" });
+    assert.throws(() => executeWorktreePlan(plan, { spawnSync }), (e) => !/Removed branch/.test(e.message));
     assert.equal(deleted(calls), false);
   });
 
