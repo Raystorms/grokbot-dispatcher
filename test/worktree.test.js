@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { planBotWorktree, isWorkingTreeClean, assertSafeToReuseWithDefault, canReuseExistingLocalBranch } from "../lib/worktree/plan.js";
-import { worktreeNamePrefix, listBotWorktrees, parseBotWorktreeDirName, nextWorktreeIndex } from "../lib/worktree/paths.js";
+import { worktreeNamePrefix, listBotWorktrees, parseBotWorktreeDirName, nextWorktreeIndex, normalizePathNative } from "../lib/worktree/paths.js";
 import { executeWorktreePlan } from "../lib/worktree/git-runner.js";
 
 const win = { caseInsensitive: true };
@@ -110,8 +110,8 @@ describe("worktree safety", () => {
     assert.equal(plan.steps[0].createdBranch, null);
   });
 
-  it("uses -b when local branch exists but is checked out elsewhere", () => {
-    const plan = planBotWorktree({
+  it("refuses a local branch that is checked out in another worktree instead of planning -b", () => {
+    const input = {
       repoPath: "C:\\dev\\myrepo",
       botName: "grok",
       branch: "feature/existing",
@@ -123,8 +123,72 @@ describe("worktree safety", () => {
       busyPaths: new Set(),
       checkedOutBranches: new Set(["feature/existing"]),
       localBranchInfo: { atDefault: true, merged: true },
-    });
-    assert.equal(plan.steps[0].args[2], "-b");
+    };
+    assert.throws(() => planBotWorktree(input), (e) => e.code === "worktree-branch-checked-out" && Boolean(e.hint));
+    // The user's own checkout (or another bot's worktree) is never offered as a --worktree-path.
+    const other = normalizePathNative("C:/dev/other-checkout");
+    input.worktreeLines = [{ path: other, branch: "refs/heads/feature/existing" }];
+    assert.throws(
+      () => planBotWorktree(input),
+      (e) => e.code === "worktree-branch-checked-out" && !e.hint.includes("--worktree-path") && e.hint.includes(other),
+    );
+    const own = normalizePathNative("C:/dev/myrepo-wt-grok-1");
+    input.worktreeLines = [{ path: own, branch: "refs/heads/feature/existing" }];
+    assert.throws(
+      () => planBotWorktree(input),
+      (e) => e.code === "worktree-branch-checked-out" && e.hint.includes(`--worktree-path ${own}`),
+    );
+    // A path with a space is quoted, so the copied flags name the whole path.
+    const spaced = normalizePathNative("C:/dev/my repo-wt-grok-1");
+    assert.throws(
+      () =>
+        planBotWorktree({
+          ...input,
+          repoPath: "C:\\dev\\my repo",
+          worktreeLines: [{ path: spaced, branch: "refs/heads/feature/existing" }],
+        }),
+      (e) => e.hint.includes(`--worktree-path '${spaced}' --branch feature/existing`),
+    );
+  });
+
+  it("refuses a local branch with commits of its own instead of planning -b", () => {
+    assert.throws(
+      () =>
+        planBotWorktree({
+          repoPath: "C:\\dev\\myrepo",
+          botName: "grok",
+          branch: "feature/work",
+          worktreeLines: [],
+          porcelain: {},
+          mergedBranches: {},
+          unpushedLog: {},
+          defaultBranch: "main",
+          busyPaths: new Set(),
+          localBranchInfo: { atDefault: false, merged: false },
+          remoteBranchExists: true,
+        }),
+      (e) => e.code === "worktree-branch-exists" && /origin\/main/.test(e.message),
+    );
+  });
+
+  it("refuses a branch that exists only on origin instead of rebuilding it from the default branch", () => {
+    assert.throws(
+      () =>
+        planBotWorktree({
+          repoPath: "C:\\dev\\myrepo",
+          botName: "grok",
+          branch: "feature/pr-42",
+          worktreeLines: [],
+          porcelain: {},
+          mergedBranches: {},
+          unpushedLog: {},
+          defaultBranch: "main",
+          busyPaths: new Set(),
+          localBranchInfo: null,
+          remoteBranchExists: true,
+        }),
+      (e) => e.code === "worktree-branch-exists" && e.hint.includes("origin/feature/pr-42"),
+    );
   });
 
   it("canReuseExistingLocalBranch requires not checked out and merged or at default", () => {
@@ -223,6 +287,25 @@ describe("worktree safety", () => {
     assert.ok(isWorkingTreeClean(""));
   });
 
+  it("reuses a free worktree for an existing merged local branch with switch, not switch -c", () => {
+    const wtPath = "D:\\Projects\\sample-app-wt-appbot-1";
+    const plan = planBotWorktree({
+      repoPath: "D:\\Projects\\Sample-app",
+      botName: "appbot",
+      branch: "fix/old",
+      worktreeLines: [{ path: wtPath, branch: "refs/heads/feature/old" }],
+      porcelain: { [wtPath]: "" },
+      mergedBranches: { [wtPath]: ["feature/old", "master"] },
+      unpushedLog: { [wtPath]: "" },
+      defaultBranch: "master",
+      busyPaths: new Set(),
+      localBranchInfo: { atDefault: false, merged: true },
+      pathOptions: win,
+    });
+    assert.equal(plan.action, "reuse");
+    assert.deepEqual(plan.steps.find((st) => st.cmd === "switch").args, ["fix/old"]);
+  });
+
   it("nextWorktreeIndex skips additional occupied slots", () => {
     assert.equal(nextWorktreeIndex([{ index: 1 }], [2]), 3);
     assert.equal(nextWorktreeIndex([], [1]), 2);
@@ -230,35 +313,51 @@ describe("worktree safety", () => {
 });
 
 describe("executeWorktreePlan worktree add cleanup", () => {
-  it("deletes branch created with -b when worktree add fails", () => {
+  /** Fake git where `worktree add` makes the branch (when `makesBranch`) and then fails. */
+  function fakeGit({ existsBefore, makesBranch }) {
     const calls = [];
-    const deps = {
-      spawnSync: (cmd, args, _opts) => {
-        calls.push({ cmd, args });
-        if (cmd === "git" && args[0] === "worktree") {
-          return { status: 1, stdout: "", stderr: "fatal: already exists" };
-        }
-        if (cmd === "git" && args[0] === "branch" && args[1] === "-d") {
-          return { status: 0, stdout: "", stderr: "" };
-        }
-        return { status: 0, stdout: "", stderr: "" };
+    let exists = existsBefore;
+    const spawnSync = (cmd, args) => {
+      calls.push(args);
+      if (args[0] === "rev-parse") return { status: exists ? 0 : 1, stdout: "", stderr: "" };
+      if (args[0] === "worktree") {
+        if (makesBranch) exists = true;
+        return { status: 1, stdout: "", stderr: "fatal: already exists" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    return { calls, spawnSync };
+  }
+  const plan = {
+    steps: [
+      {
+        cmd: "worktree",
+        args: ["add", "C:\\dev\\myrepo-wt-grok-1", "-b", "feature/x", "origin/main"],
+        cwd: "C:\\dev\\myrepo",
+        createdBranch: "feature/x",
       },
-    };
-    const plan = {
-      steps: [
-        {
-          cmd: "worktree",
-          args: ["add", "C:\\dev\\myrepo-wt-grok-1", "-b", "feature/x", "origin/main"],
-          cwd: "C:\\dev\\myrepo",
-          createdBranch: "feature/x",
-        },
-      ],
-    };
-    assert.throws(() => executeWorktreePlan(plan, deps), /worktree add failed/);
-    assert.ok(
-      calls.some(
-        (c) => c.cmd === "git" && c.args[0] === "branch" && c.args[1] === "-d" && c.args[2] === "feature/x",
-      ),
+    ],
+  };
+  const deleted = (calls) => calls.some((a) => a[0] === "branch" && a[1] === "-d" && a[2] === "feature/x");
+
+  it("deletes a branch this run's worktree add made before it failed", () => {
+    const { calls, spawnSync } = fakeGit({ existsBefore: false, makesBranch: true });
+    assert.throws(() => executeWorktreePlan(plan, { spawnSync }), /worktree add failed.*Removed branch feature\/x/);
+    assert.ok(deleted(calls));
+  });
+
+  it("never deletes a branch that existed before the step", () => {
+    const { calls, spawnSync } = fakeGit({ existsBefore: true, makesBranch: false });
+    assert.throws(
+      () => executeWorktreePlan(plan, { spawnSync }),
+      (e) => /worktree add failed/.test(e.message) && !/Removed branch|Could not remove/.test(e.message),
     );
+    assert.equal(deleted(calls), false);
+  });
+
+  it("deletes nothing when the failed add made no branch", () => {
+    const { calls, spawnSync } = fakeGit({ existsBefore: false, makesBranch: false });
+    assert.throws(() => executeWorktreePlan(plan, { spawnSync }), /worktree add failed/);
+    assert.equal(deleted(calls), false);
   });
 });
