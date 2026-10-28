@@ -11,9 +11,17 @@ import { fileURLToPath } from "node:url";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { planNotifications } from "../lib/watcher/core/planning.js";
 import { parseNotifyConfig } from "../lib/notify-config.js";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { resolveWakePolicy } from "../lib/wake/policy.js";
 import { cliEnv } from "./cli-env.js";
 import { THREAD_ID } from "./fixtures.js";
+
+/** What a restarted watcher reads: `state` written to a state file and read back through the store. */
+function restartState(state) {
+  const stateFile = path.join(mkdtempSync(path.join(tmpdir(), "gd-wake-state-")), "notify-state.json");
+  writeNotifyState(state, { stateFile });
+  return readNotifyState({ stateFile }).state;
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
@@ -50,12 +58,13 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
   const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   /** The state file as each write left it (gathered writes wait a minute: only the immediate ones land). */
   const writes = [];
+  const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
   const core = createWatcherCore({
     ...(wakeDefaults ? { wakeDefaults } : {}),
     state,
     persist: () => writes.push(JSON.parse(JSON.stringify(state))),
     persistCoalesceMs: 60_000,
-    readTracked: () => [{ bot: "CoreBot", threadId: THREAD_ID }],
+    readTracked: () => tracked,
     readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake } : {}) }),
     post: async (_e, payload) => {
       if (env.failPosts > 0) {
@@ -93,7 +102,7 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
     await core.evaluate();
   };
-  return { core, posts, logs, env, state, clock, timers, writes, show, start, nextSeq: () => ++seq };
+  return { core, posts, logs, env, state, clock, timers, writes, tracked, show, start, nextSeq: () => ++seq };
 }
 
 describe("wake policy: settings", () => {
@@ -435,7 +444,7 @@ describe("wake policy: review regressions (round 1)", () => {
     assert.equal(s.posts.length, 1);
     assert.equal(s.posts[0].foldedEnds.length, 1);
     // A crash right after: a new watcher starts from what was written, and the next turn's wake lists nothing.
-    const r = setup({ state: s.writes.at(-1), now: "2026-10-23T09:04:00.000Z" });
+    const r = setup({ state: restartState(s.writes.at(-1)), now: "2026-10-23T09:04:00.000Z" });
     await r.start(running(3, "2026-10-23T09:04:00.000Z"));
     await r.show("2026-10-23T09:05:00.000Z", completed(3, "2026-10-23T09:04:00.000Z", "2026-10-23T09:05:00.000Z"));
     await r.show("2026-10-23T09:05:46.000Z", completed(3, "2026-10-23T09:04:00.000Z", "2026-10-23T09:05:00.000Z"));
@@ -483,7 +492,7 @@ describe("wake policy: review regressions (round 2)", () => {
     await s.show("2026-10-23T09:01:10.000Z", queued2);
     // The watcher stops (flushing what it gathered) and a new one starts while run 2 is still queued.
     s.core.flushPersist();
-    const r = setup({ state: s.writes.at(-1), now: "2026-10-23T09:01:20.000Z" });
+    const r = setup({ state: restartState(s.writes.at(-1)), now: "2026-10-23T09:01:20.000Z" });
     await r.start(queued2);
     await r.show("2026-10-23T09:01:46.000Z", queued2);
     assert.deepEqual(r.posts.map((p) => [p.status, p.at]), [["completed", "2026-10-23T09:01:00.000Z"]]);
@@ -498,5 +507,31 @@ describe("wake policy: review regressions (round 2)", () => {
     await s.show("2026-10-23T09:04:00.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
     await s.show("2026-10-23T09:04:46.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
     assert.deepEqual(s.posts.map((p) => [p.status, p.foldedEnds]), [["completed", [{ status: "completed", runId: run(1), at: "2026-10-23T09:01:00.000Z" }]]]);
+  });
+});
+
+describe("wake policy: review regressions (round 3)", () => {
+  it("folded ends not yet told survive a restart (read back through the state store)", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z"));
+    await s.show("2026-10-23T09:01:30.000Z", running(2, "2026-10-23T09:01:30.000Z"));
+    s.core.flushPersist();
+    const r = setup({ state: restartState(s.writes.at(-1)), now: "2026-10-23T09:02:00.000Z" });
+    await r.start(running(2, "2026-10-23T09:01:30.000Z"));
+    await r.show("2026-10-23T09:03:00.000Z", completed(2, "2026-10-23T09:01:30.000Z", "2026-10-23T09:03:00.000Z"));
+    await r.show("2026-10-23T09:03:46.000Z", completed(2, "2026-10-23T09:01:30.000Z", "2026-10-23T09:03:00.000Z"));
+    assert.deepEqual(r.posts.map((p) => [p.status, p.foldedEnds]), [["completed", [{ status: "completed", runId: run(1), at: "2026-10-23T09:01:00.000Z" }]]]);
+  });
+
+  it("a settling wake for a thread no longer tracked is dropped, not sent", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z"));
+    const queued = shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null });
+    await s.show("2026-10-23T09:01:10.000Z", queued);
+    s.tracked.length = 0;
+    await s.show("2026-10-23T09:01:46.000Z", queued);
+    assert.deepEqual(s.posts, []);
   });
 });
