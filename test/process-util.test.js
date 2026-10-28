@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isPidAlive, killOnProcessExit } from "../lib/process-util.js";
-import { beginWait, sentByThread } from "../lib/sent-log.js";
+import { beginWait, sentByThread } from "../lib/state/sent-log.js";
 
 function deadPid() {
   return spawnSync(process.execPath, ["-e", ""]).pid;

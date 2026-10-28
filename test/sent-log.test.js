@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readSentLog, recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/sent-log.js";
+import { readSentLog, recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { buildLaunchPayload } from "../lib/backend/t3/launch.js";
 
 describe("sent log", () => {

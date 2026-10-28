@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
 import { codeDirs, codeStamp, killTrayOf, readPidFile, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
-import { readSettings } from "../lib/settings.js";
+import { readSettings } from "../lib/state/settings.js";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
 

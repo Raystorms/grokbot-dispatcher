@@ -4,8 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSyn
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { launchSetupUi, pingSetupUi, readSetupUiRecord, runSetupUiServer, stopSetupUi, withLaunchLock } from "../lib/setup-ui/launch.js";
-import { readNotifyConfig } from "../lib/notify-config.js";
+import { launchSetupUi, pingSetupUi, runSetupUiServer, stopSetupUi, withLaunchLock } from "../lib/setup-ui/launch.js";
+import { readSetupUiRecord } from "../lib/state/setup-ui-store.js";
+import { readNotifyConfig } from "../lib/state/notify-config.js";
 import { isPidAlive } from "../lib/process-util.js";
 import { cliEnv } from "./cli-env.js";
 import { BIN, WEBHOOK_URL, makeKey, fakeClock, cookiesFrom, firstLine, waitFor, runCli } from "./setup-ui-helpers.js";

@@ -9,7 +9,7 @@ import {
   claimedWorktreePaths,
   pruneExpiredClaims,
   WORKTREE_CLAIM_TTL_MS,
-} from "../lib/worktree-claims.js";
+} from "../lib/state/worktree-claims.js";
 import { planBotWorktree } from "../lib/worktree/plan.js";
 
 describe("worktree claims", () => {
