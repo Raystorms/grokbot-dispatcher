@@ -26,7 +26,7 @@ const shell = (o = {}) => ({
 });
 
 /** A core on a fake clock; `later` timers run on `tick`. */
-function setup({ state, nowMs = Date.parse(at(MIN)), previousSeenAt, fetchProjection } = {}) {
+function setup({ state, nowMs = Date.parse(at(MIN)), previousSeenAt, fetchProjection, lastReadAt } = {}) {
   const clock = { now: nowMs };
   const posts = [];
   const logs = [];
@@ -48,6 +48,7 @@ function setup({ state, nowMs = Date.parse(at(MIN)), previousSeenAt, fetchProjec
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     stallMs: 20 * MIN,
     ...(previousSeenAt !== undefined ? { previousSeenAt } : {}),
+    ...(lastReadAt ? { lastReadAt } : {}),
     ...(fetchProjection
       ? {
           fetchProjection,
@@ -86,12 +87,14 @@ describe("single wake: planNotifications", () => {
   const plan = (thread, woken) =>
     planNotifications({ tracked, liveById: new Map([["th_1", thread]]), state: { threads: {} }, baseline: false, isConfigured: () => true, nowIso: at(MIN), woken });
 
-  it("records a wake this watcher already sent as a duplicate instead of sending it", () => {
-    const sent = new Set([`th_1|${wakeId("completed:run_1", "completed")}`]);
-    const out = plan(shell({ id: "th_1" }), (threadId, key, status) => sent.has(`${threadId}|${wakeId(key, status)}`));
+  it("records a wake this watcher already sent as a duplicate, with when it went out, instead of sending it", () => {
+    const sent = new Map([[`th_1|${wakeId("completed:run_1", "completed")}`, at(30_000)]]);
+    const out = plan(shell({ id: "th_1" }), (threadId, key, status) => sent.get(`${threadId}|${wakeId(key, status)}`) ?? null);
     assert.deepEqual(out.send, []);
     assert.equal(out.record.th_1.outcome, "duplicate");
     assert.equal(out.record.th_1.key, "completed:run_1");
+    assert.equal(out.record.th_1.sentAt, at(30_000));
+    assert.equal(out.record.th_1.payload.status, "completed");
   });
 
   it("tells a run's wakes apart by status: a limit wake is not its run's plain failed one", () => {
@@ -99,14 +102,15 @@ describe("single wake: planNotifications", () => {
     assert.notEqual(wakeId("completed:run_1", "completed"), wakeId("completed:run_2", "completed"));
     assert.notEqual(wakeId("job-running:run_1#1", "job-running"), wakeId("job-running:run_1#2", "job-running"), "one per cap length");
     const limited = shell({ id: "th_1", status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: at(60 * MIN) });
-    const out = plan(limited, (_t, key, status) => wakeId(key, status) === wakeId("failed:run_1", "failed"));
+    const out = plan(limited, (_t, key, status) => (wakeId(key, status) === wakeId("failed:run_1", "failed") ? at(0) : null));
     assert.deepEqual(out.send.map((s) => s.payload.status), ["limit"]);
   });
 });
 
 describe("single wake: the watcher core", () => {
-  it("a run's end that comes back after a question on it is recorded, logged once, and not sent again", async () => {
-    const s = setup();
+  /** The completed wake goes out, then a question on the same run, then the run's end shows again. */
+  async function endQuestionEnd(opts) {
+    const s = setup(opts);
     s.core.applyHttpSnapshot({ threads: [shell()] });
     await s.run();
     s.core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: at(MIN) } }) }]);
@@ -115,11 +119,28 @@ describe("single wake: the watcher core", () => {
     s.core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell() }]);
     await s.run();
     await s.run();
+    return s;
+  }
+
+  it("a run's end that comes back after a question on it is recorded, logged once, and not sent again", async () => {
+    const s = await endQuestionEnd();
     assert.deepEqual(s.posts.map((p) => p.status), ["completed", "question-pending"]);
     assert.equal(s.state.threads.a.key, "completed:run_1");
     assert.equal(s.state.threads.a.outcome, "duplicate");
+    assert.equal(s.state.threads.a.sentAt, at(MIN), "when the completed wake went out");
     const blocked = s.logs.filter((l) => l.event === "duplicate-wake-blocked");
     assert.deepEqual(blocked.map((l) => [l.threadId, l.status, l.key]), [["a", "completed", "completed:run_1"]]);
+  });
+
+  it("that wake is still re-sent while the bot has not read the thread since it went out, and not once it has", async () => {
+    const unread = await endQuestionEnd();
+    await unread.tick(RESEND_FIRST_MS);
+    await unread.run();
+    assert.deepEqual(unread.posts.map((p) => [p.status, p.resend]), [["completed", undefined], ["question-pending", undefined], ["completed", 1]]);
+    const read = await endQuestionEnd({ lastReadAt: () => at(MIN + 30_000) });
+    await read.tick(RESEND_FIRST_MS);
+    await read.run();
+    assert.deepEqual(read.posts.map((p) => p.status), ["completed", "question-pending"]);
   });
 
   it("still re-sends a wake the bot has not read, and wakes for the next run", async () => {
