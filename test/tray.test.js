@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
-import { codeDirs, codeStamp, killTrayOf, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
+import { codeDirs, codeStamp, killTrayOf, readPidFile, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
 import { readSettings } from "../lib/settings.js";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
@@ -272,7 +272,7 @@ describe("watch --status tray field", () => {
       const r = stopWatcher({ pidFile, lastFile: path.join(dir, "watch.last.json"), onlyPid: process.pid });
       assert.equal(r.notOwner, true);
       assert.equal(r.pid, successor.pid);
-      assert.deepEqual(JSON.parse(readFileSync(pidFile, "utf8")), successor);
+      assert.deepEqual(readPidFile({ pidFile }), successor);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

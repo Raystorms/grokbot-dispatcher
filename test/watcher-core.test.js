@@ -10,6 +10,7 @@ import { formatLogLine, LOG_KEEP, makeLogger } from "../lib/watcher/logger.js";
 import { isReplaceableBy, makeStatusWriter, readPidFile } from "../lib/watcher/supervisor.js";
 import { THREAD_ID } from "./fixtures.js";
 import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
+import { readNotifyState } from "../lib/state/notify-state-store.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const BEFORE = "2026-10-21T06:00:00.000Z";
@@ -474,7 +475,7 @@ describe("watcher core: state-file writes", () => {
     const exited = new Promise((r) => child.on("exit", (code, signal) => r(signal)));
     child.kill("SIGTERM");
     assert.equal(await exited, "SIGTERM", "it still dies of the signal");
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).createdAt, T0);
+    assert.equal(readNotifyState({ stateFile: file }).state.createdAt, T0);
   });
 
   it("flushPersist writes what is pending at once (the watcher's exit)", async () => {

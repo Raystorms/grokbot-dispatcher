@@ -153,6 +153,7 @@ describe("default connector: grokbot", () => {
     const deps = { configFile: path.join(dir, "notify.json"), secureSecretFile: () => {} };
     const out = setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Bearer k" }, deps);
     assert.deepEqual(out, { bot: "CoreBot", configured: true, urlHost: "hooks.example", header: "Authorization", keySet: true });
+    // Raw read on purpose: the reader fills in the default type, so only the file shows that none was saved.
     assert.deepEqual(JSON.parse(readFileSync(deps.configFile, "utf8")).bots.CoreBot, { url: "https://hooks.example/a", key: "Bearer k", header: "Authorization" });
   });
 

@@ -65,10 +65,10 @@ export const ALLOWLIST = [
   // Made-up secrets the redaction tests check are hidden.
   { rule: "bearer", file: "test/limit-risk-attention.test.js", text: "Bearer abcdefghijklmnopqrstuvwxyz0123456789" },
   { rule: "api-key", file: "test/robustness.test.js", text: "sk-ant-api03-AbCdEfGh1234567890XyZ" },
-  { rule: "api-key", file: "test/wake-stall-result.test.js", text: "sk-live-abcdefghijklmnopqrstuvwxyz0123" },
-  { rule: "bearer", file: "test/wake-stall-result.test.js", text: "Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123" },
-  { rule: "private-key", file: "test/wake-stall-result.test.js", text: "-----BEGIN RSA PRIVATE KEY-----" },
-  { rule: "private-key", file: "test/wake-stall-result.test.js", text: "-----BEGIN PRIVATE KEY-----" },
+  { rule: "api-key", file: "test/wake-result.test.js", text: "sk-live-abcdefghijklmnopqrstuvwxyz0123" },
+  { rule: "bearer", file: "test/wake-result.test.js", text: "Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123" },
+  { rule: "private-key", file: "test/wake-result.test.js", text: "-----BEGIN RSA PRIVATE KEY-----" },
+  { rule: "private-key", file: "test/wake-result.test.js", text: "-----BEGIN PRIVATE KEY-----" },
   { rule: "bearer", file: "test/watcher-core.test.js", text: "Bearer abcdefghijklmnopqrstuvwxyz0123" },
-  { rule: "api-key", file: "test/watcher-job-hold.test.js", text: "sk-live-0123456789abcdefghij" },
+  { rule: "api-key", file: "test/worktree-jobs.test.js", text: "sk-live-0123456789abcdefghij" },
 ];

@@ -56,6 +56,7 @@ describe("notify config", () => {
 
   it("set accepts the full header line or the bare value and saves the same key", () => {
     const deps = tmpDeps();
+    // Raw reads on purpose: readNotifyConfig strips the prefix on load too, so only the file shows what set saved.
     setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Authorization: Bearer topsecret" }, deps);
     assert.equal(JSON.parse(readFileSync(deps.configFile, "utf8")).bots.CoreBot.key, "Bearer topsecret");
     setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Bearer topsecret" }, deps);
@@ -110,8 +111,8 @@ describe("notify config", () => {
     assert.ok(!JSON.stringify(out).includes("topsecret"));
     assert.ok(!JSON.stringify(out).includes("secret-path"));
     setBotNotifyConfig("corebot", { url: "https://hooks.example/2", key: "k2", header: "X-Key" }, deps);
-    const raw = JSON.parse(readFileSync(deps.configFile, "utf8"));
-    assert.deepEqual(Object.keys(raw.bots), ["CoreBot"]);
+    // Raw read on purpose: the reader drops unusable entries, so only the file shows no second key was written.
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(deps.configFile, "utf8")).bots), ["CoreBot"]);
     assert.equal(readNotifyConfig(deps).bots.CoreBot.header, "X-Key");
     assert.equal(removeBotNotifyConfig("COREBOT", deps), true);
     assert.deepEqual(readNotifyConfig(deps).bots, {});
