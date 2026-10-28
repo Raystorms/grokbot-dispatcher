@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore } from "../lib/watcher-core.js";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import {
   pauseDispatchMode,

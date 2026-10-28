@@ -14,7 +14,7 @@ import {
   RESULT_TEXT_MAX,
   RESULT_TEXT_MAX_BYTES,
 } from "../lib/wake-result.js";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
+import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 
 const T_DONE = "2026-10-21T08:00:00.000Z";
 const at = (ms) => new Date(Date.parse(T_DONE) + ms).toISOString();

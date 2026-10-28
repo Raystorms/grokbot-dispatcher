@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
+import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { setLimitAutoResume } from "../lib/usage-limit.js";
 import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/limit-resume.js";
