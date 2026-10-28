@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
-import { codeStamp, killTrayOf, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher.js";
+import { codeDirs, codeStamp, killTrayOf, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
 import { readSettings } from "../lib/settings.js";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
@@ -302,6 +302,28 @@ describe("watch --status tray field", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("codeDirs", () => {
+  it("covers lib itself, the folders under it and bin", () => {
+    const lib = path.join(HERE, "..", "lib");
+    const dirs = codeDirs().map((d) => path.resolve(d));
+    for (const d of [lib, path.join(lib, "watcher"), path.join(lib, "tray"), path.dirname(BIN)]) assert.ok(dirs.includes(path.resolve(d)), d);
+  });
+
+  it("a stamp over them moves when a file directly in lib changes", () => {
+    assert.ok(codeStamp() >= Math.round(statSync(path.join(HERE, "..", "lib", "paths.js")).mtimeMs));
+  });
+});
+
+describe("spawnWatcherDetached", () => {
+  it("starts the CLI's bin with watch --run", () => {
+    let call;
+    spawnWatcherDetached({ dryRun: true, spawn: (cmd, args, opts) => ((call = { cmd, args, opts }), { pid: 4242, unref: () => {} }) });
+    assert.equal(call.cmd, process.execPath);
+    assert.deepEqual(call.args, [path.resolve(BIN), "watch", "--run", "--dry-run"]);
+    assert.ok(existsSync(call.args[0]));
   });
 });
 

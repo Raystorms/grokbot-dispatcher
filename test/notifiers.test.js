@@ -10,7 +10,7 @@ import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registe
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
 import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake-format.js";
 import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher-core.js";
-import { codeDirs } from "../lib/watcher.js";
+import { codeDirs } from "../lib/watcher/supervisor.js";
 import { runNotifyCommand } from "../lib/cli/commands/notify.js";
 import { withHome } from "./cli-env.js";
 

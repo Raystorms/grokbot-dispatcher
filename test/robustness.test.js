@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/sent-log.js";
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
-import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher.js";
+import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher/supervisor.js";
 import { redactSecrets } from "../lib/output.js";
 import { rpcFailureError } from "../lib/ws-rpc.js";
 import { getShellSnapshot } from "../lib/t3-client.js";

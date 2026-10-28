@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { KNOWN_ERROR_CODES } from "../lib/output.js";
-import { watchReport } from "../lib/watcher.js";
+import { watchReport } from "../lib/watcher/supervisor.js";
 import { cliEnv } from "./cli-env.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
