@@ -8,7 +8,7 @@ import {
   resolveBusyWorktreePaths,
   worktreeHoldVerdict,
 } from "../lib/worktree/busy.js";
-import { normalizePathNative } from "../lib/worktree/plan.js";
+import { normalizePathNative } from "../lib/worktree/paths.js";
 
 function writeThreadLog(file, threads) {
   mkdirSync(join(file, ".."), { recursive: true });
