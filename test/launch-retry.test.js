@@ -174,12 +174,12 @@ describe("a launch that fails after grokbot-dispatcher prepared a worktree", () 
   });
 
   it("after a lost launch answer, finds the thread T3 created on the worktree, not an older one", async () => {
-    const wt = "C:\\dev\\game-wt-grok-1";
+    const wt = "C:\\dev\\game-wt-CoreBot-1";
     const shell = {
       threads: [
         { id: "old", worktreePath: wt, settledAt: "2026-10-01T00:00:00Z" },
-        { id: "other", worktreePath: "C:\\dev\\game-wt-grok-2" },
-        { id: "new", worktreePath: "c:/dev/GAME-wt-grok-1/" },
+        { id: "other", worktreePath: "C:\\dev\\game-wt-CoreBot-2" },
+        { id: "new", worktreePath: "c:/dev/GAME-wt-CoreBot-1/" },
       ],
     };
     const found = await findThreadFromLostLaunch(
@@ -281,83 +281,132 @@ describe("an RPC whose answer is lost after it was sent", () => {
   });
 });
 
-const WT1 = "C:\\dev\\game-wt-grok-1";
-const WT2 = "C:\\dev\\game-wt-grok-2";
+const WT1 = "C:\\dev\\game-wt-CoreBot-1";
+const WT2 = "C:\\dev\\game-wt-CoreBot-2";
 
-/** WT1 was just prepared by this bot on feature/x (claimed, no commits, dirty from LFS binaries). */
-function resumeInput(overrides = {}) {
+/** WT1 was prepared by this bot on feature/x (claimed, at origin/main, dirty from LFS binaries). */
+function resumeInput(overrides = {}, targetOverrides = {}) {
   return {
     repoPath: "C:\\dev\\game",
-    botName: "grok",
+    botName: "CoreBot",
     branch: "feature/x",
+    branchTarget: {
+      branch: "feature/x",
+      target: "origin/main",
+      targetSha: "c1",
+      explicitBase: false,
+      localSha: "c1",
+      remoteRef: null,
+      remoteSha: null,
+      relation: "equal",
+      checkedOutAt: { path: WT1, clean: null },
+      ...targetOverrides,
+    },
     worktreeLines: [
       { path: "C:\\dev\\game", branch: "refs/heads/main" },
       { path: WT1, branch: "refs/heads/feature/x" },
     ],
-    porcelain: { [WT1]: " M Assets/Big.fbx\n M Assets/Tex.png\n" },
-    mergedBranches: { [WT1]: ["feature/x", "main"] },
-    branchAncestorMerged: { [WT1]: true },
-    unpushedLog: { [WT1]: "" },
+    porcelain: {},
+    mergedBranches: {},
+    unpushedLog: {},
     defaultBranch: "main",
     busyPaths: new Set([WT1]),
-    pathReasons: new Map([[WT1, "active 30-minute worktree claim"]]),
-    claimedPaths: new Set([WT1]),
-    threadPaths: new Set(),
+    heldPaths: new Set(),
     threadsChecked: true,
-    checkedOutBranches: new Set(["main", "feature/x"]),
-    localBranchInfo: { atDefault: true, merged: true },
+    pathReasons: new Map([[WT1, "active 30-minute worktree claim"]]),
     pathOptions: { caseInsensitive: true },
     ...overrides,
   };
 }
 
-describe("retrying worktree preparation for the same branch", () => {
-  it("reuses the bot's own claimed worktree on that branch as it is, even with modified files", () => {
+describe("asking again for a branch this bot's worktree has checked out", () => {
+  it("resumes it as it is, even with modified files and only a claim on it", () => {
     const plan = planBotWorktree(resumeInput());
     assert.equal(plan.action, "resume");
     assert.equal(plan.path, WT1);
     assert.equal(plan.branch, "feature/x");
     assert.deepEqual(plan.steps, []);
+    assert.equal(plan.fastForward, false);
   });
 
   it("matches the worktree path case-insensitively on Windows", () => {
-    const plan = planBotWorktree(resumeInput({ claimedPaths: new Set([WT1.toUpperCase()]) }));
+    const plan = planBotWorktree(resumeInput({}, { checkedOutAt: { path: WT1.toUpperCase(), clean: null } }));
     assert.equal(plan.action, "resume");
   });
 
-  for (const [name, overrides] of [
-    ["commits beyond origin/main", { unpushedLog: { [WT1]: "abc1234 work\n" } }],
-    ["a T3 thread points at it", { threadPaths: new Set([WT1]) }],
-    ["T3's thread list could not be read", { threadsChecked: false }],
-    ["it is not claimed by this bot", { claimedPaths: new Set() }],
-    ["a different branch was asked for", { branch: "feature/y" }],
-    ["it is skip-LFS and this request is not", { skipLfsByPath: { [WT1]: true } }],
+  for (const [name, overrides, targetOverrides] of [
+    ["its claim has expired", { busyPaths: new Set(), pathReasons: new Map() }, {}],
+    ["it has commits of its own", {}, { localSha: "c2", relation: "ahead" }],
+    ["a settled thread points at it", {}, {}],
   ]) {
-    it(`does not reuse it when ${name}`, () => {
-      let plan;
-      try {
-        plan = planBotWorktree(resumeInput(overrides));
-      } catch (e) {
-        // The branch is still checked out in WT1, so a second worktree for it is refused, not planned with -b.
-        assert.equal(e.code, "worktree-branch-busy");
-        return;
-      }
-      assert.notEqual(plan.action, "resume");
-      assert.notEqual(plan.path, WT1);
+    it(`resumes it when ${name}`, () => {
+      assert.equal(planBotWorktree(resumeInput(overrides, targetOverrides)).action, "resume");
     });
   }
 
-  it("keeps the skip-LFS mark of a skip-LFS worktree on a skip-LFS retry", () => {
+  it("fast-forwards it when it is behind and clean", () => {
+    const plan = planBotWorktree(resumeInput({}, { localSha: "c0", relation: "behind", checkedOutAt: { path: WT1, clean: true } }));
+    assert.equal(plan.action, "resume");
+    assert.deepEqual(plan.steps, [{ cmd: "merge", args: ["--ff-only", "c1"], cwd: WT1, branch: "feature/x" }]);
+    assert.equal(plan.fastForward, true);
+  });
+
+  it("refuses with worktree-dirty when it is behind and has uncommitted changes", () => {
+    assert.throws(
+      () => planBotWorktree(resumeInput({}, { localSha: "c0", relation: "behind", checkedOutAt: { path: WT1, clean: false } })),
+      (e) => e.code === "worktree-dirty" && e.worktreePath === WT1 && /--worktree-path/.test(e.hint) && /Nothing was changed/.test(e.hint),
+    );
+  });
+
+  it("keeps a diverged branch as it is (baseIgnored), unless --base was given", () => {
+    const plan = planBotWorktree(resumeInput({}, { localSha: "c2", relation: "diverged" }));
+    assert.equal(plan.action, "resume");
+    assert.deepEqual(plan.steps, []);
+    assert.match(plan.baseIgnoredReason, /origin\/main/);
+    assert.throws(
+      () => planBotWorktree(resumeInput({}, { localSha: "c2", relation: "diverged", explicitBase: true, target: "origin/release" })),
+      (e) => e.code === "worktree-not-fast-forward" && e.worktreePath === WT1,
+    );
+  });
+
+  it("refuses with worktree-branch-busy when a thread holds it", () => {
+    assert.throws(
+      () =>
+        planBotWorktree(
+          resumeInput({ heldPaths: new Set([WT1]), pathReasons: new Map([[WT1, "thread th_1 has an active run (running)"]]) }),
+        ),
+      (e) => e.code === "worktree-branch-busy" && /feature\/x/.test(e.message) && /th_1/.test(e.message) && /--branch/.test(e.hint),
+    );
+  });
+
+  it("refuses with worktree-branch-busy when the threads could not be read", () => {
+    assert.throws(
+      () => planBotWorktree(resumeInput({ threadsChecked: false })),
+      (e) => e.code === "worktree-branch-busy" && /could not be checked/.test(e.message),
+    );
+  });
+
+  it("refuses a skip-LFS worktree to a normal request, and keeps the mark on a skip-LFS one", () => {
+    assert.throws(
+      () => planBotWorktree(resumeInput({ skipLfsByPath: { [WT1]: true } })),
+      (e) => e.code === "worktree-branch-checked-out" && /--skip-lfs/.test(e.hint),
+    );
     const plan = planBotWorktree(resumeInput({ skipLfs: true, skipLfsByPath: { [WT1]: true } }));
     assert.equal(plan.action, "resume");
     assert.equal(plan.skipLfs, true);
   });
 
-  it("a non-resumable case refuses a second worktree for the branch instead of planning -b", () => {
-    assert.throws(
-      () => planBotWorktree(resumeInput({ threadPaths: new Set([WT1]) })),
-      (e) => e.code === "worktree-branch-busy" && /feature\/x/.test(e.message) && /--branch/.test(e.hint),
-    );
+  it("says so when a --skip-lfs request resumes a worktree that has its LFS content", () => {
+    const plan = planBotWorktree(resumeInput({ skipLfs: true }));
+    assert.equal(plan.action, "resume");
+    assert.equal(plan.skipLfs, false);
+    assert.equal(plan.skipLfsIgnored, true);
+  });
+
+  it("a different branch is planned elsewhere, never in it", () => {
+    const plan = planBotWorktree(resumeInput({ branch: "feature/y" }, { branch: "feature/y", localSha: null, relation: null, checkedOutAt: null }));
+    assert.notEqual(plan.action, "resume");
+    assert.notEqual(plan.path, WT1);
   });
 });
 
@@ -374,30 +423,41 @@ describe("what holds a worktree", () => {
     };
   }
 
-  it("separates this bot's claims from paths T3 threads point at, settled ones included", async () => {
+  it("holds a path for a thread that is not settled, not for this bot's own claim or a settled thread", async () => {
     const out = await resolveBusyWorktreePaths(
-      "grok",
-      setup([{ id: "t2", worktreePath: WT2, status: "idle", settledAt: "2026-10-01T00:00:00Z" }]),
+      "CoreBot",
+      setup([
+        { id: "th_2", worktreePath: WT2, status: "idle", settledAt: "2026-10-01T00:00:00Z" },
+        { id: "th_3", worktreePath: "C:\\dev\\game-wt-CoreBot-3", status: "idle" },
+      ]),
     );
-    assert.deepEqual([...out.claimedPaths], [WT1]);
-    assert.deepEqual([...out.threadPaths], [WT2]);
-    assert.equal(out.threadsChecked, true);
+    assert.equal(out.busyPaths.has(WT1), true);
+    assert.equal(out.heldPaths.has(WT1), false);
     assert.equal(out.busyPaths.has(WT2), false);
+    assert.equal(out.heldPaths.has(WT2), false);
+    assert.equal(out.heldPaths.has("C:\\dev\\game-wt-CoreBot-3"), true);
+    assert.equal(out.threadsChecked, true);
   });
 
-  it("a claimed path a thread also points at is in both", async () => {
-    const out = await resolveBusyWorktreePaths("grok", setup([{ id: "t1", worktreePath: WT1, status: "running", activeRunId: "r" }]));
-    assert.equal(out.claimedPaths.has(WT1), true);
-    assert.equal(out.threadPaths.has(WT1), true);
+  it("a claimed path a running thread points at is held, with the thread's reason", async () => {
+    const out = await resolveBusyWorktreePaths("CoreBot", setup([{ id: "th_1", worktreePath: WT1, status: "running", activeRunId: "r" }]));
+    assert.equal(out.heldPaths.has(WT1), true);
+    assert.match(out.pathReasons.get(WT1), /th_1 has an active run/);
   });
 
-  it("threads are unchecked without T3", async () => {
+  it("without T3, every path this bot logged a thread on is held", async () => {
     const deps = setup([]);
+    writeFileSync(deps.threadLogFile, JSON.stringify({ threads: [{ threadId: "th_1", worktreePath: WT2 }] }));
     deps.getShellSnapshot = async () => {
       throw new Error("down");
     };
-    assert.equal((await resolveBusyWorktreePaths("grok", deps)).threadsChecked, false);
-    assert.equal((await resolveBusyWorktreePaths("grok", { ...deps, token: null })).threadsChecked, false);
+    for (const d of [deps, { ...deps, token: null }]) {
+      const out = await resolveBusyWorktreePaths("CoreBot", d);
+      assert.equal(out.t3Reachable, false);
+      assert.equal(out.threadsChecked, false);
+      assert.equal(out.heldPaths.has(WT2), true);
+      assert.equal(out.heldPaths.has(WT1), false);
+    }
   });
 });
 
@@ -459,7 +519,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
     writeFileSync(path.join(home, ".grokbot-dispatcher", "t3-shared.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
     const env = cliEnv(home);
     const args = [
-      "launch", "--bot", "grok", "--project", "game", "--instance", "codex", "--model", "m1",
+      "launch", "--bot", "CoreBot", "--project", "game", "--instance", "codex", "--model", "m1",
       "--title", "t", "--prompt", "p", "--worktree", "--repo-path", repo, "--branch", "feature/x",
     ];
 
@@ -468,7 +528,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(first.code, 1, first.stdout + first.stderr);
       assert.equal(first.json.ok, false);
       const wtPath = first.json.worktreePath;
-      assert.equal(real(wtPath), real(path.join(root, "game-wt-grok-1")));
+      assert.equal(real(wtPath), real(path.join(root, "game-wt-CoreBot-1")));
       assert.equal(first.json.branch, "feature/x");
       assert.equal(first.json.retry, `--worktree --worktree-path ${wtPath} --branch feature/x`);
       assert.match(first.json.error, /ticket unavailable/);
@@ -487,15 +547,53 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(readFileSync(path.join(wtPath, "Big.fbx"), "utf8"), "binary changed by checkout\n");
       assert.equal(git(repo, "worktree", "list").split("\n").length, 2);
 
-      // Once a T3 thread points at the worktree, the same command refuses as before.
-      threads = [{ id: "th1", worktreePath: wtPath, status: "idle", settledAt: "2026-10-01T00:00:00Z" }];
+      // A settled thread on the worktree has let it go: the same command still resumes it.
+      threads = [{ id: "th_1", worktreePath: wtPath, status: "idle", settledAt: "2026-10-01T00:00:00Z" }];
+      const afterSettled = await runCli(args, env);
+      assert.match(afterSettled.json.error, /ticket unavailable/);
+      assert.equal(real(afterSettled.json.worktreePath), real(wtPath));
+
+      // A thread that is not settled holds it: refused, with the worktree named but no retry offered.
+      threads = [{ id: "th_1", worktreePath: wtPath, status: "idle" }];
       const held = await runCli(args, env);
       assert.equal(held.code, 1);
       assert.equal(held.json.code, "worktree-branch-busy");
       assert.match(held.json.hint, /--branch/);
+      assert.equal(real(held.json.worktreePath), real(wtPath));
+      assert.equal(held.json.retry, undefined);
       assert.equal(git(wtPath, "branch", "--show-current"), "feature/x");
-      assert.equal(held.json.worktreePath, undefined);
       assert.ok(seen.includes("POST /api/auth/websocket-ticket"));
+
+      // A --base that names nothing is refused with its code and hint before any worktree is touched.
+      threads = [];
+      const badBase = await runCli([...args.slice(0, -2), "--branch", "feature/y", "--base", "origin/nope"], env);
+      assert.equal(badBase.json.code, "bad-base");
+      assert.match(badBase.json.hint, /origin\/<branch>/);
+      assert.equal(badBase.json.worktreePath, undefined);
+      assert.equal(git(repo, "worktree", "list").split("\n").length, 2);
+
+      // --worktree-path must have --branch checked out; refused before T3 is asked anything.
+      const head = args.slice(0, args.indexOf("--worktree"));
+      const asked = seen.length;
+      const mismatch = await runCli([...head, "--worktree", "--worktree-path", wtPath, "--branch", "feature/other"], env);
+      assert.equal(mismatch.json.code, "worktree-branch-mismatch");
+      assert.match(mismatch.json.error, /has branch "feature\/x" checked out, not "feature\/other"/);
+      assert.match(mismatch.json.hint, /--branch feature\/x/);
+      assert.equal(real(mismatch.json.worktreePath), real(wtPath));
+      for (const missing of ["/Users/me/dev/myapp", "C:\\Users\\me\\dev\\myapp"]) {
+        const none = await runCli([...head, "--worktree", "--worktree-path", missing, "--branch", "feature/x"], env);
+        assert.equal(none.json.code, "worktree-branch-mismatch", missing);
+        assert.match(none.json.error, /no branch checked out/);
+      }
+      for (const [extra, message] of [
+        [["--worktree-path", wtPath, "--repo-path", repo, "--branch", "feature/x"], /only one of --worktree-path/],
+        [["--worktree-path", wtPath, "--branch", "feature/x", "--base", "origin/main"], /--base can't be used with --worktree-path/],
+      ]) {
+        const conflict = await runCli([...head, "--worktree", ...extra], env);
+        assert.equal(conflict.json.ok, false);
+        assert.match(conflict.json.error, message);
+      }
+      assert.equal(seen.length, asked);
     } finally {
       server.close();
     }
@@ -519,7 +617,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
     mkdirSync(home);
     await withHome(home, async () => {
       const err = await runWorktreeCommand(
-        { botName: "grok", repoPath: repo, branch: "feature/x" },
+        { botName: "CoreBot", repoPath: repo, branch: "feature/x" },
         {
           addWorktreeClaim: () => {
             throw new Error("claims file is not valid JSON");
@@ -527,7 +625,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
         },
       ).catch((e) => e);
       assert.match(err.message, /^claims file is not valid JSON\. grokbot-dispatcher had prepared worktree /);
-      const wt = path.join(root, "game-wt-grok-1");
+      const wt = path.join(root, "game-wt-CoreBot-1");
       assert.equal(real(err.preparedWorktree.worktreePath), real(wt));
       assert.equal(err.preparedWorktree.branch, "feature/x");
       assert.match(err.preparedWorktree.retry, /^--worktree --worktree-path .+ --branch feature\/x$/);
@@ -549,7 +647,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     git(repo, "commit", "-qm", "init");
     git(repo, "push", "-q", "origin", "main");
     git(repo, "remote", "set-head", "origin", "main");
-    const wt = path.join(root, "game-wt-grok-1");
+    const wt = path.join(root, "game-wt-CoreBot-1");
 
     // Fake T3: the launch request "creates" a thread on the worktree, then the socket drops.
     const threads = [{ id: "older", worktreePath: path.join(root, "elsewhere"), status: "idle" }];
@@ -589,7 +687,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     try {
       const out = await runCli(
         [
-          "launch", "--bot", "grok", "--project", "game", "--instance", "codex", "--model", "m1",
+          "launch", "--bot", "CoreBot", "--project", "game", "--instance", "codex", "--model", "m1",
           "--title", "t", "--prompt", "p", "--worktree", "--repo-path", repo, "--branch", "feature/x",
         ],
         env,
@@ -599,7 +697,10 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       assert.equal(out.json.threadId, "created");
       assert.equal(out.json.recoveredFromLostReply, true);
       assert.match(out.json.warnings.join(" "), /answer was lost .* created thread created/);
-      const records = readThreadLog("grok", { threadLogFile: path.join(home, ".grokbot-dispatcher", "grok.threads.json") });
+      // What was done to the branch: a new one at origin/main.
+      const main = git(repo, "rev-parse", "origin/main");
+      assert.deepEqual(out.json.checkout, { branch: "feature/x", base: "origin/main", baseSha: main, headSha: main, fastForwarded: false });
+      const records = readThreadLog("CoreBot", { threadLogFile: path.join(home, ".grokbot-dispatcher", "CoreBot.threads.json") });
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
       server.close();
@@ -611,11 +712,11 @@ describe("worktree paths compare through symlinks", { skip: process.platform ===
   it("a path under a symlinked directory equals the real path git reports, existing or not yet created", () => {
     const root = mkdtempSync(path.join(tmpdir(), "gd-link-"));
     const realDir = path.join(root, "real");
-    mkdirSync(path.join(realDir, "game-wt-grok-1"), { recursive: true });
+    mkdirSync(path.join(realDir, "game-wt-CoreBot-1"), { recursive: true });
     const link = path.join(root, "link");
     symlinkSync(realDir, link);
-    assert.equal(pathsEqual(path.join(link, "game-wt-grok-1"), path.join(realDir, "game-wt-grok-1")), true);
-    assert.equal(pathsEqual(path.join(link, "game-wt-grok-2"), path.join(realDir, "game-wt-grok-2")), true);
-    assert.equal(pathsEqual(path.join(link, "game-wt-grok-1"), path.join(realDir, "game-wt-grok-2")), false);
+    assert.equal(pathsEqual(path.join(link, "game-wt-CoreBot-1"), path.join(realDir, "game-wt-CoreBot-1")), true);
+    assert.equal(pathsEqual(path.join(link, "game-wt-CoreBot-2"), path.join(realDir, "game-wt-CoreBot-2")), true);
+    assert.equal(pathsEqual(path.join(link, "game-wt-CoreBot-1"), path.join(realDir, "game-wt-CoreBot-2")), false);
   });
 });
