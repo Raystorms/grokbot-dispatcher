@@ -1,3 +1,4 @@
+// Over 400 lines: one feature (the wake's `usage` block) end to end, from the cache files through the 30 s cache and timeout to every watcher POST, sharing one set of cache fixtures.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,9 +13,9 @@ import {
   USAGE_MAX_BYTES,
   USAGE_MAX_INSTANCES,
   USAGE_MAX_WINDOWS,
-} from "../lib/wake-usage.js";
-import { summarizeProvider } from "../lib/usage.js";
-import { createWatcherCore } from "../lib/watcher-core.js";
+} from "../lib/wake/usage.js";
+import { summarizeProvider } from "../lib/usage/read.js";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
 
 const NOW = Date.parse("2026-10-24T00:00:00.000Z");
 const FUTURE = "2026-10-24T05:00:00.000Z";

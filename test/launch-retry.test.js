@@ -1,3 +1,4 @@
+// Over 400 lines: every launch and worktree failure path that must leave a retry, against one fake T3 and real temporary repos.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -12,12 +13,15 @@ import {
   getShellSnapshot,
   getThreadSnapshot,
   isStaleSocketError,
-} from "../lib/t3-client.js";
-import { fetchWebSocketTicket, orchestrationRpc } from "../lib/ws-rpc.js";
-import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/launch.js";
-import { normalizePathNative, pathsEqual, planBotWorktree } from "../lib/worktree.js";
-import { resolveBusyWorktreePaths } from "../lib/worktree-busy.js";
-import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
+} from "../lib/backend/t3/client.js";
+import { fetchWebSocketTicket, orchestrationRpc } from "../lib/backend/t3/ws-rpc.js";
+import { findThreadFromLostLaunch } from "../lib/backend/t3/launch.js";
+import { withPreparedWorktree } from "../lib/worktree/prepared.js";
+import { planBotWorktree } from "../lib/worktree/plan.js";
+import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
+import { resolveBusyWorktreePaths } from "../lib/worktree/busy.js";
+import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { readThreadLog } from "../lib/thread-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
@@ -588,8 +592,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       assert.equal(out.json.threadId, "created");
       assert.equal(out.json.recoveredFromLostReply, true);
       assert.match(out.json.warnings.join(" "), /answer was lost .* created thread created/);
-      const log = JSON.parse(readFileSync(path.join(home, ".grokbot-dispatcher", "grok.threads.json"), "utf8"));
-      const records = Array.isArray(log) ? log : log.threads;
+      const records = readThreadLog("grok", { threadLogFile: path.join(home, ".grokbot-dispatcher", "grok.threads.json") });
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
       server.close();

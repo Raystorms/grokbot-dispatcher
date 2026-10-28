@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, setBotNotifyConfig } from "../lib/notify-config.js";
 import { deliverWake, postNotify } from "../lib/notify-send.js";
-import { buildNotifyPayload, deriveNotifyState } from "../lib/notify-state.js";
+import { buildNotifyPayload, deriveNotifyState } from "../lib/watcher/core/planning.js";
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
-import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake-format.js";
-import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher-core.js";
-import { codeDirs } from "../lib/watcher.js";
-import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
+import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake/format.js";
+import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { codeDirs } from "../lib/watcher/supervisor.js";
+import { runNotifyCommand } from "../lib/cli/commands/notify.js";
 import { withHome } from "./cli-env.js";
 
 const noSleep = { sleep: async () => {}, retryDelaysMs: [1, 1] };
@@ -153,6 +153,7 @@ describe("default connector: grokbot", () => {
     const deps = { configFile: path.join(dir, "notify.json"), secureSecretFile: () => {} };
     const out = setBotNotifyConfig("CoreBot", { url: "https://hooks.example/a", key: "Bearer k" }, deps);
     assert.deepEqual(out, { bot: "CoreBot", configured: true, urlHost: "hooks.example", header: "Authorization", keySet: true });
+    // Raw read on purpose: the reader fills in the default type, so only the file shows that none was saved.
     assert.deepEqual(JSON.parse(readFileSync(deps.configFile, "utf8")).bots.CoreBot, { url: "https://hooks.example/a", key: "Bearer k", header: "Authorization" });
   });
 
@@ -316,13 +317,18 @@ describe("unknown connector type", () => {
 });
 
 describe("watcher code stamp", () => {
-  it("covers every folder of lib, so a connector-only update replaces a running watcher", () => {
+  it("covers every folder of lib at any depth, so a connector- or command-only update replaces a running watcher", () => {
     const lib = path.resolve("lib");
     const dirs = codeDirs().map((d) => path.resolve(d));
-    for (const d of readdirSync(lib, { withFileTypes: true }).filter((e) => e.isDirectory())) {
-      assert.ok(dirs.includes(path.join(lib, d.name)), d.name);
-    }
+    const walk = (dir) => {
+      for (const d of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+        assert.ok(dirs.includes(path.join(dir, d.name)), path.relative(lib, path.join(dir, d.name)));
+        walk(path.join(dir, d.name));
+      }
+    };
+    walk(lib);
     assert.ok(dirs.includes(path.join(lib, "notifiers")));
+    assert.ok(dirs.includes(path.join(lib, "cli", "commands")));
     assert.ok(dirs.includes(lib));
     assert.ok(dirs.includes(path.resolve("bin")));
   });

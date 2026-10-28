@@ -5,7 +5,7 @@ import {
   MAX_RESENDS,
   RESEND_EVERY_MS,
   RESEND_FIRST_MS,
-} from "../lib/watcher-core.js";
+} from "../lib/watcher/core/index.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };

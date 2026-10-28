@@ -1,10 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  buildLaunchPayload,
-  resolveRuntimeMode,
-  workspaceStrategyFromFlags,
-} from "../lib/launch.js";
+import { buildLaunchPayload, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
+import { resolveRuntimeMode } from "../lib/cli/flag-values.js";
 
 describe("launch payload", () => {
   it("defaults runtime to auto in resolver", () => {

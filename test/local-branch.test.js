@@ -5,7 +5,7 @@ import {
   prepareLocalBranchForLaunch,
   assertCleanProjectCheckout,
   executeLocalBranchPlan,
-} from "../lib/local-branch.js";
+} from "../lib/worktree/local-branch.js";
 
 function mockGit(responses) {
   const calls = [];

@@ -1,3 +1,4 @@
+// Over 400 lines: regression tests for fixes found in review, one suite per area (locks, parse refusals, redaction, the watcher); each is small and standalone.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,9 +7,9 @@ import path from "node:path";
 import { breakStaleLock, withFileLock } from "../lib/json-store.js";
 import { setBotNotifyConfig } from "../lib/notify-config.js";
 import { updateTakeover } from "../lib/takeover.js";
-import { redactSecrets } from "../lib/output.js";
-import { readNotifyState, writeNotifyState } from "../lib/notify-state.js";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
+import { redactSecrets } from "../lib/redact.js";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
+import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 
 const tmp = () => mkdtempSync(path.join(tmpdir(), "gd-review-"));
 
@@ -225,6 +226,7 @@ describe("watcher review fixes", () => {
       s.clock.now = Date.parse(at(5 * 60_000));
       s.core.applyStreamValues([{ kind: "thread.updated", sequence: 5, thread: shell({ status: "cancelled", latestRunId: r11, activeRunId: r9, latestRunStartedAt: null, latestRunCompletedAt: at(120_000) }) }]);
       await s.core.evaluate();
+      s.core.flushPersist(); // the watcher stops: its exit writes what is still pending
       const saved = readNotifyState({ stateFile: file }).state;
       assert.deepEqual(saved.hiddenRuns, { a: [r9] }, "the state file keeps the run still in flight");
       assert.equal(saved.lastSeenAt, at(5 * 60_000));
@@ -240,6 +242,7 @@ describe("watcher review fixes", () => {
         await next.core.evaluate();
         await next.tick(0);
       }
+      next.core.flushPersist();
       return { next, file };
     }
 
@@ -278,6 +281,7 @@ describe("watcher review fixes", () => {
       s.clock.now = Date.parse(at(5 * 60_000));
       s.core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: running }]);
       await s.core.evaluate();
+      s.core.flushPersist(); // the watcher stops: its exit writes what is still pending
       const saved = readNotifyState({ stateFile: file }).state;
       assert.deepEqual(saved.busyRuns, { a: r9 }, "the state file keeps the run last seen busy");
       assert.equal(saved.hiddenRuns, undefined, "nothing hidden yet");
@@ -293,6 +297,7 @@ describe("watcher review fixes", () => {
         await next.core.evaluate();
         await next.tick(0);
       }
+      next.core.flushPersist();
       return { next, file };
     }
 

@@ -1,10 +1,11 @@
+// Over 400 lines: takeover is one flow (classifying a user message, the held thread, handback), tested against one fake projection and takeover store.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyNewUserMessages, readTakeovers, updateTakeover } from "../lib/takeover.js";
-import { createWatcherCore, STEPPED_IN_BACKOFF_MS, USER_RECHECK_MS } from "../lib/watcher-core.js";
+import { createWatcherCore, STEPPED_IN_BACKOFF_MS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };

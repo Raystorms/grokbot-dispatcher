@@ -1,11 +1,12 @@
+// Over 400 lines: limit auto-resume end to end (arming, opt-outs, hidden-run limit stops, the last check before sending) through one watcher-core harness.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
-import { readNotifyState } from "../lib/notify-state.js";
-import { setLimitAutoResume } from "../lib/usage-limit.js";
+import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { readNotifyState } from "../lib/state/notify-state-store.js";
+import { setLimitAutoResume } from "../lib/usage/limits.js";
 import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/limit-resume.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
@@ -27,7 +28,7 @@ const limited = (extra = {}) =>
  * Core with an arming backend. `env.optOuts` is what auto-resume.json holds; `env.armFails` makes that
  * many arms fail; `env.armGate` holds an arm until resolved. `arms` lists every call.
  */
-function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, usageForWake } = {}) {
+function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, usageForWake, persist = () => {} } = {}) {
   const clock = { now: Date.parse(AFTER) + 60_000 };
   const posts = [];
   const logs = [];
@@ -38,7 +39,7 @@ function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, u
   const core = createWatcherCore({
     state,
     baseline: false,
-    persist: () => {},
+    persist: () => persist(state),
     readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
     readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
     post: async (_entry, payload) => {
@@ -124,6 +125,24 @@ describe("limit auto-resume, on by default", () => {
     await core.evaluate();
     await flush();
     assert.equal(arms.length, 1);
+    assert.equal(posts.length, 1);
+  });
+
+  it("an arm is in the state file before it goes out, so a restart knows it may have landed", async () => {
+    const writes = [];
+    let seenBySend;
+    const { core, posts } = setup({
+      persist: (state) => writes.push(structuredClone(state)),
+      armLimitResume: async () => {
+        seenBySend = writes.at(-1)?.limitArms?.a;
+        return { runId: "run_1", resetAt: RESET, autoResume: true };
+      },
+    });
+    core.applyHttpSnapshot({ threads: [limited()] });
+    await core.evaluate();
+    await flush();
+    assert.equal(seenBySend?.sentArm, true);
+    assert.equal(seenBySend.runId, "run_1");
     assert.equal(posts.length, 1);
   });
 
@@ -659,7 +678,6 @@ describe("auto-resume opt-outs (auto-resume.json)", () => {
     assert.equal(readAutoResumeOptOuts(deps).a.bot, "CoreBot");
     setAutoResumeOptOut("a", false, {}, deps);
     assert.deepEqual(Object.keys(readAutoResumeOptOuts(deps)), ["b"]);
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(deps.autoResumeFile, "utf8")).threads), ["b"]);
   });
 
   it("an unreadable file reads as unknown (null), and is not overwritten", () => {

@@ -98,7 +98,7 @@ Neither install method installs these for you: the bot only checks what's there 
 
 Give your Grok Bot the repo URL and say "set this up":
 
-> https://github.com/Raystorms/grokbot-dispatcher â€” set this up on my computer.
+> https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
 
 The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs itself in to T3, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
 
@@ -154,10 +154,10 @@ A few minutes later the watcher wakes the bot's routine:
 
 ```json
 {
-  "bot": "CoreBot", "threadId": "â€¦", "title": "CoreBot Â· Review PR 42",
+  "bot": "CoreBot", "threadId": "…", "title": "CoreBot · Review PR 42",
   "status": "completed", "reason": "completed",
-  "result": { "lastMessage": { "text": "Two issues found: â€¦" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
-  "usage": { "â€¦": "usage left per account" }
+  "result": { "lastMessage": { "text": "Two issues found: …" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
+  "usage": { "…": "usage left per account" }
 }
 ```
 
@@ -171,5 +171,5 @@ grokbot-dispatcher settle --bot CoreBot --thread f00dcafe
 
 - **Reference:** every command, flag, wake field and design note is in [docs/reference.md](docs/reference.md).
 - **Bot setup:** [BOT_SETUP.md](BOT_SETUP.md) and the skill in [skills/grokbot-dispatcher/SKILL.md](skills/grokbot-dispatcher/SKILL.md).
-- **Contributing:** run `npm run setup-hooks` once after cloning. It points git at the hooks in `.githooks/`, which block a commit whose staged changes or message contain a string from your private denylist: one literal per line, case-insensitive, in `~/.config/grokbot-dispatcher/denylist.txt` (or the file named by `GROKBOT_DISPATCHER_DENYLIST`). Put your real name, emails, user and machine names there; the list never goes in the repo, and without one the hooks do nothing. Pull requests and pushes to `main` also run a public check (`scripts/privacy-scan.mjs`, rules in `scripts/privacy-rules.mjs`) on added lines and commit messages: home paths with a real user name, real email addresses, token-shaped strings, and UUIDs outside `test/fixtures.js`. `npm run privacy-scan` runs it on the whole checkout. Run the tests with `npm test`. Coding agents working on the repo should read [AGENTS.md](AGENTS.md).
+- **Contributing:** run `npm run setup-hooks` once after cloning. It points git at the hooks in `.githooks/`, which block a commit whose staged changes or message contain a string from your private denylist: one literal per line, case-insensitive, in `~/.config/grokbot-dispatcher/denylist.txt` (or the file named by `GROKBOT_DISPATCHER_DENYLIST`). Put your real name, emails, user and machine names there; the list never goes in the repo, and without one the hooks do nothing. Pull requests and pushes to `main` also run a public check (`scripts/privacy-scan.mjs`, rules in `scripts/privacy-rules.mjs`) on added lines and commit messages: home paths with a real user name, real email addresses, token-shaped strings, and UUIDs outside `test/fixtures.js`. `npm run privacy-scan` runs it on the whole checkout. Run the tests with `npm test`. Coding agents working on the repo should read [AGENTS.md](AGENTS.md). The rules code is reviewed against are in [docs/standards.md](docs/standards.md).
 - **License:** Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
