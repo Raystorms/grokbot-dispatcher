@@ -623,7 +623,7 @@ The contract ([`lib/notifiers/index.js`](../lib/notifiers/index.js)): a connecto
 
 A backend is what runs the threads. The commands and the watcher reach it only through a worker: the selected backend bound to the bot's session. `t3` (T3 Code) is the only backend and the default; `GROKBOT_DISPATCHER_BACKEND` selects another by name (unset or blank: `t3`), so no bot needs any config. An unknown name fails every command with `code: "unknown-backend"`.
 
-The contract ([`lib/backends/index.js`](../lib/backends/index.js)): a backend is an object with a lower-case `name`, `connect({ bot })` (reads the bot's session once per command; t3: its token, which never leaves the backend) and one object per capability group it supports, each with every method of that group:
+The contract ([`lib/backend/index.js`](../lib/backend/index.js)): a backend is an object with a lower-case `name`, `connect({ bot })` (reads the bot's session once per command; t3: its token, which never leaves the backend) and one object per capability group it supports, each with every method of that group:
 
 | Group | Methods | Used by |
 |-------|---------|---------|
@@ -645,7 +645,7 @@ A group is all or nothing. Calling a method of a group the backend leaves out th
 
 Results carry the CLI's own field names, so commands print them as they are and each backend translates from its own shapes (thread ids stay the backend's, opaque to commands). Three parts stay T3-shaped on purpose, as making them neutral would mean rewriting tested logic: `threads.snapshot` returns the backend's raw thread (`thread <id>`); `worktrees.prepare` treats a worktree as held by any T3 thread on it that isn't settled, archived or deleted; and `events` delivers T3's shell and thread-projection model, which the wake engine ([`lib/watcher/core/`](../lib/watcher/core/), [`lib/usage-pause.js`](../lib/usage-pause.js)) is written against. A backend that runs Claude Code or Codex directly can leave out `worktrees` and `events` (no wakes) or emit that model.
 
-To add one, write `lib/backends/<name>.js` next to [`t3.js`](../lib/backends/t3.js) with the groups it supports, and add it to the list in `index.js`.
+To add one, write `lib/backend/<name>/backend.js` (and its modules beside it) next to [`t3/backend.js`](../lib/backend/t3/backend.js) with the groups it supports, and add it to the list in `index.js`.
 
 ### `usage`
 

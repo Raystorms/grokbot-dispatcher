@@ -8,7 +8,7 @@ import {
   resolveProjectTitle,
   resolveWorkspaceRoot,
   workspaceRootKey,
-} from "../lib/project-add.js";
+} from "../lib/backend/t3/project-add.js";
 
 const dirStat = () => ({ isDirectory: () => true });
 const winDeps = { path: path.win32, statSync: dirStat };

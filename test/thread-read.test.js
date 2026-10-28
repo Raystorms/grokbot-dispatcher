@@ -10,7 +10,7 @@ import {
   saveReadCursor,
   stepTitle,
   USER_TEXT_MAX,
-} from "../lib/thread-read.js";
+} from "../lib/backend/t3/thread-read.js";
 
 function item(id, type, extra = {}) {
   return { id, type, status: "completed", startedAt: "2026-10-21T00:00:00Z", completedAt: "2026-10-21T00:00:01Z", ...extra };

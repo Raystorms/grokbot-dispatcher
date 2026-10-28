@@ -4,7 +4,7 @@ import {
   validateModelSelection,
   unwrapModelManifest,
   optionDescriptorsForModel,
-} from "../lib/manifest.js";
+} from "../lib/backend/t3/manifest.js";
 
 const manifest = {
   providers: {

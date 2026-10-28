@@ -12,9 +12,9 @@ import {
   getShellSnapshot,
   getThreadSnapshot,
   isStaleSocketError,
-} from "../lib/t3-client.js";
-import { fetchWebSocketTicket, orchestrationRpc } from "../lib/ws-rpc.js";
-import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/launch.js";
+} from "../lib/backend/t3/client.js";
+import { fetchWebSocketTicket, orchestrationRpc } from "../lib/backend/t3/ws-rpc.js";
+import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/backend/t3/launch.js";
 import { normalizePathNative, pathsEqual, planBotWorktree } from "../lib/worktree.js";
 import { resolveBusyWorktreePaths } from "../lib/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";

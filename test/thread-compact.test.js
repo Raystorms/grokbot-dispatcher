@@ -8,7 +8,7 @@ import {
   isProviderCompactionUnsupportedError,
   newestCompactionItem,
   resolveThreadProvider,
-} from "../lib/thread-compact.js";
+} from "../lib/backend/t3/thread-compact.js";
 
 describe("thread compact helpers", () => {
   const idleProjection = {
