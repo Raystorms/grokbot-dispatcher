@@ -80,6 +80,8 @@ function setup(saved, { file } = {}) {
   const state = file ? readNotifyState({ stateFile: file }).state : (saved ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} });
   if (file && !state.createdAt) state.createdAt = "2026-10-21T07:00:00.000Z";
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state,
     persist: file ? () => writeNotifyState(state, { stateFile: file }) : () => {},
     readTracked: () => [{ bot: "CoreBot", threadId: "a" }],

@@ -30,6 +30,8 @@ function setup({ dryRun = false, takeovers = {} } = {}) {
   const env = { sent: {}, readAt: null, runs: [], fetchFails: 0 };
   const state = { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state,
     baseline: false,
     persist: () => {},

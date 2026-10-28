@@ -83,6 +83,8 @@ export function setup({ state, procs = () => processTable(), stallMs, jobHoldMs,
   const st = state ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
   const env = { procs, scans: 0 };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline,
     persist: () => {},
