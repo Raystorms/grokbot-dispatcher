@@ -1,3 +1,4 @@
+// Over 400 lines: one feature (the wake's `usage` block) end to end, from the cache files through the 30 s cache and timeout to every watcher POST, sharing one set of cache fixtures.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

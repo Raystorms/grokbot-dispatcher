@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pendingTaskSummary } from "../lib/watcher/core/planning.js";
-import { redactSecrets, redactStrict } from "../lib/cli/output.js";
+import { redactSecrets, redactStrict } from "../lib/redact.js";
 import { formatLogLine } from "../lib/watcher/logger.js";
 import { withTimeout } from "../lib/timeouts.js";
 import {

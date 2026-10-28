@@ -1,3 +1,4 @@
+// Over 400 lines: takeover is one flow (classifying a user message, the held thread, handback), tested against one fake projection and takeover store.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";

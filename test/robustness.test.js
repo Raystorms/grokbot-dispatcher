@@ -6,7 +6,7 @@ import path from "node:path";
 import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/sent-log.js";
 import { TERMINAL_RUN_STATUSES } from "../lib/wake/statuses.js";
 import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher/supervisor.js";
-import { redactSecrets } from "../lib/cli/output.js";
+import { redactSecrets } from "../lib/redact.js";
 import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
 import { getShellSnapshot } from "../lib/backend/t3/client.js";
 import { summarizeThreadTurn } from "../lib/backend/t3/thread-wait.js";
