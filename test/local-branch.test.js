@@ -79,9 +79,10 @@ describe("local branch checkout for launch", () => {
     const kept = planLocalBranchCheckout(target({ localSha: "c2", relation: "diverged" }), "main");
     assert.deepEqual(kept.steps, [{ cmd: "switch", args: ["feature/x"] }]);
     assert.match(kept.baseIgnoredReason, /kept as it is/);
+    const checkout = normalizePathNative("/Users/me/dev/myapp");
     assert.throws(
-      () => planLocalBranchCheckout(target({ localSha: "c2", relation: "diverged", explicitBase: true }), "main"),
-      (e) => e.code === "worktree-not-fast-forward",
+      () => planLocalBranchCheckout(target({ localSha: "c2", relation: "diverged", explicitBase: true }), "main", checkout),
+      (e) => e.code === "worktree-not-fast-forward" && e.worktreePath === checkout && Boolean(e.hint),
     );
   });
 
