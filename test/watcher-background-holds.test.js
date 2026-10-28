@@ -1,3 +1,5 @@
+// Over 400 lines: background holds are one flow (the backend's pending work, the hold, its caps, its release across restarts and
+// stopped follow-ups), driven through one watcher-core harness.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
