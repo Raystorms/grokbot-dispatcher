@@ -1,0 +1,94 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { commandHelp } from "../lib/parse-args.js";
+import { cliEnv } from "./cli-env.js";
+
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
+
+/** Run the CLI in an empty home (no T3, no watcher); stdout's one JSON object and the exit code. */
+function cli(args) {
+  const home = mkdtempSync(path.join(tmpdir(), "gd-dispatch-"));
+  return new Promise((resolve) => {
+    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code : 0, json: JSON.parse(stdout), stderr });
+    });
+  });
+}
+
+/** Each command, run without its required options, fails with its own usage message (it was dispatched). */
+const USAGE_ERRORS = {
+  project: 'project requires subcommand "add"',
+  thread: "thread requires <id>",
+  read: "read requires a thread id and --bot <name>",
+  launch: "launch requires --bot --project --instance --model --title",
+  send: "send requires --bot <name> and --thread <id>",
+  compact: "compact requires --bot <name> and --thread <id>",
+  interrupt: "interrupt requires --bot <name> and --thread <id>",
+  stop: "stop requires --bot <name> and --thread <id>",
+  answer: "answer requires --bot <name> and --thread <id>",
+  approve: "approve requires --bot <name> and --thread <id>",
+  model: "model requires --bot <name> and --thread <id>",
+  settle: "settle requires --bot <name> and --thread <id>",
+  unsettle: "unsettle requires --bot <name> and --thread <id>",
+  archive: "archive requires --bot <name> and --thread <id>",
+  unarchive: "unarchive requires --bot <name> and --thread <id>",
+  rename: "rename requires --bot <name> and --thread <id>",
+  fork: "fork requires --bot <name> and --thread <id>",
+  "auto-resume": "auto-resume requires --bot <name> and --thread <id>",
+  takeover: "takeover requires --bot <name> and --thread <id>",
+  handback: "handback requires --bot <name> and --thread <id>",
+  worktree: "worktree requires --bot <name> and --repo-path <path>",
+  notify: "notify requires subcommand",
+  setup: 'setup requires subcommand "ui"',
+};
+
+describe("CLI dispatch", () => {
+  it("every command the help lists is one the CLI runs", () => {
+    const listed = new Set();
+    const lines = commandHelp().split("\n");
+    for (const line of lines.slice(lines.indexOf("Commands:") + 1)) {
+      // "  name ..." and "  a | b ..." lines; continuation lines are indented further.
+      const m = line.match(/^ {2}([a-z][a-z-]*(?: \| [a-z][a-z-]*)*)(?:\s|$)/);
+      if (m) for (const name of m[1].split(" | ")) listed.add(name);
+    }
+    for (const name of ["auth", "projects", "threads", "usage", "watch"]) assert.ok(listed.has(name), name);
+    for (const name of Object.keys(USAGE_ERRORS)) assert.ok(listed.has(name), `help lists ${name}`);
+  });
+
+  it("each command reaches its own handler and fails there with one JSON object", async () => {
+    const results = await Promise.all(Object.entries(USAGE_ERRORS).map(async ([cmd, error]) => [cmd, error, await cli([cmd])]));
+    for (const [cmd, error, r] of results) {
+      assert.equal(r.code, 1, cmd);
+      assert.equal(r.json.ok, false, cmd);
+      assert.ok(r.json.error.startsWith(error), `${cmd}: ${r.json.error}`);
+    }
+  });
+
+  it("a command that succeeds prints its result once", async () => {
+    const r = await cli(["watch", "--status"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.running, false);
+  });
+
+  it("an unknown command (even an Object property name) fails with the help", async () => {
+    for (const cmd of ["bogus", "constructor", "toString"]) {
+      const r = await cli([cmd]);
+      assert.equal(r.code, 1, cmd);
+      assert.equal(r.json.ok, false);
+      assert.equal(r.json.error, `Unknown command "${cmd}"`);
+      assert.equal(r.json.help, commandHelp());
+    }
+  });
+
+  it("no arguments prints the help", async () => {
+    const r = await cli([]);
+    assert.equal(r.code, 0);
+    assert.deepEqual(r.json, { ok: true, help: commandHelp() });
+  });
+});
