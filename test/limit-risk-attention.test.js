@@ -33,6 +33,8 @@ const limited = (extra = {}) =>
 function setup(extra = {}) {
   const posts = [];
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: { createdAt: T0, threads: {} },
     baseline: false,
     persist: () => {},

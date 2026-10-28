@@ -317,6 +317,8 @@ describe("wake usage: on every watcher POST", () => {
     const posts = [];
     const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
     const core = createWatcherCore({
+      // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+      wakeDefaults: { wakePolicy: "all" },
       state,
       baseline: false,
       persist: () => {},

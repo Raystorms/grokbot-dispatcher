@@ -28,7 +28,7 @@ const shell = (o = {}) => ({
 });
 
 /** Core with fakes on a fake clock. `env.runs` is the projection's run list; `env.resultGate` holds the result read. */
-function setup({ now = "2026-10-23T09:00:00.000Z" } = {}) {
+function setup({ now = "2026-10-23T09:00:00.000Z", wakePolicy = "all" } = {}) {
   const clock = { now: Date.parse(now) };
   const posts = [];
   const logs = [];
@@ -36,6 +36,8 @@ function setup({ now = "2026-10-23T09:00:00.000Z" } = {}) {
   const env = { runs: [], resultGate: null, fetchFails: 0 };
   const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   const core = createWatcherCore({
+    // `all` by default here: every end at once, every unread wake re-sent (as before wake policies).
+    wakeDefaults: { wakePolicy },
     state,
     persist: () => {},
     readTracked: () => [{ bot: "CoreBot", threadId: THREAD_ID }],
@@ -197,6 +199,14 @@ describe("busy thread: replay of a long run with delegated tasks (trace of 10-23
     // Nothing more goes out later (no stall, no unwoken stall, no cancel).
     await s.show("2026-10-23T10:30:00.000Z", { ...running(cancelled(5, "2026-10-23T09:30:55.729Z", "2026-10-23T09:32:18.512Z")), activeRunId: null });
     assert.equal(s.posts.filter((p) => !p.resend).length, 1);
+  });
+
+  it("under the act policy too, once run 2's end has settled", async () => {
+    const s = setup({ wakePolicy: "act" });
+    await replay(s);
+    assert.deepEqual(s.posts, [], "run 2's end waits out the settle window");
+    await s.show("2026-10-23T09:42:30.000Z", { ...running(cancelled(5, "2026-10-23T09:30:55.729Z", "2026-10-23T09:32:18.512Z")), activeRunId: null });
+    assert.deepEqual(s.posts.map((p) => [p.status, p.at]), [["completed", "2026-10-23T09:41:35.812Z"]]);
   });
 
   it("a question asked in run 2 meanwhile still wakes", async () => {

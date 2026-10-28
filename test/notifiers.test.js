@@ -243,6 +243,8 @@ describe("unknown connector type", () => {
     const sends = [];
     const fetch = async (url, init) => (sends.push({ url, body: JSON.parse(init.body) }), { ok: true, status: 200 });
     const core = createWatcherCore({
+      // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+      wakeDefaults: { wakePolicy: "all" },
       state,
       baseline: false,
       persist: () => {},
@@ -274,6 +276,8 @@ describe("unknown connector type", () => {
     let now = Date.parse(at) + 60_000;
     const fetch = async (url, init) => (sends.push(JSON.parse(init.body)), { ok: true, status: 200 });
     const core = createWatcherCore({
+      // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+      wakeDefaults: { wakePolicy: "all" },
       state,
       baseline: false,
       persist: () => {},
