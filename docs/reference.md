@@ -52,7 +52,7 @@ git pull
 
 All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 no longer accepts the shared T3 API key (HTTP 401/403), `error` says so, `code` is `auth-required`, and the fix is `grokbot-dispatcher auth`.
 
-Several grokbot-dispatcher commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.grokbot-dispatcher/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`) and the files shared by all bots (worktree claims and options, `notify.json`, `takeover.json`, `auto-resume.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
+Several grokbot-dispatcher commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.grokbot-dispatcher/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`, `<bot>.worktree-claims.json`, `<bot>.worktrees.json`) and the files shared by all bots (`notify.json`, `takeover.json`, `auto-resume.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
 
 ### `auth [--bot <name>]`
 

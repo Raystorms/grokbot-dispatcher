@@ -23,7 +23,7 @@ function walk(dir, keep, out = []) {
 const read = (file) => readFileSync(file, "utf8");
 
 describe("docs", () => {
-  it("names every environment variable the code reads in docs/reference.md", () => {
+  it("names every GROKBOT_DISPATCHER_ environment variable the code uses in docs/reference.md", () => {
     const reference = read(path.join(ROOT, "docs", "reference.md"));
     const sources = [...walk(path.join(ROOT, "lib"), (n) => n.endsWith(".js")), ...walk(path.join(ROOT, "bin"), (n) => n.endsWith(".mjs"))];
     const used = new Set();
