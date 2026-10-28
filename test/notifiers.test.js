@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, setBotNotifyConfig } from "../lib/notify-config.js";
 import { deliverWake, postNotify } from "../lib/notify-send.js";
-import { buildNotifyPayload, deriveNotifyState } from "../lib/watcher/core/planning.js";
+import { buildNotifyPayload, deriveNotifyState, wakeTitle } from "../lib/watcher/core/planning.js";
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
 import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake/format.js";
@@ -39,6 +39,30 @@ function fakeConnector(type, results, extra = {}) {
   };
   return { notifier, calls };
 }
+
+describe("wakeTitle", () => {
+  it("returns null for non-string titles", () => {
+    assert.equal(wakeTitle(null), null);
+    assert.equal(wakeTitle(undefined), null);
+    assert.equal(wakeTitle(42), null);
+  });
+
+  it("passes short titles through unchanged", () => {
+    assert.equal(wakeTitle("hello"), "hello");
+    assert.equal(wakeTitle(""), "");
+  });
+
+  it("clips titles longer than 300 characters and avoids splitting a surrogate pair", () => {
+    const long = "a".repeat(301);
+    const clipped = wakeTitle(long);
+    assert.equal(clipped.length, 300);
+    // A high surrogate at position 299 is removed so the string stays valid.
+    const withSurrogate = "a".repeat(299) + "😀"; // emoji (2 code units)
+    const clippedSurrogate = wakeTitle(withSurrogate);
+    assert.ok(clippedSurrogate.length <= 300);
+    assert.ok(!clippedSurrogate.endsWith("\uD83D"), "no dangling high surrogate");
+  });
+});
 
 describe("wake format", () => {
   it("is version 1 and keeps the version on the envelope, not in the payload", () => {

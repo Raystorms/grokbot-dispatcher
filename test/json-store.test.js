@@ -90,6 +90,18 @@ describe("json store", () => {
     assert.equal(withFileLock(file, () => 2, { lockWaitMs: 50 }), 2);
   });
 
+  it("treats an empty lock older than 1 s as stale (crash between open and write)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "empty-lock.json");
+    writeFileSync(`${file}.lock`, "", "utf8");
+    // Back-date the mtime so it looks like it has been sitting there.
+    const { utimesSync } = process.getBuiltinModule("node:fs");
+    const stale = new Date(Date.now() - 2_000);
+    utimesSync(`${file}.lock`, stale, stale);
+    // Should break the empty stale lock and succeed.
+    assert.equal(withFileLock(file, () => 42, { lockWaitMs: 50 }), 42);
+  });
+
   it("retries a rename Windows refuses for a moment and cleans up the temp file when it can't", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "z.json");
