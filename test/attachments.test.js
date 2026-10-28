@@ -8,9 +8,9 @@ import {
   inspectAttachmentPaths,
   mimeTypeForFile,
   uploadAttachments,
-} from "../lib/attachments.js";
-import { launchThreadWithAttachments } from "../lib/launch.js";
-import { buildMessageDispatchCommand, sendThreadFollowUp } from "../lib/thread-control.js";
+} from "../lib/backend/t3/attachments.js";
+import { launchThreadWithAttachments } from "../lib/backend/t3/launch.js";
+import { buildMessageDispatchCommand, sendThreadFollowUp } from "../lib/backend/t3/thread-control.js";
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
 
 let dir;

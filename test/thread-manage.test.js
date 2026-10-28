@@ -17,7 +17,7 @@ import {
   respondToApproval,
   selectPendingRequest,
   answerThreadQuestion,
-} from "../lib/thread-manage.js";
+} from "../lib/backend/t3/thread-manage.js";
 
 const strip = ({ commandId, ...rest }) => {
   assert.equal(typeof commandId, "string");

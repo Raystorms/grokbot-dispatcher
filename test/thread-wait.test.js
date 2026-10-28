@@ -8,7 +8,7 @@ import {
   summarizeThreadTurn,
   trimAssistantText,
   waitForThreadSettled,
-} from "../lib/thread-wait.js";
+} from "../lib/backend/t3/thread-wait.js";
 
 describe("thread wait helpers", () => {
   it("validates timeout", () => {

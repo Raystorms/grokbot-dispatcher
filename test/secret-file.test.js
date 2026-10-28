@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync }
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { secureSecretFile } from "../lib/auth.js";
+import { secureSecretFile } from "../lib/backend/t3/auth.js";
 import { writeAtomic } from "../lib/json-store.js";
 import { SESSION_TOKEN as TOKEN } from "./fixtures.js";
 

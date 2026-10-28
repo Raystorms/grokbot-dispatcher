@@ -6,9 +6,9 @@ import { setLimitAutoResume } from "../lib/usage-limit.js";
 import { riskHint, approvalTexts } from "../lib/risk-hint.js";
 import { approvalBlock } from "../lib/wake-result.js";
 import { awaitingFromProjection, awaitingFromShell, endsWithQuestion } from "../lib/thread-attention.js";
-import { landingOf, observeLanding } from "../lib/send-landing.js";
+import { landingOf, observeLanding } from "../lib/backend/t3/send-landing.js";
 import { classifyNewUserMessages } from "../lib/takeover.js";
-import { buildReadView, limitStop, messageAuthor } from "../lib/thread-read.js";
+import { buildReadView, limitStop, messageAuthor } from "../lib/backend/t3/thread-read.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const AFTER = "2026-10-27T08:00:00.000Z";

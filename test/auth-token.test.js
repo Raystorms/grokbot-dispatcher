@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ensureSharedToken } from "../lib/auth.js";
-import { orchestrationHeaders } from "../lib/t3-client.js";
-import { resolveToken } from "../lib/token-pick.js";
+import { ensureSharedToken } from "../lib/backend/t3/auth.js";
+import { orchestrationHeaders } from "../lib/backend/t3/client.js";
+import { resolveToken } from "../lib/backend/t3/token-pick.js";
 import {
   parseTokenFileText,
   pickTokenFromOutput,
