@@ -1,11 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { updateJsonFile, withFileLock, writeAtomic } from "../lib/json-store.js";
+import { readJsonSafe, updateJsonFile, withFileLock, writeAtomic, writeJsonAtomic } from "../lib/json-store.js";
+import { readAutoResumeOptOuts } from "../lib/limit-resume.js";
+import { readNotifyState, readTrackedThreads } from "../lib/notify-state.js";
+import { readTakeovers } from "../lib/takeover.js";
+import { readActiveWorktreeClaims } from "../lib/worktree-claims.js";
+import { readWorktreeOptions } from "../lib/worktree-options.js";
 import { readSentLog } from "../lib/sent-log.js";
 import { readThreadLog } from "../lib/thread-log.js";
 import { readReadState } from "../lib/thread-read.js";
@@ -88,5 +93,120 @@ describe("json store", () => {
     assert.equal(calls, 3);
     assert.throws(() => writeAtomic(file, "2", { renameSync: () => { throw Object.assign(new Error("nope"), { code: "ENOSPC" }); } }), /nope/);
     assert.deepEqual(readdirSync(dir), ["z.json"]);
+  });
+});
+
+describe("readJsonSafe / writeJsonAtomic", () => {
+  it("reads a missing file as empty() and a damaged one as corrupt() (default empty), never throwing", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "a.json");
+    assert.equal(readJsonSafe(file), null);
+    assert.deepEqual(readJsonSafe(file, () => ({ x: [] })), { x: [] });
+    for (const text of ["", "{not json", '{"a":']) {
+      writeFileSync(file, text, "utf8");
+      assert.deepEqual(readJsonSafe(file, () => ({})), {});
+      assert.equal(readJsonSafe(file, () => "missing", { corrupt: () => "corrupt" }), "corrupt");
+    }
+    // A directory where the file should be: unreadable, so corrupt.
+    assert.equal(readJsonSafe(dir, () => "missing", { corrupt: () => "corrupt" }), "corrupt");
+    writeFileSync(file, "null", "utf8");
+    assert.equal(readJsonSafe(file, () => "missing"), null);
+  });
+
+  it("writes JSON that reads back, pretty or compact, and passes write options through", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "b.json");
+    const data = { threads: { th_1: { status: "done" } }, n: 2 };
+    writeJsonAtomic(file, data);
+    assert.deepEqual(readJsonSafe(file), data);
+    assert.equal(readFileSync(file, "utf8").split("\n").length, 2); // one line plus the final newline
+    let tmpSeen = null;
+    writeJsonAtomic(file, data, { pretty: true, beforeRename: (tmp) => (tmpSeen = tmp) });
+    assert.deepEqual(readJsonSafe(file), data);
+    assert.ok(readFileSync(file, "utf8").endsWith("}\n"));
+    assert.ok(readFileSync(file, "utf8").split("\n").length > 2);
+    assert.ok(tmpSeen && tmpSeen !== file);
+    assert.deepEqual(readdirSync(dir), ["b.json"]);
+  });
+
+  it("state readers return their empty value for a missing, damaged, null or wrong-shaped file", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "state.json");
+    const now = Date.parse("2026-01-01T00:00:00Z");
+    const readers = {
+      sentLog: [() => readSentLog("TestBot", { sentLogFile: file }), { threads: {} }],
+      threadLog: [() => readThreadLog("TestBot", { threadLogFile: file }), []],
+      takeovers: [() => readTakeovers({ takeoverFile: file }), { threads: {} }],
+      claims: [() => readActiveWorktreeClaims("TestBot", now, { claimsFile: file }), []],
+      worktreeOptions: [() => readWorktreeOptions("TestBot", { worktreeOptionsFile: file }), {}],
+    };
+    const cases = { missing: null, empty: "", damaged: "{oops", null: "null", array: "[1]", number: "7", wrongShape: '{"threads":5,"claims":{},"worktrees":"x"}' };
+    for (const [name, text] of Object.entries(cases)) {
+      if (text === null) assert.equal(existsSync(file), false);
+      else writeFileSync(file, text, "utf8");
+      for (const [reader, [read, empty]] of Object.entries(readers)) {
+        assert.deepEqual(read(), empty, `${reader} on ${name}`);
+      }
+    }
+    // Auto-resume opt-outs: missing or empty-shaped reads as none; an unreadable file as null (arm nothing).
+    const optOuts = () => readAutoResumeOptOuts({ autoResumeFile: file });
+    writeFileSync(file, "null", "utf8");
+    assert.deepEqual(optOuts(), {});
+    writeFileSync(file, "[1]", "utf8");
+    assert.deepEqual(optOuts(), {});
+    writeFileSync(file, "{oops", "utf8");
+    assert.equal(optOuts(), null);
+    writeFileSync(file, "", "utf8");
+    assert.equal(optOuts(), null);
+    assert.deepEqual(readAutoResumeOptOuts({ autoResumeFile: path.join(dir, "none.json") }), {});
+  });
+
+  it("state readers return what a valid file holds", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = (n) => path.join(dir, n);
+    const at = "2026-01-01T00:00:00.000Z";
+    writeJsonAtomic(file("sent.json"), { threads: { th_1: { messages: ["m1"] } } });
+    assert.deepEqual(readSentLog("TestBot", { sentLogFile: file("sent.json") }), { threads: { th_1: { messages: ["m1"] } } });
+    writeJsonAtomic(file("threads.json"), { threads: [{ threadId: "th_1", title: "t", createdAt: at }] });
+    assert.deepEqual(readThreadLog("TestBot", { threadLogFile: file("threads.json") }), [{ threadId: "th_1", title: "t", createdAt: at }]);
+    writeJsonAtomic(file("takeover.json"), { threads: { th_1: { state: "paused" } } });
+    assert.deepEqual(readTakeovers({ takeoverFile: file("takeover.json") }), { threads: { th_1: { state: "paused" } } });
+    writeJsonAtomic(file("claims.json"), { claims: [{ path: "/w/a", claimedAt: at }] });
+    assert.deepEqual(readActiveWorktreeClaims("TestBot", Date.parse(at) + 1000, { claimsFile: file("claims.json") }), [{ path: "/w/a", claimedAt: at }]);
+    writeJsonAtomic(file("options.json"), { worktrees: { "/w/a": { skipLfs: true } } });
+    assert.deepEqual(readWorktreeOptions("TestBot", { worktreeOptionsFile: file("options.json") }), { "/w/a": { skipLfs: true } });
+    writeJsonAtomic(file("resume.json"), { threads: { th_1: { off: true, at } } });
+    assert.deepEqual(readAutoResumeOptOuts({ autoResumeFile: file("resume.json") }), { th_1: { off: true, at } });
+  });
+
+  it("readNotifyState tells a missing file from a damaged one", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const stateFile = path.join(dir, "notify-state.json");
+    assert.deepEqual(readNotifyState({ stateFile }), { exists: false, state: { version: 1, threads: {} } });
+    for (const text of ["{oops", "", "null"]) {
+      writeFileSync(stateFile, text, "utf8");
+      // Damaged: catch up only on states newer than its last write.
+      const mtime = statSync(stateFile).mtime.toISOString();
+      assert.deepEqual(readNotifyState({ stateFile }), { exists: true, state: { version: 1, createdAt: mtime, threads: {} } }, text);
+    }
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    writeJsonAtomic(stateFile, { version: 1, createdAt, threads: { th_1: { status: "done" } }, finalWatch: ["th_1", 3] }, { pretty: true });
+    const { exists, state } = readNotifyState({ stateFile });
+    assert.equal(exists, true);
+    assert.equal(state.createdAt, createdAt);
+    assert.deepEqual(state.threads, { th_1: { status: "done" } });
+    assert.deepEqual(state.finalWatch, ["th_1"]);
+  });
+
+  it("readTrackedThreads skips a damaged thread log and keeps the others", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "CoreBot.threads.json"), "{oops", "utf8");
+    writeFileSync(path.join(dir, "GuideBot.threads.json"), "null", "utf8");
+    writeJsonAtomic(path.join(dir, "KitBot.threads.json"), { threads: [{ threadId: "th_1" }, { threadId: "th_2", pauseAt: 10 }] });
+    assert.deepEqual(readTrackedThreads({ botsDir: dir }), [
+      { bot: "KitBot", threadId: "th_1" },
+      { bot: "KitBot", threadId: "th_2", pauseAt: 10 },
+    ]);
   });
 });
