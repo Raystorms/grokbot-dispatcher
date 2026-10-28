@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
-import { BIN_PATH, readLastWatcher, readPidFile, STOP_WAIT_MS } from "../lib/watcher/supervisor.js";
+import { BIN_PATH, readLastWatcher, readPidFile, STOP_WAIT_MS, stopWatcher } from "../lib/watcher/supervisor.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const lib = (f) => JSON.stringify(pathToFileURL(path.resolve("lib", f)).href);
@@ -16,7 +16,7 @@ const lib = (f) => JSON.stringify(pathToFileURL(path.resolve("lib", f)).href);
  * start replaces it), gathers a state change it hasn't written yet, and, unless `answers` is false, looks
  * for a stop the way the real one does (exitWhenStopped). Resolves once it is ready.
  */
-async function standIn(dir, { answers = true } = {}) {
+async function standIn(dir, { answers = true, advertises = answers } = {}) {
   const pidFile = path.join(dir, "watch.pid.json");
   const stateFile = path.join(dir, "notify-state.json");
   const script = `
@@ -25,7 +25,7 @@ async function standIn(dir, { answers = true } = {}) {
     import { exitWhenStopped, flushStateOnExit } from ${lib("watcher/supervisor.js")};
     import { writeNotifyState } from ${lib("state/notify-state-store.js")};
     const pidFile = ${JSON.stringify(pidFile)};
-    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, heartbeatAt: new Date().toISOString(), codeStamp: 1, binPath: ${JSON.stringify(BIN_PATH)} }));
+    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, heartbeatAt: new Date().toISOString(), codeStamp: 1, binPath: ${JSON.stringify(BIN_PATH)}, ...(${advertises} ? { stopCheckMs: 250 } : {}) }));
     const state = { createdAt: "${T0}", threads: {} };
     const core = createWatcherCore({
       state, baseline: true, persistCoalesceMs: 60_000,
@@ -51,9 +51,10 @@ async function standIn(dir, { answers = true } = {}) {
 /**
  * Runs `body` (which ends with `return <value>`) with the supervisor in another process, as `watch --stop` or
  * a thread command would: a stand-in that is this process's child stays a zombie until this event loop reaps
- * it, so a stopper here would see it alive. Resolves with what it returned and how long that took.
+ * it, so a stopper here would see it alive. Its watcher folder (the spawn lock) is `dir`. Resolves with what
+ * it returned and how long that took.
  */
-function inStopper(body) {
+function inStopper(dir, body) {
   const script = `
     import * as supervisor from ${lib("watcher/supervisor.js")};
     import { readNotifyState } from ${lib("state/notify-state-store.js")};
@@ -62,7 +63,8 @@ function inStopper(body) {
     console.log(JSON.stringify({ result, ms: Date.now() - started }));
   `;
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
+    const env = { ...process.env, GROKBOT_DISPATCHER_WATCH_DIR: dir };
+    execFile(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 30_000, env }, (error, stdout, stderr) => {
       if (error) reject(new Error(`${error.message}\n${stderr}`));
       else resolve(JSON.parse(stdout));
     });
@@ -75,7 +77,7 @@ describe("stopping the watcher", () => {
     const w = await standIn(dir);
     try {
       assert.ok(!existsSync(w.stateFile), "still gathered when the stop comes");
-      const { result, ms } = await inStopper(`return supervisor.stopWatcher(${JSON.stringify({ pidFile: w.pidFile, lastFile: w.lastFile })});`);
+      const { result, ms } = await inStopper(dir, `return supervisor.stopWatcher(${JSON.stringify({ pidFile: w.pidFile, lastFile: w.lastFile })});`);
       assert.deepEqual(result, { stopped: true, pid: w.child.pid, wasRunning: true });
       assert.ok(ms < STOP_WAIT_MS, `it exited by itself, before the kill fallback (${ms} ms)`);
       assert.deepEqual(await w.exited, { code: 0, signal: null }, "a normal exit, not a kill");
@@ -92,7 +94,7 @@ describe("stopping the watcher", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-replace-"));
     const w = await standIn(dir);
     try {
-      const { result, ms } = await inStopper(`
+      const { result, ms } = await inStopper(dir, `
         let flushedBeforeSpawn = null;
         const r = supervisor.ensureWatcherRunning({
           force: true,
@@ -117,11 +119,25 @@ describe("stopping the watcher", () => {
     }
   });
 
+  it("kills a watcher whose record doesn't say it answers a stop at once, without waiting", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-old-"));
+    const w = await standIn(dir, { answers: false, advertises: false });
+    try {
+      const { result, ms } = await inStopper(dir, `return supervisor.stopWatcher(${JSON.stringify({ pidFile: w.pidFile, lastFile: w.lastFile })});`);
+      assert.deepEqual(result, { stopped: true, pid: w.child.pid, wasRunning: true });
+      assert.ok(ms < STOP_WAIT_MS, `no wait for a watcher that never looks (${ms} ms)`);
+      await w.exited;
+    } finally {
+      w.child.kill();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("kills a watcher that doesn't answer the stop in time", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-kill-"));
-    const w = await standIn(dir, { answers: false });
+    const w = await standIn(dir, { answers: false, advertises: true });
     try {
-      const { result, ms } = await inStopper(`return supervisor.stopWatcher(${JSON.stringify({ pidFile: w.pidFile, lastFile: w.lastFile, stopWaitMs: 300 })});`);
+      const { result, ms } = await inStopper(dir, `return supervisor.stopWatcher(${JSON.stringify({ pidFile: w.pidFile, lastFile: w.lastFile, stopWaitMs: 300 })});`);
       assert.deepEqual(result, { stopped: true, pid: w.child.pid, wasRunning: true });
       assert.ok(ms >= 300, "waited for it first");
       const end = await w.exited;
@@ -129,6 +145,41 @@ describe("stopping the watcher", () => {
       assert.equal(readPidFile({ pidFile: w.pidFile }), null);
     } finally {
       w.child.kill();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds the spawn lock while the watcher goes, and removes a pid record it writes again meanwhile", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-lock-"));
+    try {
+      const pidFile = path.join(dir, "watch.pid.json");
+      const record = { pid: 4242, heartbeatAt: new Date().toISOString(), stopCheckMs: 250 };
+      writeFileSync(pidFile, JSON.stringify(record));
+      const events = [];
+      let looks = 0;
+      const r = stopWatcher({
+        pidFile,
+        lastFile: path.join(dir, "watch.last.json"),
+        tryTakeSpawnLock: () => events.push("lock") > 0,
+        releaseSpawnLock: () => events.push("release"),
+        kill: (pid, sig) => {
+          assert.equal(pid, 4242);
+          looks++;
+          events.push(existsSync(pidFile) ? "record" : "no-record");
+          // Its status write lands just after the stopper removed the file: the record is back once.
+          if (looks === 2) writeFileSync(pidFile, JSON.stringify(record));
+          if (sig === 0 && looks < 4) return true;
+          throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        },
+      });
+      assert.deepEqual(r, { stopped: true, pid: 4242, wasRunning: true });
+      // The first look is the liveness check; the lock is taken before the pid file goes.
+      assert.deepEqual(events.slice(0, 2), ["record", "lock"]);
+      assert.equal(events.at(-1), "release");
+      assert.ok(looks >= 4, "it looked again after the record came back");
+      assert.deepEqual(events.slice(2, -1).filter((e) => e === "record"), [], "never left in place while it is going");
+      assert.equal(readPidFile({ pidFile }), null);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
