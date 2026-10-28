@@ -21,6 +21,7 @@ import {
 } from "../lib/backend/index.js";
 import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
+import { readAutoResumeOptOuts } from "../lib/limit-resume.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
@@ -331,14 +332,14 @@ describe("the t3 backend through the contract (fake T3)", () => {
 
   it("auto-resume --off opts a thread out for later limit stops, even when it isn't stopped now; without --off, back in", async () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
-    const file = path.join(t3.home, ".grokbot-dispatcher", "auto-resume.json");
+    const deps = { autoResumeFile: path.join(t3.home, ".grokbot-dispatcher", "auto-resume.json") };
     try {
       const off = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--off", "--any-thread"], t3.env);
       assert.deepEqual(off.json, { ok: true, threadId: live.id, autoResume: false, optOut: true, limited: false }, off.stdout + off.stderr);
-      assert.equal(JSON.parse(readFileSync(file, "utf8")).threads[live.id].off, true);
+      assert.equal(readAutoResumeOptOuts(deps)[live.id].off, true);
       const on = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--any-thread"], t3.env);
       assert.deepEqual(on.json, { ok: true, threadId: live.id, autoResume: true, optOut: false, limited: false }, on.stdout + on.stderr);
-      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).threads, {});
+      assert.deepEqual(readAutoResumeOptOuts(deps), {});
     } finally {
       t3.server.close();
     }

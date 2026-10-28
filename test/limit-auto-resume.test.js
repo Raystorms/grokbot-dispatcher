@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
@@ -677,7 +677,6 @@ describe("auto-resume opt-outs (auto-resume.json)", () => {
     assert.equal(readAutoResumeOptOuts(deps).a.bot, "CoreBot");
     setAutoResumeOptOut("a", false, {}, deps);
     assert.deepEqual(Object.keys(readAutoResumeOptOuts(deps)), ["b"]);
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(deps.autoResumeFile, "utf8")).threads), ["b"]);
   });
 
   it("an unreadable file reads as unknown (null), and is not overwritten", () => {

@@ -20,6 +20,7 @@ import { planBotWorktree } from "../lib/worktree/plan.js";
 import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
 import { resolveBusyWorktreePaths } from "../lib/worktree/busy.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { readThreadLog } from "../lib/thread-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
@@ -590,8 +591,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       assert.equal(out.json.threadId, "created");
       assert.equal(out.json.recoveredFromLostReply, true);
       assert.match(out.json.warnings.join(" "), /answer was lost .* created thread created/);
-      const log = JSON.parse(readFileSync(path.join(home, ".grokbot-dispatcher", "grok.threads.json"), "utf8"));
-      const records = Array.isArray(log) ? log : log.threads;
+      const records = readThreadLog("grok", { threadLogFile: path.join(home, ".grokbot-dispatcher", "grok.threads.json") });
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
       server.close();
