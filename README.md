@@ -98,7 +98,7 @@ Neither install method installs these for you: the bot only checks what's there 
 
 Give your Grok Bot the repo URL and say "set this up":
 
-> https://github.com/Raystorms/grokbot-dispatcher â€” set this up on my computer.
+> https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
 
 The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs itself in to T3, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
 
@@ -154,10 +154,10 @@ A few minutes later the watcher wakes the bot's routine:
 
 ```json
 {
-  "bot": "CoreBot", "threadId": "â€¦", "title": "CoreBot Â· Review PR 42",
+  "bot": "CoreBot", "threadId": "…", "title": "CoreBot · Review PR 42",
   "status": "completed", "reason": "completed",
-  "result": { "lastMessage": { "text": "Two issues found: â€¦" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
-  "usage": { "â€¦": "usage left per account" }
+  "result": { "lastMessage": { "text": "Two issues found: …" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
+  "usage": { "…": "usage left per account" }
 }
 ```
 
