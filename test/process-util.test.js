@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isPidAlive, killOnProcessExit } from "../lib/process-util.js";
+import { isPidAlive, killOnProcessExit, killProcessTree } from "../lib/process-util.js";
 import { beginWait, sentByThread } from "../lib/state/sent-log.js";
 
 function deadPid() {
@@ -68,5 +68,65 @@ describe("killOnProcessExit", () => {
     assert.equal(await exited, "SIGTERM");
     assert.ok(existsSync(file));
     assert.equal(readFileSync(file, "utf8"), "yes");
+  });
+});
+
+describe("killProcessTree", () => {
+  it("POSIX: asks the child's whole process group to stop, then kills it after the grace period", async () => {
+    const sent = [];
+    killProcessTree({ pid: 4242, kill: () => sent.push("child") }, { platform: "linux", kill: (pid, sig) => sent.push([pid, sig]), graceMs: 1 });
+    assert.deepEqual(sent, [[-4242, "SIGTERM"]]);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent, [[-4242, "SIGTERM"], [-4242, "SIGKILL"]]);
+  });
+
+  it("POSIX: no SIGKILL once the caller says the child's output closed", async () => {
+    const sent = [];
+    const cancel = killProcessTree({ pid: 4242 }, { platform: "darwin", kill: (pid, sig) => sent.push(sig), graceMs: 1 });
+    cancel();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent, ["SIGTERM"]);
+  });
+
+  it("Windows: kills the tree with taskkill /T /F (by full path), not just the direct child", () => {
+    const spawned = [];
+    let plain = 0;
+    killProcessTree(
+      { pid: 4242, kill: () => plain++ },
+      { platform: "win32", spawn: (cmd, args) => (spawned.push([cmd, ...args]), { on: () => {} }) },
+    );
+    assert.deepEqual(spawned.map(([cmd, ...args]) => [path.win32.basename(cmd), ...args]), [["taskkill.exe", "/pid", "4242", "/T", "/F"]]);
+    assert.match(spawned[0][0], /System32[\\/]taskkill\.exe$/);
+    assert.equal(plain, 0);
+  });
+
+  it("falls back to the child's own kill when there is no pid, taskkill can't start or the group is gone", () => {
+    let plain = 0;
+    const child = (pid) => ({ pid, kill: () => plain++ });
+    killProcessTree(child(undefined), { platform: "linux" });
+    killProcessTree(child(4242), { platform: "win32", spawn: () => { throw new Error("ENOENT"); } });
+    killProcessTree(child(4242), { platform: "linux", kill: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); } });
+    assert.equal(plain, 3);
+  });
+
+  it("a grandchild that ignores SIGTERM is gone too (real processes)", { skip: process.platform === "win32" && "POSIX process groups" }, async () => {
+    // The child (like npx) starts a grandchild (like t3) that ignores SIGTERM, then reports its pid.
+    const grandchild = `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`;
+    const script = `
+      const { spawn } = require("node:child_process");
+      const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore" });
+      console.log(g.pid);
+      setInterval(() => {}, 1000);
+    `;
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"], detached: true });
+    const grandPid = await new Promise((resolve, reject) => {
+      child.stdout.once("data", (d) => resolve(Number(String(d).trim())));
+      child.on("exit", () => reject(new Error("child exited early")));
+    });
+    assert.equal(isPidAlive(grandPid), true);
+    killProcessTree(child, { graceMs: 200 });
+    const deadline = Date.now() + 5_000;
+    while (isPidAlive(grandPid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(isPidAlive(grandPid), false, "the grandchild was killed with the group");
   });
 });

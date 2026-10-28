@@ -64,10 +64,12 @@ describe("auth keeper (watcher)", () => {
     assert.deepEqual(t.alerts, []);
   });
 
-  it("logs a renewal and the revokes that failed", async () => {
-    const t = setup({ renewWith: () => ok({ renewed: true, lastRenewAt: "2026-10-28T00:00:00.000Z", warnings: ["revoking T3 session x failed"] }) });
+  it("logs a renewal and each of its warnings (a revoke that failed, a renewal cut short and finished)", async () => {
+    const warnings = ["revoking T3 session x failed", "A key renewal was cut short before the new key was stored"];
+    const t = setup({ renewWith: () => ok({ renewed: true, lastRenewAt: "2026-10-28T00:00:00.000Z", warnings }) });
     await t.keeper.check();
-    assert.deepEqual(t.events(), ["auth-renewed", "auth-revoke-failed"]);
+    assert.deepEqual(t.events(), ["auth-renewed", "auth-renew-warning", "auth-renew-warning"]);
+    assert.deepEqual(t.logs.filter((l) => l.event === "auth-renew-warning").map((l) => l.warning), warnings);
   });
 
   it("a failed renewal is told to every bot once, again only after the repeat interval, and cleared by a good check", async () => {
