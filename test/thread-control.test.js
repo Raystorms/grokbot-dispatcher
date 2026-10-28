@@ -6,7 +6,7 @@ import {
   buildProviderSessionDetachCommands,
   findActiveRun,
   resolveMessageDispatchMode,
-} from "../lib/thread-control.js";
+} from "../lib/backend/t3/thread-control.js";
 
 describe("thread control payloads", () => {
   const idleProjection = {

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/thread-id.js";
+import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/backend/t3/thread-id.js";
 import { cliEnv } from "./cli-env.js";
 import { ARCHIVED_THREAD_UUID, OTHER_THREAD_ID, THREAD_ID, threadKey } from "./fixtures.js";
 

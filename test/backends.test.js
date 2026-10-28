@@ -18,8 +18,8 @@ import {
   selectBackend,
   supportedCapabilities,
   UnsupportedCapabilityError,
-} from "../lib/backends/index.js";
-import { t3Backend, threadSummary } from "../lib/backends/t3.js";
+} from "../lib/backend/index.js";
+import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
@@ -418,9 +418,13 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     }));
   /** Modules that are T3's transport, session or T3-only operations: the t3 backend's to use. */
   const T3_MODULES = [
+    "backend/t3/client.js", "backend/t3/ws-rpc.js", "backend/t3/orchestration-constants.js", "backend/t3/token-pick.js",
+    "backend/t3/auth.js", "backend/t3/config.js", "backend/t3/thread-control.js", "backend/t3/thread-compact.js",
+    "backend/t3/send-landing.js", "usage-limit.js", "local-branch.js", "worktree-busy.js", "backend/t3/project-add.js",
+    "usage.js", "backend/t3/manifest.js", "backend/t3/backend.js",
+    // The old paths of the moved modules, re-exports until they are deleted.
     "t3-client.js", "ws-rpc.js", "orchestration-constants.js", "token-pick.js", "auth.js", "config.js",
-    "thread-control.js", "thread-compact.js", "send-landing.js", "usage-limit.js", "local-branch.js",
-    "worktree-busy.js", "project-add.js", "usage.js", "manifest.js", "backends/t3.js",
+    "thread-control.js", "thread-compact.js", "send-landing.js", "project-add.js", "manifest.js", "backends/t3.js",
   ].map((m) => `lib/${m}`);
   /** Exported functions that take a T3 token first, from every module in lib, plus T3-specific reads. */
   const t3Functions = () => {
@@ -470,7 +474,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     it(`${rel} imports no T3 module and no T3 function`, () => {
       const imports = importsOf(rel);
       if (OPENS_WORKER.includes(rel)) {
-        assert.ok(imports.some((i) => i.from === "lib/backends/index.js" && i.names.includes("openWorker")), "uses the worker");
+        assert.ok(imports.some((i) => i.from === "lib/backend/index.js" && i.names.includes("openWorker")), "uses the worker");
       }
       const banned = t3Functions();
       for (const { from, names } of imports) {
@@ -480,7 +484,9 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     });
   }
 
-  it("a backend update replaces a running watcher (its code stamp covers lib/backends)", () => {
-    assert.ok(codeDirs().some((d) => path.resolve(d) === path.join(root, "lib", "backends")));
+  it("a backend update replaces a running watcher (its code stamp covers lib/backend and lib/backend/t3)", () => {
+    for (const dir of [["lib", "backend"], ["lib", "backend", "t3"]]) {
+      assert.ok(codeDirs().some((d) => path.resolve(d) === path.join(root, ...dir)), dir.join("/"));
+    }
   });
 });

@@ -4,7 +4,7 @@ import {
   buildLaunchPayload,
   resolveRuntimeMode,
   workspaceStrategyFromFlags,
-} from "../lib/launch.js";
+} from "../lib/backend/t3/launch.js";
 
 describe("launch payload", () => {
   it("defaults runtime to auto in resolver", () => {

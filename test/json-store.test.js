@@ -13,7 +13,7 @@ import { readActiveWorktreeClaims } from "../lib/worktree-claims.js";
 import { readWorktreeOptions } from "../lib/worktree-options.js";
 import { readSentLog } from "../lib/sent-log.js";
 import { readThreadLog } from "../lib/thread-log.js";
-import { readReadState } from "../lib/thread-read.js";
+import { readReadState } from "../lib/backend/t3/thread-read.js";
 
 const LIB = (name) => pathToFileURL(path.join(import.meta.dirname, "..", "lib", name)).href;
 
@@ -40,7 +40,7 @@ describe("json store", () => {
     const code = `
       const { recordSentMessage } = await import(${JSON.stringify(LIB("sent-log.js"))});
       const { appendThreadRecord } = await import(${JSON.stringify(LIB("thread-log.js"))});
-      const { saveReadCursor } = await import(${JSON.stringify(LIB("thread-read.js"))});
+      const { saveReadCursor } = await import(${JSON.stringify(LIB("backend/t3/thread-read.js"))});
       const [w, per, files] = [Number(process.argv[1]), Number(process.argv[2]), JSON.parse(process.argv[3])];
       for (let i = 0; i < per; i++) {
         const thread = "t" + (i % 2);
