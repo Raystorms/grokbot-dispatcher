@@ -44,6 +44,8 @@ function setup({ tracked = ["a"], respond, fetchResultProjection, listProcesses,
   const timers = [];
   const state = given ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state,
     persist: () => {},
     readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),

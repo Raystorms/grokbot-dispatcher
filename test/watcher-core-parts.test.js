@@ -32,6 +32,8 @@ function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjecti
   const store = { threads: { ...takeovers } };
   const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline: false,
     persist: () => {},

@@ -39,6 +39,8 @@ function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, resp
   const writes = [];
   const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline,
     persist: () => writes.push(structuredClone(st)),

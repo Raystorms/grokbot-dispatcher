@@ -72,6 +72,8 @@ function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, n
   const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "gd-takeover-")), "takeover.json");
   const holder = { projection, fetchGate };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: state ?? { createdAt: T0, threads: {} },
     baseline: false,
     persist: () => {},

@@ -34,6 +34,8 @@ function setup({ state, nowMs = Date.parse(at(MIN)), previousSeenAt, fetchProjec
   const st = state ?? { createdAt: T0, threads: {} };
   const store = { threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline: false,
     persist: () => {},

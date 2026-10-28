@@ -63,7 +63,8 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Each wake carries a short result (last message, PR links, branch, diff size) and the usage left on each account, so the bot often doesn't need to `read`.
 - A completed wake waits while the turn's delegated task or background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
 - When you type into a bot's thread yourself, the bot is told once and its notifications pause until you hand the thread back.
-- Unread wakes are re-sent, and a restarted watcher catches up on what it missed.
+- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <name> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).
+- Unread questions and approvals are re-sent, and a restarted watcher catches up on what it missed.
 
 **Usage limits**
 - A thread that stops on a usage limit is resumed by T3 when the limit resets (auto-resume, on by default, can be turned off per thread).
