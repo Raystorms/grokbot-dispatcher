@@ -21,7 +21,7 @@ import { planBotWorktree } from "../lib/worktree/plan.js";
 import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
 import { resolveBusyWorktreePaths } from "../lib/worktree/busy.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
-import { readThreadLog } from "../lib/thread-log.js";
+import { readThreadLog } from "../lib/state/thread-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */

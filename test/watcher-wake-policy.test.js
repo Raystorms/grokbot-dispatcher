@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { planNotifications } from "../lib/watcher/core/planning.js";
-import { parseNotifyConfig } from "../lib/notify-config.js";
+import { parseNotifyConfig } from "../lib/state/notify-config.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { resolveWakePolicy } from "../lib/wake/policy.js";
 import { cliEnv } from "./cli-env.js";

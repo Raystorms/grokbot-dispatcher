@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseNotifyConfig } from "../lib/notify-config.js";
+import { parseNotifyConfig } from "../lib/state/notify-config.js";
 import { DEFAULT_STALL_MS, deriveNotifyState as deriveBare, isCoveredBy, resolveStallMs } from "../lib/watcher/core/planning.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { wakeReason } from "../lib/wake/statuses.js";

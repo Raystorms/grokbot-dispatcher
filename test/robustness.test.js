@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/sent-log.js";
+import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/state/sent-log.js";
 import { TERMINAL_RUN_STATUSES } from "../lib/wake/statuses.js";
 import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher/supervisor.js";
 import { redactSecrets } from "../lib/redact.js";

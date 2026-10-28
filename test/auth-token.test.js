@@ -12,7 +12,7 @@ import {
   parseTokenFileText,
   pickTokenFromOutput,
   readTokenFile,
-} from "../lib/token-file.js";
+} from "../lib/backend/t3/token-file.js";
 import { OTHER_SESSION_TOKEN, SESSION_TOKEN as TOKEN } from "./fixtures.js";
 
 const LOG_LINE =

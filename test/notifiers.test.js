@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describeBotConfig, findBotConfig, parseNotifyConfig, setBotNotifyConfig } from "../lib/notify-config.js";
+import { describeBotConfig, findBotConfig, parseNotifyConfig, setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { deliverWake, postNotify } from "../lib/notify-send.js";
 import { buildNotifyPayload, deriveNotifyState, wakeTitle } from "../lib/watcher/core/planning.js";
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";

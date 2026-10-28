@@ -14,7 +14,7 @@ import {
   stripHeaderPrefix,
   validateHeaderName,
   validateWebhookUrl,
-} from "../lib/notify-config.js";
+} from "../lib/state/notify-config.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 
 function tmpDeps() {

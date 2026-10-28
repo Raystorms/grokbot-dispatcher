@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { assertSafeToReuseWithDefault, explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
 import { detectSquashMerge, executeWorktreePlan, isSquashMergedInto, isUpstreamGone } from "../lib/worktree/git-runner.js";
-import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/worktree-options.js";
+import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/state/worktree-options.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
-import { consumeWorktreeClaim } from "../lib/worktree-claims.js";
+import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
