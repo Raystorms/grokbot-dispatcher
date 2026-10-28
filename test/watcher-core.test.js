@@ -496,6 +496,46 @@ describe("watcher core: state-file writes", () => {
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].busyRuns, { a: "run_a" });
   });
+
+  it("strips payload.result from stored records to keep the state file small", async () => {
+    const { core, posts, writes } = setup({
+      fetchResultProjection: async () => ({ visibleTurnItems: [], messages: [] }),
+    });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    assert.equal(posts.length, 1, "wake was sent");
+    assert.ok("result" in posts[0], "result goes out in the POST");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].threads.a?.payload?.result, undefined, "result not stored in state");
+    assert.equal(writes[0].threads.a?.payload?.status, "completed", "rest of payload is kept");
+  });
+
+  it("skips the state-file write when nothing changed (same-bytes check in runtime persist)", () => {
+    const writes = [];
+    let lastWritten = null;
+    const st = { createdAt: T0, threads: {} };
+    const core = createWatcherCore({
+      wakeDefaults: { wakePolicy: "all" },
+      state: st,
+      baseline: false,
+      persist: () => {
+        const text = JSON.stringify(st);
+        if (text === lastWritten) return;
+        lastWritten = text;
+        writes.push(structuredClone(st));
+      },
+      readTracked: () => [],
+      readConfig: () => ({ bots: { CoreBot: ENTRY } }),
+      post: async () => ({ ok: true, status: 200, attempts: 1 }),
+      log: () => {},
+      now: () => Date.parse(AFTER) + 60_000,
+    });
+    core.applyHttpSnapshot({ threads: [] });
+    core.flushPersist();
+    const after = writes.length;
+    core.flushPersist();
+    assert.equal(writes.length, after, "identical state: no second write");
+  });
 });
 
 describe("watcher process helpers", () => {
