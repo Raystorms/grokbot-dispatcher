@@ -46,7 +46,7 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
   const posts = [];
   const logs = [];
   const timers = [];
-  const env = { runs: [], turnItems: [], readAt: null };
+  const env = { runs: [], turnItems: [], readAt: null, failPosts: 0 };
   const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   /** The state file as each write left it (gathered writes wait a minute: only the immediate ones land). */
   const writes = [];
@@ -58,6 +58,10 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
     readTracked: () => [{ bot: "CoreBot", threadId: THREAD_ID }],
     readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake } : {}) }),
     post: async (_e, payload) => {
+      if (env.failPosts > 0) {
+        env.failPosts--;
+        return { ok: false, status: 503, attempts: 1, error: "unavailable" };
+      }
       posts.push(payload);
       return { ok: true, status: 200, attempts: 1 };
     },
@@ -452,5 +456,47 @@ describe("wake policy: review regressions (round 1)", () => {
     await s.show("2026-10-23T09:04:46.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
     assert.equal(s.posts.length, 2);
     assert.ok(!(s.posts[1].foldedEnds ?? []).some((e) => e.runId === run(2) && e.status === "completed"), JSON.stringify(s.posts[1].foldedEnds));
+  });
+});
+
+describe("wake policy: review regressions (round 2)", () => {
+  const done1 = completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z");
+  const queued2 = shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null });
+
+  it("a completion behind a queued follow-up whose delivery fails is tried again", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", done1);
+    await s.show("2026-10-23T09:01:10.000Z", queued2);
+    s.env.failPosts = 1;
+    await s.show("2026-10-23T09:01:46.000Z", queued2);
+    assert.ok(s.logs.some((l) => l.event === "notify-failed"));
+    // Retried on the next pass (once, not again later).
+    await s.show("2026-10-23T09:02:46.000Z", queued2);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.at]), [["completed", "2026-10-23T09:01:00.000Z"]]);
+  });
+
+  it("a completion waiting behind a queued follow-up survives a restart", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", done1);
+    await s.show("2026-10-23T09:01:10.000Z", queued2);
+    // The watcher stops (flushing what it gathered) and a new one starts while run 2 is still queued.
+    s.core.flushPersist();
+    const r = setup({ state: s.writes.at(-1), now: "2026-10-23T09:01:20.000Z" });
+    await r.start(queued2);
+    await r.show("2026-10-23T09:01:46.000Z", queued2);
+    assert.deepEqual(r.posts.map((p) => [p.status, p.at]), [["completed", "2026-10-23T09:01:00.000Z"]]);
+  });
+
+  it("a held completion whose hold gives way to a run queued behind the task is listed in the next wake", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z", { pendingBackgroundTasks: [SUBAGENT] }));
+    await s.show("2026-10-23T09:02:00.000Z", { ...queued2, pendingBackgroundTasks: [SUBAGENT] });
+    await s.show("2026-10-23T09:03:00.000Z", running(3, "2026-10-23T09:03:00.000Z"));
+    await s.show("2026-10-23T09:04:00.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
+    await s.show("2026-10-23T09:04:46.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.foldedEnds]), [["completed", [{ status: "completed", runId: run(1), at: "2026-10-23T09:01:00.000Z" }]]]);
   });
 });
