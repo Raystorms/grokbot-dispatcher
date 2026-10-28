@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher-core.js";
-import { readNotifyState } from "../lib/notify-state.js";
+import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { setLimitAutoResume } from "../lib/usage-limit.js";
 import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/limit-resume.js";
 

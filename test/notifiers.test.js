@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, setBotNotifyConfig } from "../lib/notify-config.js";
 import { deliverWake, postNotify } from "../lib/notify-send.js";
-import { buildNotifyPayload, deriveNotifyState } from "../lib/notify-state.js";
+import { buildNotifyPayload, deriveNotifyState } from "../lib/watcher/core/planning.js";
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
 import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake-format.js";

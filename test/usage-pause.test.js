@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher-core.js";
-import { readNotifyState, writeNotifyState } from "../lib/notify-state.js";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import {
   pauseDispatchMode,
   COMPACT_WAIT_MS,
