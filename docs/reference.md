@@ -13,6 +13,7 @@ The full command reference, wake format and notes on how each part was checked a
 - [Notifier connectors](#notifier-connectors)
 - [Worker backends](#worker-backends)
 - [`usage`](#usage)
+- [Source layout](#source-layout)
 - [Tests](#tests)
 - [Verified vs inferred](#verified-vs-inferred-no-live-t3-in-ci)
 
@@ -654,6 +655,27 @@ Reads each `~/.t3/caches/<instanceId>.json` and summarizes `usageLimits` per acc
 ```powershell
 .\grokbot-dispatcher.ps1 usage
 ```
+
+## Source layout
+
+Where the code lives, for anyone changing it. The rules it is held to are in [standards.md](standards.md). A moved module leaves nothing behind at its old path (`test/backends.test.js` checks), so look for a module by the paths below.
+
+| Path | What it holds |
+|------|---------------|
+| `bin/grokbot-dispatcher.mjs` | The entry point: parse the arguments, run the command, print one JSON object (`printJson`, `fail`). |
+| [`lib/cli/`](../lib/cli/) | `parse-args.js` (argv), `help.js` (`commandHelp()`), `output.js` (`printJson`, `fail`, `redactSecrets`, `redactStrict`, `KNOWN_ERROR_CODES`), `env.js` (`envName`, `envValue`: the `GROKBOT_DISPATCHER_` variables), `helpers.js`, `flag-values.js` and `thread-access.js` (the `--any-thread` check). |
+| [`lib/cli/commands/`](../lib/cli/commands/) | One module per command or command group (`send.js`, `launch.js`, `watch.js`, `notify.js`, `setup.js`, `worktree.js`, `auto-resume.js`, `takeover.js`, …), wired up in `index.js`. |
+| [`lib/backend/`](../lib/backend/) | `index.js`: the backend contract, the capability groups and `openWorker` (see [Worker backends](#worker-backends)). |
+| [`lib/backend/t3/`](../lib/backend/t3/) | The T3 Code backend, and the only place that speaks T3: `backend.js` (the adapter), `client.js` and `ws-rpc.js` (HTTP and WebSocket RPC), `token-pick.js`, `auth.js`, `config.js` and `manifest.js` (session, key, models), `launch.js`, `attachments.js`, `send-landing.js`, `project-add.js`, and the thread modules (`thread-id.js`, `thread-read.js`, `thread-manage.js`, `thread-control.js`, `thread-compact.js`, `thread-wait.js`). |
+| [`lib/watcher/`](../lib/watcher/) | The watcher process: `runtime.js` (`watch --run`: pid file, poll loop, stream), `supervisor.js` (pid record, lazy start, replacing outdated code, stop, the tray helper) and `logger.js` (`watch.log` and its rotation). |
+| [`lib/watcher/core/`](../lib/watcher/core/) | The wake engine, composed in `index.js` from `planning.js` (what state a thread is in: `deriveNotifyState`, stall and hold rules), `snapshot.js` (shell and stream reconciliation, runs hidden from the shell), `delivery.js` (in-flight and queued wakes, the single-wake check, recording), `resends.js`, `holds-tasks.js` (completions held for a delegated task), `holds-jobs.js` (completions held for background jobs), `finals.js` (the final wake after a restart, unwoken stalls), `step-in.js` (`user-stepped-in`), `limit-arms.js` (arming limit stops for T3's auto-resume), `wake-blocks.js` (the `result`, `usage` and `approval` blocks), `runs.js` and `constants.js`. |
+| [`lib/state/`](../lib/state/) | `notify-state-store.js`: reading and writing `notify-state.json` and the tracked-thread list, nothing else. The other stores are still at the top of `lib/`: `sent-log.js`, `thread-log.js`, `limit-resume.js` (auto-resume opt-outs), `takeover.js`, `worktree-claims.js`, `worktree-options.js`, `settings.js`, `token-file.js`, `notify-config.js`. |
+| `lib/json-store.js`, `lib/paths.js`, `lib/process-util.js`, `lib/timeouts.js` | The shared helpers: `readJsonSafe`, `writeJsonAtomic`, `updateJsonFile` and the file lock; every data-folder path; `isPidAlive`; `withTimeout`. |
+| [`lib/wake/`](../lib/wake/) | The wake, whatever backend made it: `statuses.js` (statuses, `wakeReason`, limit-stop facts), `format.js` (the [wake format](#watch---status----stop---dry-run--wake-bots-when-their-threads-settle) version 1), `result.js` (the `result` block), `usage.js` (the `usage` block and its cache) and `risk-hint.js` ([approval risk](#risk-hint-on-approvals)). |
+| [`lib/usage/`](../lib/usage/) | `read.js` (the `usage` command and provider caches) and `limits.js` (usage-limit stops); [`pause/`](../lib/usage/pause/) is the [low-usage pause](#low-usage-pause---pause-at): `controller.js`, `policy.js`, `schedulers.js`, `dispatch-mode.js` and `actions.js`. |
+| [`lib/worktree/`](../lib/worktree/) | Bot worktrees: `command.js` (the `worktree` command), `plan.js` (reuse or create), `git-runner.js`, `paths.js` (naming and path comparison), `busy.js`, `local-branch.js` and `prepared.js` (the retry hint after a launch error). [`jobs/`](../lib/worktree/jobs/) finds the background jobs of a worktree: `index.js` (records and samples, any platform) and the Windows-only `list-processes-win.js`, `exit-watch-win.js` and `powershell-win.js`. |
+| [`lib/notifiers/`](../lib/notifiers/) | The [notifier connectors](#notifier-connectors): `index.js` and `grokbot.js`. `lib/notify-send.js` delivers one wake through one (with the short retries), `lib/watch-stream.js` is the watcher's WebSocket and poll feeds. `lib/attachment-files.js`, `lib/thread-title.js` and `lib/thread-attention.js` (`plan-ready`, `asked-you`) are small backend-neutral helpers. |
+| [`lib/setup-ui/`](../lib/setup-ui/), [`lib/tray/`](../lib/tray/) | The [local setup page](#setup-ui---bot-name---open---timeout-min-local-setup-page) and the [tray icon](#tray-icon) helper. |
 
 ## Tests
 
