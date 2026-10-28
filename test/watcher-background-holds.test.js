@@ -55,7 +55,7 @@ function setup({ state, config = {}, wakePolicy = "all", backendPendingWork = pe
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => ({ runs: env.runs, messages: [] }),
+    fetchProjection: async () => (env.fetch ? env.fetch() : { runs: env.runs, messages: [] }),
     readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map() }),
     lastReadAt: () => null,
     readTakeovers: () => ({ threads: {} }),
@@ -200,6 +200,17 @@ describe("watcher: completed wake held for background work", () => {
     assert.equal(third.posts.length, 0);
   });
 
+  it("a watch hold on a thread without timestamps keeps its elapsed wait across a restart", async () => {
+    const bare = shell({ latestRunStartedAt: null, latestRunCompletedAt: null, createdAt: at(-60 * MIN), pendingBackgroundTasks: [PR_WATCH] });
+    const state = { createdAt: T0, threads: {}, holdSeen: { a: { runId: "r1", at: Date.parse(at(-MIN)) } } };
+    const { posts, start, tick } = setup({ state });
+    await start(bare);
+    await tick(8 * MIN);
+    assert.equal(posts.length, 0, "the watch has held for 9 of its 10 minutes");
+    await tick(MIN + 100);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
   it("without the backend's pending work nothing is held", async () => {
     const { posts, start, show } = setup({ backendPendingWork: null });
     await start(running("r1"));
@@ -235,6 +246,36 @@ describe("watcher: a follow-up stopped unstarted while work is out (the hold lef
     assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r7"));
     await tick(30 * MIN);
     assert.equal(posts.filter((p) => !p.resend).length, 1, "one wake (re-sends of an unread one aside)");
+  });
+
+  it("hidden run: work showing up while its completion's wake is being built holds it, and the release still wakes", async () => {
+    const { posts, env, start, show, tick } = setup();
+    await start(running("r7"));
+    await show(shell({ status: "cancelled", latestRunId: "r8", activeRunId: "r7", latestRunStartedAt: null, latestRunCompletedAt: at(MIN) }));
+    env.runs = [
+      { id: "r7", status: "completed", startedAt: at(-MIN), completedAt: at(2 * MIN) },
+      { id: "r8", status: "cancelled", startedAt: null, completedAt: at(MIN) },
+    ];
+    const stopped = { status: "cancelled", latestRunId: "r8", activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(MIN) };
+    // r7's end is looked up and its wake planned; the wake's result read waits ...
+    let open;
+    const lookups = env.runs;
+    env.fetch = () => {
+      env.fetch = () => new Promise((r) => (open = r)).then(() => ({ runs: lookups, messages: [] }));
+      return { runs: lookups, messages: [] };
+    };
+    await show(shell(stopped));
+    await tick();
+    // ... while a subagent shows up on the thread.
+    await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
+    open?.();
+    await tick();
+    assert.equal(posts.length, 0, "held: the subagent is out");
+    await show(shell({ ...stopped, pendingBackgroundTasks: [] }));
+    await tick(MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1, "one wake once the subagent is gone");
+    assert.equal(posts[0].status, "cancelled");
+    assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r7"));
   });
 
   it("hidden run: the subagent's result starting the next run wakes once, for that run, listing the held end", async () => {
