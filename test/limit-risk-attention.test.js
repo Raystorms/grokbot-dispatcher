@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher-core.js";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { buildNotifyPayload, deriveNotifyState } from "../lib/watcher/core/planning.js";
 import { setLimitAutoResume } from "../lib/usage-limit.js";
 import { riskHint, approvalTexts } from "../lib/risk-hint.js";

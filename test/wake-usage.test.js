@@ -14,7 +14,7 @@ import {
   USAGE_MAX_WINDOWS,
 } from "../lib/wake-usage.js";
 import { summarizeProvider } from "../lib/usage.js";
-import { createWatcherCore } from "../lib/watcher-core.js";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
 
 const NOW = Date.parse("2026-10-24T00:00:00.000Z");
 const FUTURE = "2026-10-24T05:00:00.000Z";

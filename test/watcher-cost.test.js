@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore, JOB_SCAN_TTL_MS, RESULT_PROJECTION_TTL_MS } from "../lib/watcher-core.js";
+import { createWatcherCore, JOB_SCAN_TTL_MS, RESULT_PROJECTION_TTL_MS } from "../lib/watcher/core/index.js";
 
 const MIN = 60_000;
 const SEC = 1000;
