@@ -19,7 +19,7 @@ import { findThreadFromLostLaunch } from "../lib/backend/t3/launch.js";
 import { withPreparedWorktree } from "../lib/worktree/prepared.js";
 import { planBotWorktree } from "../lib/worktree/plan.js";
 import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
-import { resolveBusyWorktreePaths } from "../lib/worktree/busy.js";
+import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { readThreadLog } from "../lib/state/thread-log.js";
 import { cliEnv, withHome } from "./cli-env.js";

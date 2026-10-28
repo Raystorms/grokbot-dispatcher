@@ -10,6 +10,7 @@ import {
   assertCleanProjectCheckout,
   executeLocalBranchPlan,
 } from "../lib/worktree/local-branch.js";
+import { assertNoActiveTurnOnProject } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
 
 function mockGit(responses) {
@@ -142,6 +143,7 @@ describe("local branch checkout for launch", () => {
           },
           {
             spawnSync,
+            assertNoActiveTurn: assertNoActiveTurnOnProject,
             shell: {
               threads: [{ id: "th_live", projectId: "proj-1", status: "active" }],
             },

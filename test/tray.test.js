@@ -69,20 +69,25 @@ describe("tray supervisor", () => {
       assert.deepEqual(t.tray.status(), { running: true, pid: t.spawns[0].pid, reason: null });
     } finally {
       t.tray.stop();
+      await exited(t.spawns[0]);
     }
-    await exited(t.spawns[0]);
   });
 
   it("action:stop stops the watcher and kills the helper", async () => {
     let stops = 0;
     const t = run("stop", { stopWatcher: () => stops++ });
-    await t.waitFor(() => stops > 0, "stopWatcher");
-    await exited(t.spawns[0]);
-    assert.equal(stops, 1);
-    assert.equal(t.spawns.length, 1, "a stop is not a crash: no respawn");
-    assert.ok(!t.logs.some((l) => l.event === "tray-exit"));
-    assert.equal(t.tray.status().reason, "stopped");
-    assert.equal(t.exitHooks.length, 0, "exit hook removed");
+    try {
+      await t.waitFor(() => stops > 0, "stopWatcher");
+      await exited(t.spawns[0]);
+      assert.equal(stops, 1);
+      assert.equal(t.spawns.length, 1, "a stop is not a crash: no respawn");
+      assert.ok(!t.logs.some((l) => l.event === "tray-exit"));
+      assert.equal(t.tray.status().reason, "stopped");
+      assert.equal(t.exitHooks.length, 0, "exit hook removed");
+    } finally {
+      t.tray.stop();
+      for (const c of t.spawns) await exited(c);
+    }
   });
 
   it("action:open-setup spawns `setup ui --open` detached", async () => {
@@ -99,8 +104,8 @@ describe("tray supervisor", () => {
       assert.equal(calls[0].opts.stdio, "ignore");
     } finally {
       t.tray.stop();
+      await exited(t.spawns[0]);
     }
-    await exited(t.spawns[0]);
   });
 
   it("logs error lines redacted", async () => {
@@ -112,33 +117,42 @@ describe("tray supervisor", () => {
       assert.ok(!error.includes(SESSION_TOKEN.slice(0, 20)), error);
     } finally {
       t.tray.stop();
+      await exited(t.spawns[0]);
     }
-    await exited(t.spawns[0]);
   });
 
   it("retries a crashing helper 3 times, then logs tray-failed once", async () => {
     const t = run("crash");
-    await t.waitFor(() => t.logs.some((l) => l.event === "tray-failed"), "tray-failed");
-    await Promise.all(t.spawns.map(exited));
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(TRAY_MAX_RETRIES, 3);
-    assert.equal(t.spawns.length, 1 + TRAY_MAX_RETRIES);
-    assert.equal(t.logs.filter((l) => l.event === "tray-failed").length, 1);
-    assert.equal(t.logs.filter((l) => l.event === "tray-exit").length, 1 + TRAY_MAX_RETRIES);
-    assert.match(t.logs.find((l) => l.event === "tray-exit").error, /boom/);
-    assert.deepEqual(t.tray.status(), { running: false, pid: null, reason: "failed" });
-    assert.deepEqual(t.changes.at(-1), { running: false, pid: null, reason: "failed" });
-    t.tray.stop();
+    try {
+      await t.waitFor(() => t.logs.some((l) => l.event === "tray-failed"), "tray-failed");
+      await Promise.all(t.spawns.map(exited));
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(TRAY_MAX_RETRIES, 3);
+      assert.equal(t.spawns.length, 1 + TRAY_MAX_RETRIES);
+      assert.equal(t.logs.filter((l) => l.event === "tray-failed").length, 1);
+      assert.equal(t.logs.filter((l) => l.event === "tray-exit").length, 1 + TRAY_MAX_RETRIES);
+      assert.match(t.logs.find((l) => l.event === "tray-exit").error, /boom/);
+      assert.deepEqual(t.tray.status(), { running: false, pid: null, reason: "failed" });
+      assert.deepEqual(t.changes.at(-1), { running: false, pid: null, reason: "failed" });
+    } finally {
+      t.tray.stop();
+      await Promise.all(t.spawns.map(exited));
+    }
   });
 
   it("kills the helper on process exit", async () => {
     const t = run("args", { platform: "darwin" });
-    await t.waitFor(() => t.logs.some((l) => l.event === "tray-ready"), "ready");
-    assert.equal(t.exitHooks.length, 1);
-    t.exitHooks[0]();
-    await exited(t.spawns[0]);
-    assert.equal(t.spawns.length, 1);
-    assert.equal(t.tray.status().reason, "stopped");
+    try {
+      await t.waitFor(() => t.logs.some((l) => l.event === "tray-ready"), "ready");
+      assert.equal(t.exitHooks.length, 1);
+      t.exitHooks[0]();
+      await exited(t.spawns[0]);
+      assert.equal(t.spawns.length, 1);
+      assert.equal(t.tray.status().reason, "stopped");
+    } finally {
+      t.tray.stop();
+      for (const c of t.spawns) await exited(c);
+    }
   });
 
   it("on Windows leaves the helper to remove its icon and exit by itself on process exit", async () => {

@@ -7,7 +7,7 @@ import {
   isThreadBlockingWorktreeReuse,
   resolveBusyWorktreePaths,
   worktreeHoldVerdict,
-} from "../lib/worktree/busy.js";
+} from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
 
 function writeThreadLog(file, threads) {

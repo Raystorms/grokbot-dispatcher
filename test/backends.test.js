@@ -50,7 +50,7 @@ describe("backend contract", () => {
   it("groups the worker side into named capabilities, each a fixed list of methods", () => {
     assert.deepEqual(Object.keys(CAPABILITIES), [
       "auth", "projects", "threads", "turns", "messages", "requests", "control",
-      "models", "organize", "limits", "usage", "worktrees", "events",
+      "models", "organize", "limits", "usage", "runs", "worktrees", "events",
     ]);
     for (const methods of Object.values(CAPABILITIES)) {
       assert.ok(methods.length > 0);
@@ -422,7 +422,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
   const T3_MODULES = [
     "backend/t3/client.js", "backend/t3/ws-rpc.js", "backend/t3/orchestration-constants.js", "backend/t3/token-pick.js",
     "backend/t3/auth.js", "backend/t3/cli-launch.js", "backend/t3/config.js", "backend/t3/thread-control.js", "backend/t3/thread-compact.js",
-    "backend/t3/send-landing.js", "usage/limits.js", "worktree/local-branch.js", "worktree/busy.js", "backend/t3/project-add.js",
+    "backend/t3/send-landing.js", "usage/limits.js", "backend/t3/project-add.js",
     "usage/read.js", "usage/pause/actions.js", "usage/pause/dispatch-mode.js", "backend/t3/manifest.js", "backend/t3/backend.js",
   ].map((m) => `lib/${m}`);
   /**
@@ -441,6 +441,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "cli/env.js",
     "sent-log.js", "thread-log.js", "limit-resume.js", "worktree-claims.js", "worktree-options.js",
     "settings.js", "token-file.js", "notify-config.js",
+    "worktree/busy.js",
   ].map((m) => `lib/${m}`);
 
   it("moved modules live only at their new paths (none at their old paths)", () => {
