@@ -185,4 +185,31 @@ describe("worktree busy resolution", () => {
     });
     assert.equal(busyPaths.size, 0);
   });
+
+  it("re-throws a t3-auth error from getShellSnapshot so worktree returns auth-required", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const authErr = new Error("T3 rejected the request");
+    authErr.code = "t3-auth";
+    await assert.rejects(
+      resolveBusyWorktreePaths("CoreBot", {
+        token: "tok",
+        threadLogFile: join(dir, "CoreBot.threads.json"),
+        claimsFile: join(dir, "CoreBot.worktree-claims.json"),
+        getShellSnapshot: async () => { throw authErr; },
+      }),
+      (e) => e.code === "t3-auth",
+    );
+  });
+
+  it("treats other getShellSnapshot errors as T3 unreachable (not re-thrown)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const { t3Reachable, warning } = await resolveBusyWorktreePaths("CoreBot", {
+      token: "tok",
+      threadLogFile: join(dir, "CoreBot.threads.json"),
+      claimsFile: join(dir, "CoreBot.worktree-claims.json"),
+      getShellSnapshot: async () => { throw new Error("connection refused"); },
+    });
+    assert.equal(t3Reachable, false);
+    assert.match(warning, /Could not reach T3/);
+  });
 });

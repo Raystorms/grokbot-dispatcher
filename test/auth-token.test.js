@@ -1,9 +1,11 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ensureSharedToken } from "../lib/backend/t3/auth.js";
+import { t3CliLaunch } from "../lib/backend/t3/cli-launch.js";
 import { orchestrationHeaders } from "../lib/backend/t3/client.js";
 import { resolveToken } from "../lib/backend/t3/token-pick.js";
 import {
@@ -17,11 +19,27 @@ const LOG_LINE =
   "timestamp=2026-10-21T10:00:00.000Z level=INFO fiber=#12 message=\"Removed expired attachment uploads\" count=0";
 const NOISY_OUTPUT = `${LOG_LINE}\n${TOKEN}\nINFO done\n`;
 
-function fakeSpawn(stdout, calls = []) {
-  return (cmd, args) => {
+/**
+ * Build a fake async `spawn` that records calls and resolves with stdout.
+ * calls receives [cmd, args, opts] for each invocation.
+ */
+function makeSpawn(stdout, { calls = [], stderr = "", exitCode = 0, error = null } = {}) {
+  return (cmd, args, _opts) => {
     calls.push([cmd, args]);
-    if (cmd === "icacls") return { status: 0 };
-    return { status: 0, stdout, stderr: "" };
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    setImmediate(() => {
+      if (error) {
+        proc.emit("error", error);
+        return;
+      }
+      if (stdout) proc.stdout.emit("data", stdout);
+      if (stderr) proc.stderr.emit("data", stderr);
+      proc.emit("close", exitCode);
+    });
+    return proc;
   };
 }
 
@@ -93,6 +111,95 @@ describe("token file validation", () => {
   });
 });
 
+describe("t3CliLaunch", () => {
+  it("uses the GROKBOT_DISPATCHER_T3_CLI override when set", () => {
+    const { cmd, args } = t3CliLaunch(["auth", "session", "issue"], {
+      env: { GROKBOT_DISPATCHER_T3_CLI: "/usr/local/bin/my-t3-cli.js" },
+      execPath: "/usr/local/bin/node",
+      platform: "linux",
+      existsSync: () => false,
+    });
+    assert.equal(cmd, "/usr/local/bin/node");
+    assert.deepEqual(args, ["/usr/local/bin/my-t3-cli.js", "--yes", "t3@latest", "auth", "session", "issue"]);
+  });
+
+  it("uses npm's npx-cli.js on POSIX when found", () => {
+    const npxCli = "/usr/local/lib/node_modules/npm/bin/npx-cli.js";
+    const { cmd, args } = t3CliLaunch(["auth", "session", "issue"], {
+      env: {},
+      execPath: "/usr/local/bin/node",
+      platform: "linux",
+      existsSync: (p) => p === npxCli,
+    });
+    assert.equal(cmd, "/usr/local/bin/node");
+    assert.ok(args.includes(npxCli));
+    assert.ok(args.includes("--yes"));
+    assert.ok(args.includes("t3@latest"));
+  });
+
+  it("uses npm's npx-cli.js on Windows when found", () => {
+    let checkedPath;
+    const { cmd, args } = t3CliLaunch(["auth", "session", "issue"], {
+      env: {},
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      existsSync: (p) => { checkedPath = p; return true; },
+    });
+    assert.equal(cmd, "C:\\Program Files\\nodejs\\node.exe");
+    assert.ok(
+      checkedPath && checkedPath.includes("node_modules") && checkedPath.endsWith("npx-cli.js"),
+      `expected a path to npx-cli.js, got ${checkedPath}`,
+    );
+    assert.ok(args.includes(checkedPath), "npx-cli.js must be in args");
+  });
+
+  it("each argument arrives as a separate argv element (a path with a space is one element)", () => {
+    const npxCli = "/usr/local/lib/node_modules/npm/bin/npx-cli.js";
+    const { args } = t3CliLaunch(["--base-dir", "C:\\Users\\me two\\.t3"], {
+      env: {},
+      execPath: "/usr/local/bin/node",
+      platform: "linux",
+      existsSync: (p) => p === npxCli,
+    });
+    assert.ok(args.includes("C:\\Users\\me two\\.t3"), "path with space must be one array element");
+    assert.ok(!args.some((a) => a.includes("me") && a.includes("two") && a !== "C:\\Users\\me two\\.t3"), "space must not split the path");
+  });
+
+  it("falls back to plain npx on POSIX when npx-cli.js is not found", () => {
+    const { cmd, args } = t3CliLaunch(["auth", "session", "issue"], {
+      env: {},
+      execPath: "/usr/local/bin/node",
+      platform: "linux",
+      existsSync: () => false,
+    });
+    assert.equal(cmd, "npx");
+    assert.ok(args.includes("t3@latest"));
+  });
+
+  it("result never sets shell (no shell option in returned object)", () => {
+    const result = t3CliLaunch(["auth", "session", "issue"], {
+      env: {},
+      execPath: "/usr/local/bin/node",
+      platform: "linux",
+      existsSync: () => false,
+    });
+    assert.ok(!Object.hasOwn(result, "shell"), "shell must not be set");
+  });
+
+  it("Windows cmd.exe fallback refuses arguments with metacharacters", () => {
+    assert.throws(
+      () =>
+        t3CliLaunch(["--base-dir", "C:\\path^with&meta"], {
+          env: {},
+          execPath: "C:\\Program Files\\nodejs\\node.exe",
+          platform: "win32",
+          existsSync: () => false,
+        }),
+      /Cannot safely pass argument/,
+    );
+  });
+});
+
 describe("ensureSharedToken (auth)", () => {
   let dir;
   let tokenPath;
@@ -105,17 +212,85 @@ describe("ensureSharedToken (auth)", () => {
 
   it("mints one shared key, labelled for the tool (not a bot), writing only the token", async () => {
     const calls = [];
-    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(NOISY_OUTPUT, calls) }));
+    const result = await ensureSharedToken(
+      deps({ spawn: makeSpawn(NOISY_OUTPUT, { calls }), ...fakeT3([TOKEN]) }),
+    );
     assert.equal(result.created, true);
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
-    const issue = calls.find(([cmd]) => cmd === "npx")[1];
-    assert.equal(issue[issue.indexOf("--label") + 1], "grokbot-dispatcher");
+    const [, issueArgs] = calls[0];
+    assert.equal(issueArgs[issueArgs.indexOf("--label") + 1], "grokbot-dispatcher");
     assert.ok(!JSON.stringify(result).includes(TOKEN), "the key is never in the result");
   });
 
   it("does not write a token file when issue output has no token", async () => {
-    await assert.rejects(ensureSharedToken(deps({ spawnSync: fakeSpawn(`${LOG_LINE}\n`) })), /no session token/);
+    await assert.rejects(
+      ensureSharedToken(deps({ spawn: makeSpawn(`${LOG_LINE}\n`), ...fakeT3([]) })),
+      /no session token/,
+    );
     assert.equal(existsSync(tokenPath), false);
+  });
+
+  it("spawn failure gives a clear error without including stdout (which may hold a token)", async () => {
+    const spawnErr = new Error("ENOENT: npx not found");
+    await assert.rejects(
+      ensureSharedToken(deps({ spawn: makeSpawn("", { error: spawnErr }), ...fakeT3([]) })),
+      (e) =>
+        e.message.includes("t3 auth session issue failed") &&
+        e.message.includes("ENOENT") &&
+        !e.message.includes(TOKEN),
+    );
+    assert.equal(existsSync(tokenPath), false);
+  });
+
+  it("non-zero exit with stderr gives a clear error without stdout", async () => {
+    await assert.rejects(
+      ensureSharedToken(
+        deps({
+          spawn: makeSpawn(`possible-token-${TOKEN}`, { stderr: "auth: session not found", exitCode: 1 }),
+          ...fakeT3([]),
+        }),
+      ),
+      (e) =>
+        e.message.includes("t3 auth session issue failed") &&
+        e.message.includes("auth: session not found") &&
+        !e.message.includes(TOKEN),
+    );
+    assert.equal(existsSync(tokenPath), false);
+  });
+
+  it("does not store a newly minted key that T3 refuses", async () => {
+    await assert.rejects(
+      ensureSharedToken(deps({ spawn: makeSpawn(NOISY_OUTPUT), ...fakeT3([]) })),
+      /T3 refused the newly minted key/,
+    );
+    assert.equal(existsSync(tokenPath), false);
+  });
+
+  it("on timeout kills the process group (not just the launcher) on POSIX", async () => {
+    const killed = [];
+    const slowSpawn = () => {
+      const proc = new EventEmitter();
+      proc.pid = 999;
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => {};
+      // never emits close — simulates a hung T3 subprocess tree
+      return proc;
+    };
+    await assert.rejects(
+      ensureSharedToken(
+        deps({
+          spawn: slowSpawn,
+          platform: "linux",
+          issueTimeoutMs: 1,
+          killProcess: (pid, sig) => killed.push([pid, sig]),
+          ...fakeT3([]),
+        }),
+      ),
+      /timed out/,
+    );
+    assert.ok(killed.length > 0, "killProcess must have been called on timeout");
+    assert.deepEqual(killed[0], [-999, "SIGTERM"], "must kill the process group, not just the launcher");
   });
 
   it("reuses the shared key when it verifies: nothing minted, no per-bot key sent", async () => {
@@ -124,7 +299,7 @@ describe("ensureSharedToken (auth)", () => {
     const calls = [];
     const sent = [];
     const result = await ensureSharedToken(
-      deps({ spawnSync: fakeSpawn(OTHER_SESSION_TOKEN, calls), ...fakeT3([TOKEN, OTHER_SESSION_TOKEN], sent) }),
+      deps({ spawn: makeSpawn(OTHER_SESSION_TOKEN, { calls }), ...fakeT3([TOKEN, OTHER_SESSION_TOKEN], sent) }),
     );
     assert.equal(result.skipped, true);
     assert.equal(result.adoptedFrom, undefined);
@@ -133,21 +308,25 @@ describe("ensureSharedToken (auth)", () => {
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
   });
 
-  it("replaces a corrupted shared key without sending it", async () => {
-    writeFileSync(tokenPath, `${LOG_LINE}\n${TOKEN}\n`);
+  it("replaces a corrupted shared key without sending the corrupt content", async () => {
+    // Corrupted file contains OTHER_SESSION_TOKEN embedded in log noise.
+    writeFileSync(tokenPath, `${LOG_LINE}\n${OTHER_SESSION_TOKEN}\n`);
     const sent = [];
     const calls = [];
-    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(NOISY_OUTPUT, calls), ...fakeT3([TOKEN], sent) }));
-    assert.equal(sent.length, 0, "corrupted token must never be sent");
+    // Spawn mints TOKEN (the new key); fakeT3 accepts TOKEN for the post-mint verify.
+    const result = await ensureSharedToken(
+      deps({ spawn: makeSpawn(NOISY_OUTPUT, { calls }), ...fakeT3([TOKEN], sent) }),
+    );
+    assert.ok(!sent.includes(OTHER_SESSION_TOKEN), "corrupted token content must never be sent to T3");
     assert.equal(result.created, true);
     assert.equal(result.replacedCorrupt, true);
-    assert.ok(calls.some(([cmd]) => cmd === "npx"));
+    assert.ok(calls.length > 0, "spawn must have been called");
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
   });
 
   it("mints a new shared key when T3 refuses the old one", async () => {
     writeFileSync(tokenPath, `${OTHER_SESSION_TOKEN}\n`);
-    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(TOKEN), ...fakeT3([TOKEN]) }));
+    const result = await ensureSharedToken(deps({ spawn: makeSpawn(TOKEN), ...fakeT3([TOKEN]) }));
     assert.equal(result.created, true);
     assert.equal(result.replacedRefused, true);
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
@@ -158,7 +337,7 @@ describe("ensureSharedToken (auth)", () => {
     const calls = [];
     const fetch = async () => new Response("starting", { status: 503 });
     await assert.rejects(
-      ensureSharedToken(deps({ spawnSync: fakeSpawn(OTHER_SESSION_TOKEN, calls), fetch, serverRuntime: { baseUrl: "http://127.0.0.1:1" } })),
+      ensureSharedToken(deps({ spawn: makeSpawn(OTHER_SESSION_TOKEN, { calls }), fetch, serverRuntime: { baseUrl: "http://127.0.0.1:1" } })),
       (e) => e.status === 503 && e.code !== "t3-auth",
     );
     assert.equal(calls.length, 0);
@@ -170,11 +349,10 @@ describe("ensureSharedToken (auth)", () => {
     const calls = [];
     const t3 = fakeT3([TOKEN, OTHER_SESSION_TOKEN]);
     const fetch = async (url, init) => {
-      // Another command adopts (or mints) while this one is verifying.
       if (!existsSync(tokenPath)) writeFileSync(tokenPath, `${OTHER_SESSION_TOKEN}\n`);
       return t3.fetch(url, init);
     };
-    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(TOKEN, calls), ...t3, fetch }));
+    const result = await ensureSharedToken(deps({ spawn: makeSpawn(TOKEN, { calls }), ...t3, fetch }));
     assert.equal(result.skipped, true);
     assert.equal(result.adoptedFrom, undefined);
     assert.equal(calls.length, 0);
@@ -185,9 +363,9 @@ describe("ensureSharedToken (auth)", () => {
     writeFileSync(path.join(dir, "CoreBot.token"), `${OTHER_SESSION_TOKEN}\n`);
     writeFileSync(path.join(dir, "ScribeBot.token"), `${TOKEN}\n`);
     const calls = [];
-    const result = await ensureSharedToken(deps({ spawnSync: fakeSpawn(OTHER_SESSION_TOKEN, calls), ...fakeT3([TOKEN]) }));
+    const result = await ensureSharedToken(deps({ spawn: makeSpawn(OTHER_SESSION_TOKEN, { calls }), ...fakeT3([TOKEN]) }));
     assert.equal(result.adoptedFrom, "ScribeBot.token");
-    assert.equal(calls.some(([cmd]) => cmd === "npx"), false);
+    assert.equal(calls.length, 0, "spawn must not be called when adopting");
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
     assert.equal(readFileSync(path.join(dir, "CoreBot.token"), "utf8"), `${OTHER_SESSION_TOKEN}\n`);
     assert.equal(readFileSync(path.join(dir, "ScribeBot.token"), "utf8"), `${TOKEN}\n`);

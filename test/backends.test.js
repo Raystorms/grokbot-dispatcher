@@ -421,7 +421,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
   /** Modules that are T3's transport, session or T3-only operations: the t3 backend's to use. */
   const T3_MODULES = [
     "backend/t3/client.js", "backend/t3/ws-rpc.js", "backend/t3/orchestration-constants.js", "backend/t3/token-pick.js",
-    "backend/t3/auth.js", "backend/t3/config.js", "backend/t3/thread-control.js", "backend/t3/thread-compact.js",
+    "backend/t3/auth.js", "backend/t3/cli-launch.js", "backend/t3/config.js", "backend/t3/thread-control.js", "backend/t3/thread-compact.js",
     "backend/t3/send-landing.js", "usage/limits.js", "worktree/local-branch.js", "worktree/busy.js", "backend/t3/project-add.js",
     "usage/read.js", "usage/pause/actions.js", "usage/pause/dispatch-mode.js", "backend/t3/manifest.js", "backend/t3/backend.js",
   ].map((m) => `lib/${m}`);
