@@ -2,7 +2,7 @@
 // and a run end the thread moved past before the POST is dropped. Real ends, questions and approvals still wake.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { deriveNotifyState, isUnstartedEnd, planNotifications } from "../lib/watcher/core/planning.js";
 import { THREAD_ID } from "./fixtures.js";
 
@@ -105,20 +105,23 @@ describe("busy thread: the planner", () => {
     assert.deepEqual([send, record], [[], {}]);
   });
 
-  it("an unstarted cancel after the bot was woken for the run before it is recorded, not sent", () => {
+  it("an unstarted cancel after the bot was woken for the run before it is folded into that record, not sent", () => {
     assert.equal(isUnstartedEnd(idleCancel), true);
-    const { send, record } = plan(idleCancel, woken);
+    const sent = { ...woken, payload: { status: "completed" }, sentAt: woken.at };
+    const { send, record } = plan(idleCancel, sent);
     assert.deepEqual(send, []);
-    assert.equal(record[THREAD_ID].outcome, "unstarted");
-    assert.equal(record[THREAD_ID].key, `cancelled:${run(3)}`);
+    // The completion's record stands for the cancel too, and keeps what its re-sends need.
+    assert.deepEqual(record[THREAD_ID], { ...sent, covers: `cancelled:${run(3)}` });
     // An interrupted one the same.
     assert.equal(plan({ ...idleCancel, status: "interrupted" }, woken).send.length, 0);
   });
 
   it("also while an earlier run's end is still to be looked up (that end is the wake)", () => {
-    const { send, record } = plan(idleCancel, null, { endPending: () => true });
+    const { send, record } = plan(idleCancel, null, { endPending: () => "started" });
     assert.deepEqual(send, []);
     assert.equal(record[THREAD_ID].outcome, "unstarted");
+    // Only queued runs before it, start unknown: nothing is decided yet.
+    assert.deepEqual(plan(idleCancel, null, { endPending: () => "unknown" }), { send: [], record: {} });
   });
 
   it("still sent when nothing told the bot the turn before it ended (its only sign)", () => {
@@ -226,6 +229,47 @@ describe("busy thread: delivery", () => {
     await s.core.evaluate();
     await s.show("2026-10-23T09:01:00.000Z", shell());
     assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
+  });
+});
+
+describe("busy thread: review regressions", () => {
+  it("a completion whose follow-ups are only queued (then cancelled unstarted) still wakes, once", async () => {
+    const s = setup();
+    s.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", activeRunId: run(1), latestRunCompletedAt: null })] });
+    await s.core.evaluate();
+    s.env.runs = [{ id: run(1), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
+    let release;
+    s.env.resultGate = new Promise((r) => (release = r));
+    // Run 1 completes; while its wake reads the result block, follow-up 2 is queued (not started).
+    s.clock.now = Date.parse("2026-10-23T09:01:00.000Z");
+    s.core.applyStreamValues([{ kind: "thread.updated", sequence: s.nextSeq(), thread: shell() }]);
+    await flush();
+    s.core.applyStreamValues([{ kind: "thread.updated", sequence: s.nextSeq(), thread: shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null }) }]);
+    s.env.resultGate = null;
+    release();
+    await flush();
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"], "a queued follow-up is not moving on");
+    // Follow-up 3 is queued behind 2 (2 drops out of view, still queued), then 3 and 2 are cancelled unstarted.
+    s.env.runs = [
+      { id: run(1), status: "completed", startedAt: "2026-10-23T09:00:00.000Z", completedAt: "2026-10-23T09:01:00.000Z" },
+      { id: run(2), status: "queued", startedAt: null },
+    ];
+    await s.show("2026-10-23T09:01:10.000Z", shell({ status: "queued", latestRunId: run(3), latestRunStartedAt: null, latestRunCompletedAt: null }));
+    await s.show("2026-10-23T09:02:00.000Z", shell({ status: "cancelled", latestRunId: run(3), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:02:00.000Z" }));
+    s.env.runs[1] = { id: run(2), status: "cancelled", startedAt: null, completedAt: "2026-10-23T09:02:00.000Z" };
+    await s.show("2026-10-23T09:10:00.000Z", shell({ status: "cancelled", latestRunId: run(3), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:02:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("an unread completion is still re-sent after a follow-up is cancelled unstarted", async () => {
+    const s = setup();
+    s.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", activeRunId: run(1), latestRunCompletedAt: null })] });
+    await s.core.evaluate();
+    await s.show("2026-10-23T09:01:00.000Z", shell());
+    await s.show("2026-10-23T09:05:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
+    await s.show(new Date(Date.parse("2026-10-23T09:01:00.000Z") + RESEND_FIRST_MS + 1000).toISOString(), shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.resend ?? 0]), [["completed", 0], ["completed", 1]]);
   });
 });
 

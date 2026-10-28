@@ -199,7 +199,8 @@ describe("watcher review fixes", () => {
       assert.equal(s.state.threads.a.key, `completed:${r9}`);
       assert.equal(s.state.threads.a.status, "completed");
       assert.equal(s.state.threads.a.covers, `cancelled:${r11}`);
-      // Neither the cancel nor the completion goes out again.
+      // Neither the cancel nor the completion goes out again (the bot read the thread, so no re-send either).
+      s.env.readAt = at(31 * 60_000);
       await s.tick(30 * 60_000);
       await s.core.evaluate();
       await s.tick(0);
