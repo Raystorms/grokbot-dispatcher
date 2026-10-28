@@ -62,6 +62,7 @@ On a wake:
 - `limit` or `paused-low-usage`: nothing to do; it resumes at reset. Tell the user only if they're waiting on it.
 - `awaiting: plan-ready` or `asked-you`: reply with `send` if it's within the job you delegated, otherwise ask the user.
 - Question pending: answer with `answer` if it's within the job you delegated. Approval requests go to the user unless your task already covers them (`approve --decision <decision>`); weigh the `risk` hint. If `read` says nothing is waiting, the user already answered, so don't answer again.
+- `auth-failing` (no thread): the shared T3 API key couldn't be renewed (`renew-failed`) or T3 refuses it (`refused`: no other wake can come until it's fixed). Run `auth --renew`; if it fails again, tell the user what it says (often npx, the network or T3 not running). Commands failing with `auth-renew-failed` or `auth-required` get the same fix.
 - User stepped in: ask the user whether they're taking over. Run `takeover` if yes (wake-ups stay paused) or `handback` if no or when they hand it back. Either way, their direction wins: don't redo or argue with it, and mention it in your report.
 
 ## Follow-ups and finishing

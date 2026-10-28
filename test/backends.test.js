@@ -401,7 +401,7 @@ describe("the t3 backend through the contract (fake T3)", () => {
       assert.equal(readFileSync(shared, "utf8"), `${TOKEN}\n`);
       assert.equal(readFileSync(path.join(data, "grok.token"), "utf8"), `${TOKEN}\n`, "the old file is kept");
       const auth = await runCli(["auth", "--bot", "grok"], t3.env);
-      assert.deepEqual(auth.json, { ok: true, bot: "grok", tokenPath: shared, created: false, skipped: true });
+      assert.deepEqual(auth.json, { ok: true, bot: "grok", tokenPath: shared, created: false, skipped: true, expiresAt: null });
       for (const out of [projects, auth]) assert.doesNotMatch(out.stdout, new RegExp(TOKEN.slice(0, 10)));
     } finally {
       t3.server.close();
