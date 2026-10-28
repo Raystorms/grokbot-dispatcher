@@ -41,17 +41,20 @@ const running = (n, startedAt, o = {}) => shell({ status: "running", latestRunId
 const completed = (n, startedAt, completedAt, o = {}) => shell({ latestRunId: run(n), latestRunStartedAt: startedAt, latestRunCompletedAt: completedAt, ...o });
 
 /** Core with fakes on a fake clock; the bot's wake settings come from notify.json (`wake`), else `wakeDefaults`. */
-function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z" } = {}) {
+function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: saved } = {}) {
   const clock = { now: Date.parse(now) };
   const posts = [];
   const logs = [];
   const timers = [];
-  const env = { runs: [], readAt: null };
-  const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
+  const env = { runs: [], turnItems: [], readAt: null };
+  const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
+  /** The state file as each write left it (gathered writes wait a minute: only the immediate ones land). */
+  const writes = [];
   const core = createWatcherCore({
     ...(wakeDefaults ? { wakeDefaults } : {}),
     state,
-    persist: () => {},
+    persist: () => writes.push(JSON.parse(JSON.stringify(state))),
+    persistCoalesceMs: 60_000,
     readTracked: () => [{ bot: "CoreBot", threadId: THREAD_ID }],
     readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake } : {}) }),
     post: async (_e, payload) => {
@@ -61,7 +64,7 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z" } = {}) {
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => ({ runs: env.runs, messages: [] }),
+    fetchProjection: async () => ({ runs: env.runs, messages: [], turnItems: env.turnItems }),
     fetchResultProjection: async () => ({ runs: env.runs, visibleTurnItems: [] }),
     readSent: () => ({ messages: new Map(), requests: new Map() }),
     lastReadAt: () => env.readAt,
@@ -86,7 +89,7 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z" } = {}) {
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
     await core.evaluate();
   };
-  return { core, posts, logs, env, state, clock, timers, show, start, nextSeq: () => ++seq };
+  return { core, posts, logs, env, state, clock, timers, writes, show, start, nextSeq: () => ++seq };
 }
 
 describe("wake policy: settings", () => {
@@ -384,5 +387,70 @@ describe("wake: an end dropped right before its POST is listed in the next wake 
       s.posts.map((p) => [p.status, p.foldedEnds]),
       [["completed", [{ status: "completed", runId: run(1), at: "2026-10-23T09:01:00.000Z" }]]],
     );
+  });
+});
+
+describe("wake policy: review regressions (round 1)", () => {
+  it("a follow-up only queued during the window doesn't swallow the completion: it goes out once due", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z"));
+    const queued = shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null });
+    await s.show("2026-10-23T09:01:10.000Z", queued);
+    assert.deepEqual(s.posts, []);
+    await s.show("2026-10-23T09:01:46.000Z", queued);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.at, p.foldedEnds]), [["completed", "2026-10-23T09:01:00.000Z", undefined]]);
+    // Then cancelled before it started: no wake of its own (the completion's record stands for it).
+    const cancelled = { ...queued, status: "cancelled", latestRunCompletedAt: "2026-10-23T09:02:00.000Z" };
+    await s.show("2026-10-23T09:02:00.000Z", cancelled);
+    await s.show("2026-10-23T09:05:00.000Z", cancelled);
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("a usage-limit stop found behind a queued run wakes as limit at once", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    s.env.runs = [{ id: run(1), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
+    await s.show("2026-10-23T09:02:00.000Z", shell({ status: "queued", latestRunId: run(2), activeRunId: run(1), latestRunStartedAt: null, latestRunCompletedAt: null }));
+    s.env.runs = [
+      { id: run(1), status: "failed", startedAt: "2026-10-23T09:00:00.000Z", completedAt: "2026-10-23T09:03:00.000Z" },
+      { id: run(2), status: "running", startedAt: "2026-10-23T09:03:01.000Z" },
+    ];
+    s.env.turnItems = [{ type: "error", runId: run(1), failure: { class: "usage_limit", resetAt: "2026-10-23T14:00:00.000Z" } }];
+    await s.show("2026-10-23T09:03:01.000Z", running(2, "2026-10-23T09:03:01.000Z"));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.resetAt]), [["limit", "2026-10-23T14:00:00.000Z"]]);
+  });
+
+  it("folded ends a delivered wake carried are gone from the state file with its record (a restart doesn't repeat them)", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z"));
+    await s.show("2026-10-23T09:01:30.000Z", running(2, "2026-10-23T09:01:30.000Z"));
+    await s.show("2026-10-23T09:03:00.000Z", completed(2, "2026-10-23T09:01:30.000Z", "2026-10-23T09:03:00.000Z"));
+    await s.show("2026-10-23T09:03:46.000Z", completed(2, "2026-10-23T09:01:30.000Z", "2026-10-23T09:03:00.000Z"));
+    assert.equal(s.posts.length, 1);
+    assert.equal(s.posts[0].foldedEnds.length, 1);
+    // A crash right after: a new watcher starts from what was written, and the next turn's wake lists nothing.
+    const r = setup({ state: s.writes.at(-1), now: "2026-10-23T09:04:00.000Z" });
+    await r.start(running(3, "2026-10-23T09:04:00.000Z"));
+    await r.show("2026-10-23T09:05:00.000Z", completed(3, "2026-10-23T09:04:00.000Z", "2026-10-23T09:05:00.000Z"));
+    await r.show("2026-10-23T09:05:46.000Z", completed(3, "2026-10-23T09:04:00.000Z", "2026-10-23T09:05:00.000Z"));
+    assert.deepEqual(r.posts.map((p) => [p.status, p.foldedEnds]), [["completed", undefined]]);
+  });
+
+  it("a run only queued behind a delegated task, then replaced, is never listed as completed", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    const done = completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z");
+    await s.show("2026-10-23T09:01:00.000Z", done);
+    await s.show("2026-10-23T09:01:46.000Z", done);
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
+    // Run 2 queued behind a delegated task with nothing running, then run 3 takes over.
+    await s.show("2026-10-23T09:02:00.000Z", shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null, pendingBackgroundTasks: [SUBAGENT] }));
+    await s.show("2026-10-23T09:03:00.000Z", running(3, "2026-10-23T09:03:00.000Z"));
+    await s.show("2026-10-23T09:04:00.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
+    await s.show("2026-10-23T09:04:46.000Z", completed(3, "2026-10-23T09:03:00.000Z", "2026-10-23T09:04:00.000Z"));
+    assert.equal(s.posts.length, 2);
+    assert.ok(!(s.posts[1].foldedEnds ?? []).some((e) => e.runId === run(2) && e.status === "completed"), JSON.stringify(s.posts[1].foldedEnds));
   });
 });
