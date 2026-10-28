@@ -211,6 +211,49 @@ describe("watcher: completed wake held for background work", () => {
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
   });
 
+  it("a completion settling when a follow-up is queued behind awaited work is held with the thread, then listed in the next wake", async () => {
+    const { posts, start, show, tick } = setup({ wakePolicy: "act" });
+    await start(running("r1"));
+    await show(shell());
+    await tick(10_000);
+    await show(shell({ status: "queued", latestRunId: "r2", latestRunStartedAt: null, latestRunCompletedAt: null, latestRunRequestedAt: at(10_000), pendingBackgroundTasks: [AWAITED_COMMAND] }));
+    await tick(60_000);
+    await tick(5 * MIN);
+    assert.equal(posts.length, 0, "not sent while the command the queued run waits behind still runs");
+    await show(running("r2"));
+    await show(shell({ latestRunId: "r2", latestRunStartedAt: at(7 * MIN), latestRunCompletedAt: at(8 * MIN) }));
+    await tick(60_000);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r1"));
+  });
+
+  it("a held completion the thread moved on from while the watcher was down is still listed in the next wake", async () => {
+    const first = setup();
+    await first.start(running("r1"));
+    await first.show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    assert.equal(first.posts.length, 0);
+    // Restarted after the watch's update started r2.
+    const second = setup({ state: first.state });
+    second.clock.now = first.clock.now + 2 * MIN;
+    await second.start(running("r2"));
+    await second.show(shell({ latestRunId: "r2", latestRunStartedAt: at(2 * MIN), latestRunCompletedAt: at(3 * MIN) }));
+    assert.deepEqual(second.posts.map((p) => p.status), ["completed"]);
+    assert.ok(second.posts[0].foldedEnds?.some((e) => e.status === "completed" && e.runId === "r1"));
+  });
+
+  it("a watch past its cap on a thread without timestamps isn't held again by a restart before its wake goes out", async () => {
+    const bare = shell({ latestRunStartedAt: null, latestRunCompletedAt: null, createdAt: at(-60 * MIN), pendingBackgroundTasks: [PR_WATCH] });
+    const first = setup({ wakePolicy: "act" });
+    await first.start(bare);
+    await first.tick(10 * MIN + 100);
+    assert.equal(first.posts.length, 0, "the cap ended: its wake waits out the settle window");
+    const second = setup({ state: first.state, wakePolicy: "act" });
+    second.clock.now = first.clock.now + 10_000;
+    await second.start(bare);
+    await second.tick(60_000);
+    assert.deepEqual(second.posts.map((p) => p.status), ["completed"], "not another ten-minute hold");
+  });
+
   it("without the backend's pending work nothing is held", async () => {
     const { posts, start, show } = setup({ backendPendingWork: null });
     await start(running("r1"));
