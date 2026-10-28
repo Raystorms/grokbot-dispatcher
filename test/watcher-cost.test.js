@@ -36,13 +36,13 @@ const projection = (id) => ({
 });
 
 /** Core on a fake clock; counts projection reads and process scans. */
-function setup({ tracked = ["a"], respond, fetchResultProjection, listProcesses, stallMs } = {}) {
+function setup({ tracked = ["a"], respond, fetchResultProjection, listProcesses, stallMs, state: given } = {}) {
   const clock = { now: DONE_MS + 10 * SEC };
   const count = { projections: 0, scans: 0 };
   const posts = [];
   const logs = [];
   const timers = [];
-  const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
+  const state = given ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
   const core = createWatcherCore({
     state,
     persist: () => {},
@@ -86,7 +86,7 @@ function setup({ tracked = ["a"], respond, fetchResultProjection, listProcesses,
     clock.now = end;
     await flush();
   };
-  return { core, posts, logs, clock, count, state, tick };
+  return { core, posts, logs, clock, count, state, tick, tracked };
 }
 
 /** A delivery that fails once, so the same wake is built again on the next pass. */
@@ -254,11 +254,13 @@ describe("watcher cost: per-thread collections follow the thread", () => {
     assert.equal(unwokenLogs(s.logs), 2, "the settle dropped what was remembered about it");
   });
 
-  it("drops what it remembers of a thread T3 removed", async () => {
+  it("drops what it remembers of a thread T3 removed once no bot tracks it either", async () => {
     const s = await stalled();
     delete s.state.threads.a;
+    s.tracked.length = 0;
     s.core.applyStreamValues([{ kind: "thread.removed", sequence: 60, threadId: "a" }]);
     await s.core.evaluate();
+    s.tracked.push("a");
     s.core.applyStreamValues([{ kind: "thread.updated", sequence: 61, thread: shell("a") }]);
     await s.core.evaluate();
     await s.tick(21 * MIN);
@@ -266,5 +268,51 @@ describe("watcher cost: per-thread collections follow the thread", () => {
     await flush();
     assert.equal(s.posts.length, 2);
     assert.equal(unwokenLogs(s.logs), 2);
+  });
+});
+
+describe("watcher cost: what a bot's thread needs survives a snapshot that leaves it out", () => {
+  it("keeps the runs last seen busy while a tracked thread is missing from a snapshot", async () => {
+    const { core, state } = setup();
+    core.applyHttpSnapshot({ threads: [shell("a", { status: "running", activeRunId: "run_a", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    assert.deepEqual(state.busyRuns, { a: "run_a" });
+    core.applyHttpSnapshot({ threads: [] });
+    await core.evaluate();
+    assert.deepEqual(state.busyRuns, { a: "run_a" }, "a thread out of one snapshot is not gone");
+  });
+
+  it("lets go of a hold whose jobs all exited when the re-scan fails, instead of failing and retrying", async () => {
+    const since = at(-30 * MIN);
+    const state = {
+      createdAt: "2026-10-21T07:00:00.000Z",
+      threads: {},
+      jobHolds: {
+        a: {
+          bot: "CoreBot",
+          key: "completed:run_a",
+          runId: "run_a",
+          since,
+          sampledAt: since,
+          capWakes: 0,
+          procs: [{ pid: 24, rootPid: 24, name: "node", cmd: "node build.mjs", startedAt: at(-20 * MIN), cpuMs: 1, sampledAt: since, endedAt: at(-10 * MIN), exitCode: 0 }],
+        },
+      },
+    };
+    const { core, posts, logs, count } = setup({
+      state,
+      listProcesses: () => {
+        throw new Error("scan failed");
+      },
+    });
+    core.applyHttpSnapshot({ threads: [shell("a")] });
+    await core.evaluate();
+    await flush();
+    await core.evaluate();
+    await flush();
+    assert.equal(logs.filter((l) => l.event === "job-scan-failed").length, 1, "failed once, not in a loop");
+    assert.equal(count.scans, 1);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.ok(logs.some((l) => l.event === "release-background-jobs" && l.reason === "exited"));
   });
 });
