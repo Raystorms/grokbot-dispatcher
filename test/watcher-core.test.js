@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createWatcherCore, MAX_DELIVERY_ROUNDS, PERSIST_COALESCE_MS } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { formatLogLine, LOG_KEEP, makeLogger } from "../lib/watcher/logger.js";
 import { isReplaceableBy, makeStatusWriter, readPidFile } from "../lib/watcher/supervisor.js";
 import { THREAD_ID } from "./fixtures.js";
@@ -39,6 +40,7 @@ function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, resp
   const writes = [];
   const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    pendingWork,
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
     wakeDefaults: { wakePolicy: "all" },
     state: st,
@@ -142,14 +144,14 @@ describe("watcher core: completed wake held for a delegated task", () => {
     await core.evaluate();
     await new Promise((r) => setImmediate(r));
     assert.equal(posts.length, 0);
-    assert.equal(logs.filter((l) => l.event === "hold-delegated-task").length, 1);
+    assert.equal(logs.filter((l) => l.event === "hold-pending-work").length, 1);
     await core.evaluate(); // polled again: still one log line
-    assert.equal(logs.filter((l) => l.event === "hold-delegated-task").length, 1);
+    assert.equal(logs.filter((l) => l.event === "hold-pending-work").length, 1);
     // The task ended (e.g. cancelled) and the thread did not restart: now it is done.
     core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: thread("a", { pendingBackgroundTasks: [] }) }]);
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
-    assert.ok(logs.some((l) => l.event === "release-delegated-task"));
+    assert.ok(logs.some((l) => l.event === "release-pending-work"));
   });
 
   it("never sends the held completion when the task's result starts the next run; that run's end wakes", async () => {
