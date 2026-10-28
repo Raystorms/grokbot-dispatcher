@@ -19,6 +19,9 @@ import {
   renewSharedToken,
 } from "../lib/backend/t3/renew.js";
 import { authed } from "../lib/backend/t3/backend.js";
+import { noteKeyAccepted, trackKeyUse } from "../lib/backend/t3/key-use.js";
+import { getShellSnapshot } from "../lib/backend/t3/client.js";
+import { fetchWebSocketTicket } from "../lib/backend/t3/ws-rpc.js";
 import { withFileLockAsync } from "../lib/json-store.js";
 import { cliEnv } from "./cli-env.js";
 import { KEY_SESSION_ID, NEW_KEY_SESSION_ID, SESSION_TOKEN, THIRD_KEY_SESSION_ID, claimsToken } from "./fixtures.js";
@@ -272,6 +275,42 @@ describe("renewSharedToken", () => {
     assert.equal(t3.revokes.length, 1);
   });
 
+  it("the grace period runs from the swap, however long the mint took", async () => {
+    writeFileSync(tokenPath, `${oldToken}\n`);
+    // The mint (npx download, T3 start) takes five minutes.
+    const cli = fakeCli([NEW], { onIssue: () => (now += 5 * 60_000) });
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken]) });
+    await renewSharedToken({ reason: "expiring" }, deps(t3, cli));
+    now = T0 + REVOKE_GRACE_MS + 1;
+    await renewSharedToken({ reason: "expiring" }, deps(t3, cli));
+    assert.deepEqual(t3.revokes, [], "only ten minutes after the swap");
+    now = T0 + 5 * 60_000 + REVOKE_GRACE_MS + 1;
+    await renewSharedToken({ reason: "expiring" }, deps(t3, cli));
+    assert.equal(t3.revokes.length, 1);
+  });
+
+  it("a T3 that never finishes answering can't hold the renewal: the expiry falls back to the key", async () => {
+    const fresh = claimsToken({ sid: KEY_SESSION_ID, iat: T0, exp: T0 + 20 * DAY });
+    writeFileSync(tokenPath, `${fresh}\n`);
+    // A real stalled request holds a socket open; this one holds nothing, so keep the event loop up meanwhile.
+    const stalled = { fetch: () => new Promise(() => {}), serverRuntime: { baseUrl: "http://127.0.0.1:1" } };
+    const keepAlive = setInterval(() => {}, 10);
+    const r = await renewSharedToken({ reason: "expiring" }, deps(stalled, fakeCli([]), { requestTimeoutMs: 30 })).finally(() => clearInterval(keepAlive));
+    assert.equal(r.expiresAt, new Date(T0 + 20 * DAY).toISOString());
+  });
+
+  it("a verify that never answers fails the renewal (the new key is not stored)", async () => {
+    writeFileSync(tokenPath, `${oldToken}\n`);
+    // A real stalled request holds a socket open; this one holds nothing, so keep the event loop up meanwhile.
+    const stalled = { fetch: () => new Promise(() => {}), serverRuntime: { baseUrl: "http://127.0.0.1:1" } };
+    const keepAlive = setInterval(() => {}, 10);
+    await assert.rejects(
+      renewSharedToken({ reason: "refused", refusedToken: oldToken }, deps(stalled, fakeCli([NEW]), { requestTimeoutMs: 30 })).finally(() => clearInterval(keepAlive)),
+      (e) => e.code === "auth-renew-failed" && /timed out/.test(e.message),
+    );
+    assert.equal(stored(), oldToken);
+  });
+
   it("a failed revoke doesn't fail the check: it is a warning, and tried again later", async () => {
     writeFileSync(tokenPath, `${oldToken}\n`);
     const t3 = fakeT3({ accepted: new Set([oldToken, newToken]), revokeStatus: 500 });
@@ -445,6 +484,50 @@ describe("authed (the t3 backend's renew-and-retry-once)", () => {
       { renew: async () => Promise.reject(Object.assign(new Error("Getting a new shared T3 API key failed: npx not found. Fix that, then run: grokbot-dispatcher auth --renew"), { code: "auth-renew-failed" })) },
     );
     await assert.rejects(fn(session([OLD])), (e) => e.code === "auth-renew-failed" && /^T3 refused the shared T3 API key \(401\)\. Getting a new shared T3 API key failed: npx not found/.test(e.message));
+  });
+
+  it("a refusal after T3 accepted the key in the same call is not repeated (a change may have gone through), but the key is renewed", async () => {
+    let dispatches = 0;
+    let renewals = 0;
+    const fn = authed(
+      async (s) => {
+        const { token } = await s.connect();
+        dispatches++;
+        noteKeyAccepted(); // e.g. the compaction went out
+        if (token === OLD.token) throw refused(); // then its status poll was refused
+        return "ok";
+      },
+      { renew: async () => renewals++ },
+    );
+    await assert.rejects(fn(session([OLD, FRESH])), (e) => e.code === "auth-required" && /not repeated/.test(e.message) && /run it again/.test(e.message));
+    assert.equal(dispatches, 1);
+    assert.equal(renewals, 1);
+  });
+
+  it("a read-only method is retried even when refused part way through", async () => {
+    const fn = authed(
+      async (s) => {
+        const { token } = await s.connect();
+        noteKeyAccepted();
+        if (token === OLD.token) throw refused();
+        return "ok";
+      },
+      { readOnly: true, renew: async () => {} },
+    );
+    assert.equal(await fn(session([OLD, FRESH])), "ok");
+  });
+
+  it("the shell snapshot and the websocket ticket count as the key accepted; a refused one does not", async () => {
+    const serverRuntime = { baseUrl: "http://127.0.0.1:1" };
+    const accepted = trackKeyUse(async () => {
+      await getShellSnapshot("k", { fetch: async () => json({}), serverRuntime });
+      await fetchWebSocketTicket("k", { fetch: async () => json({ ticket: "t" }), serverRuntime });
+    });
+    await accepted.result;
+    assert.equal(accepted.use.accepted, 2);
+    const refusedCall = trackKeyUse(() => getShellSnapshot("k", { fetch: async () => json({}, 401), serverRuntime }));
+    await assert.rejects(refusedCall.result, { code: "t3-auth" });
+    assert.equal(refusedCall.use.accepted, 0);
   });
 
   it("a method that doesn't need the key never reads it", async () => {
