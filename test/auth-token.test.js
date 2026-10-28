@@ -282,7 +282,7 @@ describe("ensureSharedToken (auth)", () => {
         deps({
           spawn: slowSpawn,
           platform: "linux",
-          issueTimeoutMs: 1,
+          timeoutMs: 1,
           killProcess: (pid, sig) => killed.push([pid, sig]),
           ...fakeT3([]),
         }),
@@ -304,7 +304,7 @@ describe("ensureSharedToken (auth)", () => {
     assert.equal(result.skipped, true);
     assert.equal(result.adoptedFrom, undefined);
     assert.equal(calls.length, 0);
-    assert.deepEqual(sent, [TOKEN]);
+    assert.deepEqual([...new Set(sent)], [TOKEN], "only the shared key is sent (checked, then asked for its expiry)");
     assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`);
   });
 
