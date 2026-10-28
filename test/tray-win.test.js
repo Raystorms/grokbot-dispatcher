@@ -2,6 +2,8 @@
 // on a CI runner, so these stay to the self-test and the exits once the watcher is gone; the icon
 // and menu are checked by hand (see the PR).
 import { describe, it } from "node:test";
+import { guardChildProcesses } from "./helpers/child-guard.js";
+guardChildProcesses();
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

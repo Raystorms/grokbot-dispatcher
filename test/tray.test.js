@@ -1,4 +1,6 @@
 import { describe, it } from "node:test";
+import { guardChildProcesses } from "./helpers/child-guard.js";
+guardChildProcesses();
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
