@@ -157,7 +157,7 @@ grokbot-dispatcher notify list
    grokbot-dispatcher watch --status
    ```
 
-   Expect `"running": true`. If not, run `grokbot-dispatcher watch` (it starts the watcher and prints the same status).
+   Expect `"running": true`. If not, run `grokbot-dispatcher watch` (it starts the watcher and prints the same status). On Windows and macOS a small tray (menu bar) icon appears while the watcher runs; tell the user it is normal, and that its menu opens the setup page or stops the watcher. There is none on Linux.
 
 2. Launch a tiny test thread. Run `projects --bot <bot>` and ask the user which project to use for a quick read-only test, or offer to register the clone itself (`grokbot-dispatcher project add --bot <bot> --path <install-path>`). Ask which T3 account (instance) and a cheap model to use, offering T3's default from `~/.t3/userdata/settings.json`. Then:
 
