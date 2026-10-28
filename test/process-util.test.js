@@ -1,12 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isPidAlive, killOnProcessExit, killProcessTree } from "../lib/process-util.js";
 import { beginWait, sentByThread } from "../lib/state/sent-log.js";
+import { T3_CLI_ENV, runT3Cli } from "../lib/backend/t3/cli-launch.js";
 
 function deadPid() {
   return spawnSync(process.execPath, ["-e", ""]).pid;
@@ -80,12 +81,24 @@ describe("killProcessTree", () => {
     assert.deepEqual(sent, [[-4242, "SIGTERM"], [-4242, "SIGKILL"]]);
   });
 
-  it("POSIX: no SIGKILL once the caller says the child's output closed", async () => {
+  it("POSIX: no SIGKILL once the child closed and nothing of its group is left", async () => {
     const sent = [];
-    const cancel = killProcessTree({ pid: 4242 }, { platform: "darwin", kill: (pid, sig) => sent.push(sig), graceMs: 1 });
-    cancel();
+    const gone = (pid, sig) => {
+      sent.push(sig);
+      if (sig === 0) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    };
+    const closed = killProcessTree({ pid: 4242 }, { platform: "darwin", kill: gone, graceMs: 1 });
+    closed();
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(sent, ["SIGTERM"]);
+    assert.deepEqual(sent, ["SIGTERM", 0]);
+  });
+
+  it("POSIX: the SIGKILL still comes when the child closed but something of its group is left", async () => {
+    const sent = [];
+    const closed = killProcessTree({ pid: 4242 }, { platform: "darwin", kill: (pid, sig) => sent.push(sig), graceMs: 1 });
+    closed();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent, ["SIGTERM", 0, "SIGKILL"]);
   });
 
   it("Windows: kills the tree with taskkill /T /F (by full path), not just the direct child", () => {
@@ -109,24 +122,25 @@ describe("killProcessTree", () => {
     assert.equal(plain, 3);
   });
 
-  it("a grandchild that ignores SIGTERM is gone too (real processes)", { skip: process.platform === "win32" && "POSIX process groups" }, async () => {
-    // The child (like npx) starts a grandchild (like t3) that ignores SIGTERM, then reports its pid.
-    const grandchild = `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`;
-    const script = `
-      const { spawn } = require("node:child_process");
-      const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore" });
-      console.log(g.pid);
-      setInterval(() => {}, 1000);
-    `;
-    const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"], detached: true });
-    const grandPid = await new Promise((resolve, reject) => {
-      child.stdout.once("data", (d) => resolve(Number(String(d).trim())));
-      child.on("exit", () => reject(new Error("child exited early")));
-    });
-    assert.equal(isPidAlive(grandPid), true);
-    killProcessTree(child, { graceMs: 200 });
+  it("a T3 CLI run that times out takes its grandchild with it, even one that ignores SIGTERM and has its own output (real processes)", { skip: process.platform === "win32" && "POSIX process groups" }, async () => {
+    // The CLI (like npx) starts a grandchild (like t3) with its own output that ignores SIGTERM, and prints
+    // its pid once the grandchild is ready. The CLI dies of the SIGTERM; the grandchild must not outlive it.
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-tree-"));
+    const grandchild = `process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000);`;
+    const cli = path.join(dir, "fake-t3.cjs");
+    writeFileSync(
+      cli,
+      `const { spawn } = require("node:child_process");
+       const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: ["ignore", "pipe", "ignore"] });
+       g.stdout.once("data", () => console.log(g.pid));
+       setInterval(() => {}, 1000);`,
+    );
+    const r = await runT3Cli(["auth", "session", "issue"], { env: { [T3_CLI_ENV]: cli }, timeoutMs: 2_000, killGraceMs: 300 });
+    assert.match(r.error?.message ?? "", /timed out/);
+    const grandPid = Number(r.stdout.trim());
+    assert.ok(Number.isInteger(grandPid) && grandPid > 0, `the fake CLI reported its grandchild (${JSON.stringify(r.stdout)})`);
     const deadline = Date.now() + 5_000;
-    while (isPidAlive(grandPid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    while (isPidAlive(grandPid) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
     assert.equal(isPidAlive(grandPid), false, "the grandchild was killed with the group");
   });
 });
