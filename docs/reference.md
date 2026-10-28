@@ -145,7 +145,7 @@ Find or create this bot’s worktree `<repo>-wt-<bot>-<n>` next to the repo:
 - Safe reset: `git fetch origin --prune`, `git switch -c <branch> origin/<default>`, `git branch -d <old>` (no `-D`, no `worktree remove`, no force clean). After a squash merge `git branch -d` refuses, so the old local branch is left in place. A local `<branch>` that already exists and is at or merged into `origin/<default>` is checked out as it is (`git switch <branch>`, or `git worktree add <path> <branch>`), never recreated.
 - **A `--branch` that already exists is never recreated or deleted.** The command fails with a `code` and a `hint` (what to run instead) when the branch is:
   - checked out in another worktree: `worktree-branch-checked-out` (the hint names `--worktree-path <that path>`), or `worktree-branch-busy` when a thread or claim holds that worktree;
-  - a local branch with commits not in `origin/<default>`, or a branch that exists only on `origin`: `worktree-branch-exists`. Check it out in a worktree yourself and launch with `--worktree-path`, or pick another branch name.
+  - a local branch with commits not in `origin/<default>`, or a branch that exists only on `origin`: `worktree-branch-exists`. Check it out in a worktree yourself and launch with `--worktree --worktree-path <path> --branch <branch>`, or pick another branch name.
 
   If a `git worktree add -b <branch>` fails, `git branch -d <branch>` runs only when that `add` created the branch.
 - On dirty or unmerged state: **error** and stop (never discard work).

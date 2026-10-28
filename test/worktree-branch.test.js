@@ -64,7 +64,7 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
     const err = await prepare(ctx, "feat/work");
     assert.ok(err instanceof Error);
     assert.equal(err.code, "worktree-branch-exists");
-    assert.match(err.hint, /--worktree-path/);
+    assert.match(err.hint, /--worktree --worktree-path <path> --branch feat\/work/);
     assert.equal(branchSha(ctx.repo, "feat/work"), sha);
     assert.equal(existsSync(ctx.wt1), false);
   });
@@ -100,6 +100,18 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
     const err = await prepare(ctx, "refs/heads/feature/work");
     assert.equal(err.code, "worktree-branch-exists");
     assert.equal(branchSha(ctx.repo, "feature/work"), null);
+  });
+
+  it("strips refs/heads/ once: a doubly prefixed --branch is checked under the name it was probed with", async () => {
+    const ctx = setupRepo();
+    // refs/heads/refs/heads/feature/work, merged (at main); and feature/work with unmerged work.
+    git(ctx.repo, "branch", "refs/heads/feature/work");
+    const sha = commitOnBranch(ctx.repo, "feature/work");
+
+    const out = await prepare(ctx, "refs/heads/refs/heads/feature/work");
+    assert.equal(out.ok, true, out.message);
+    assert.equal(git(out.path, "symbolic-ref", "HEAD"), "refs/heads/refs/heads/feature/work");
+    assert.equal(branchSha(ctx.repo, "feature/work"), sha);
   });
 
   it("checks out an existing local branch at main as it is, without -b", async () => {
