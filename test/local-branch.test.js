@@ -76,7 +76,7 @@ describe("local branch checkout for launch", () => {
 
   it("prepareLocalBranchForLaunch creates new branch after fetch", async () => {
     const { spawnSync, calls } = mockGit({
-      "status --porcelain": { status: 0, stdout: "" },
+      "--no-optional-locks status --porcelain": { status: 0, stdout: "" },
       "fetch origin": { status: 0, stdout: "" },
       "symbolic-ref refs/remotes/origin/HEAD": {
         status: 0,
@@ -101,7 +101,7 @@ describe("local branch checkout for launch", () => {
 
   it("prepareLocalBranchForLaunch switches to existing local branch", async () => {
     const { spawnSync, calls } = mockGit({
-      "status --porcelain": { status: 0, stdout: "" },
+      "--no-optional-locks status --porcelain": { status: 0, stdout: "" },
       "fetch origin": { status: 0, stdout: "" },
       "symbolic-ref refs/remotes/origin/HEAD": {
         status: 0,
@@ -129,7 +129,7 @@ describe("local branch checkout for launch", () => {
 
   it("refuses dirty checkout before fetch or switch", async () => {
     const { spawnSync, calls } = mockGit({
-      "status --porcelain": { status: 0, stdout: " M file.txt\n" },
+      "--no-optional-locks status --porcelain": { status: 0, stdout: " M file.txt\n" },
     });
     await assert.rejects(
       () =>
@@ -144,19 +144,19 @@ describe("local branch checkout for launch", () => {
         ),
       /uncommitted changes/,
     );
-    assert.deepEqual(calls, [["status", "--porcelain"]]);
+    assert.deepEqual(calls, [["--no-optional-locks", "status", "--porcelain"]]);
   });
 
   it("assertCleanProjectCheckout throws on dirty tree", () => {
     const { spawnSync } = mockGit({
-      "status --porcelain": { status: 0, stdout: "?? untracked.txt\n" },
+      "--no-optional-locks status --porcelain": { status: 0, stdout: "?? untracked.txt\n" },
     });
     assert.throws(() => assertCleanProjectCheckout("/repo", { spawnSync }), /uncommitted changes/);
   });
 
   it("refuses when project has thread with active turn", async () => {
     const { spawnSync } = mockGit({
-      "status --porcelain": { status: 0, stdout: "" },
+      "--no-optional-locks status --porcelain": { status: 0, stdout: "" },
     });
     await assert.rejects(
       () =>

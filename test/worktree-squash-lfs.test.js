@@ -105,12 +105,12 @@ describe("skip LFS", () => {
 
     calls.length = 0;
     executeWorktreePlan(planBotWorktree(planInput({ skipLfs: true, worktreeLines: [] })), { spawnSync });
-    assert.equal(calls[0].args[0], "worktree");
-    assert.equal(calls[0].env.GIT_LFS_SKIP_SMUDGE, "1");
+    const add = calls.find((c) => c.args[0] === "worktree");
+    assert.equal(add.env.GIT_LFS_SKIP_SMUDGE, "1");
 
     calls.length = 0;
     executeWorktreePlan(planBotWorktree(planInput({ worktreeLines: [] })), { spawnSync });
-    assert.equal(calls[0].env, undefined);
+    assert.equal(calls.find((c) => c.args[0] === "worktree").env, undefined);
   });
 
   it("remembers skip-LFS per worktree path", () => {

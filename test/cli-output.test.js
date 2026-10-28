@@ -56,6 +56,9 @@ describe("failure codes", () => {
       "not-limited",
       "unknown-backend",
       "unsupported-capability",
+      "worktree-branch-busy",
+      "worktree-branch-checked-out",
+      "worktree-branch-exists",
     ]);
   });
 });
