@@ -20,3 +20,17 @@ export const OTHER_THREAD_ID = threadKey(PROJECT_UUID, OTHER_THREAD_UUID);
 /** Fake T3 API keys (token-shaped, never real): base64url segments joined by a dot. */
 export const SESSION_TOKEN = `${"eyJzdWIiOiJhbGV4In0".repeat(4)}.${"Zm9vYmFyLWJhel9xdXg".repeat(2)}`;
 export const OTHER_SESSION_TOKEN = `${"b3RoZXJrZXlfZmFrZQ".repeat(4)}.${"c2lnbmF0dXJlX2Zha2U".repeat(2)}`;
+
+/** T3 session ids for the fake keys below. */
+export const KEY_SESSION_ID = "5e551011-0000-4000-8000-000000000001";
+export const NEW_KEY_SESSION_ID = "5e551011-0000-4000-8000-000000000002";
+export const THIRD_KEY_SESSION_ID = "5e551011-0000-4000-8000-000000000003";
+
+/**
+ * A fake key shaped like T3's (`base64url(JSON claims).<signature>`, times in ms), so its session id and
+ * expiry decode; the signature is filler. `tag` tells apart keys with the same claims.
+ */
+export function claimsToken({ sid = KEY_SESSION_ID, iat = 0, exp, tag = "" } = {}) {
+  const payload = Buffer.from(JSON.stringify({ v: 2, kind: "session", sid, sub: "browser", iat, exp, tag })).toString("base64url");
+  return `${payload}.${"ZmFrZV9zaWduYXR1cmVfZm9yX3Rlc3Rz"}`;
+}

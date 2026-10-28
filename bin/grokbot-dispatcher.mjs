@@ -33,9 +33,6 @@ async function main() {
   } catch (e) {
     // A launch that failed after grokbot-dispatcher prepared a worktree: name it and how to retry into it.
     const prepared = e?.preparedWorktree ?? {};
-    if (e?.code === "t3-auth") {
-      fail(e, 1, { code: "auth-required", ...prepared });
-    }
     const known = KNOWN_ERROR_CODES.has(e?.code);
     fail(e, 1, {
       ...(known ? { code: e.code } : {}),

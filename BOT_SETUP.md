@@ -11,7 +11,7 @@ In the commands below, `<bot>` is your own bot name (for example `CoreBot`) and 
 Follow these during setup and afterwards:
 
 - **Never print or paste tokens or webhook keys.** Not in chat, not in a command line, not in a file you write. Don't open, print or copy the files in `~/.grokbot-dispatcher` that hold them (`t3-shared.token`, `notify.json`). The CLI never prints them, so you never need them.
-- **Never share or expose the shared T3 API key.** All bots reuse one key (`~/.grokbot-dispatcher/t3-shared.token`); bots are told apart by `--bot`, not by the key. If `auth` or another command says a token is missing or rejected, run `auth` to refresh the shared key.
+- **Never share or expose the shared T3 API key.** All bots reuse one key (`~/.grokbot-dispatcher/t3-shared.token`); bots are told apart by `--bot`, not by the key. The key lasts 30 days and is renewed automatically. If a command says the key is missing, or fails with `auth-required` or `auth-renew-failed`, or an `auth-failing` wake arrives, run `auth --renew` to replace it, and tell the user what it says if it fails.
 - **Never pass `--allow-full-access`** (full-access runtime) unless the user explicitly asks for it. Leave the runtime at its default.
 - **Never install software for the user** (no installers, package managers or system changes). Check what's there and point them to the install page when something is missing.
 - Never kill Node processes by image name, and never force-clean or remove worktrees (see the skill's rules).
@@ -95,7 +95,7 @@ Then sign in to the backend the user chose, as yourself.
 grokbot-dispatcher auth
 ```
 
-This makes sure the one key all bots share exists (`~/.grokbot-dispatcher/t3-shared.token`, readable only by the user), minting one with T3's own CLI (`npx t3@latest auth session issue`, so npm fetches T3's CLI package the first time; that is part of the tool, not an app you install) if needed. It prints the file path, never the key. `--bot` is optional here. Then check that T3 answers (this is the first command that talks to the running T3; if it can't connect, ask the user to open T3 Code and wait):
+This makes sure the one key all bots share exists (`~/.grokbot-dispatcher/t3-shared.token`, readable only by the user), minting one with T3's own CLI (`npx t3@latest auth session issue`, so npm fetches T3's CLI package the first time; that is part of the tool, not an app you install) if needed. It prints the file path and when the key expires (`expiresAt`), never the key; the watcher renews it before then. `--bot` is optional here. Then check that T3 answers (this is the first command that talks to the running T3; if it can't connect, ask the user to open T3 Code and wait):
 
 ```powershell
 grokbot-dispatcher projects --bot <bot>
