@@ -9,8 +9,8 @@ import {
   parseBotWorktreeDirName,
   nextWorktreeIndex,
   canReuseExistingLocalBranch,
-} from "../lib/worktree.js";
-import { executeWorktreePlan } from "../lib/git-runner.js";
+} from "../lib/worktree/plan.js";
+import { executeWorktreePlan } from "../lib/worktree/git-runner.js";
 
 const win = { caseInsensitive: true };
 

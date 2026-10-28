@@ -10,7 +10,7 @@ import {
   pruneExpiredClaims,
   WORKTREE_CLAIM_TTL_MS,
 } from "../lib/worktree-claims.js";
-import { planBotWorktree } from "../lib/worktree.js";
+import { planBotWorktree } from "../lib/worktree/plan.js";
 
 describe("worktree claims", () => {
   it("reserves path until consumed or expired", () => {

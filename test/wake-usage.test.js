@@ -12,8 +12,8 @@ import {
   USAGE_MAX_BYTES,
   USAGE_MAX_INSTANCES,
   USAGE_MAX_WINDOWS,
-} from "../lib/wake-usage.js";
-import { summarizeProvider } from "../lib/usage.js";
+} from "../lib/wake/usage.js";
+import { summarizeProvider } from "../lib/usage/read.js";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 
 const NOW = Date.parse("2026-10-24T00:00:00.000Z");

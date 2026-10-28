@@ -16,7 +16,7 @@ import {
   RESUME_MARGIN_MS,
   RESUME_MESSAGE,
   resolvePauseAt,
-} from "../lib/usage-pause.js";
+} from "../lib/usage/pause/controller.js";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";

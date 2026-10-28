@@ -6,7 +6,7 @@ import path from "node:path";
 import { breakStaleLock, withFileLock } from "../lib/json-store.js";
 import { setBotNotifyConfig } from "../lib/notify-config.js";
 import { updateTakeover } from "../lib/takeover.js";
-import { redactSecrets } from "../lib/output.js";
+import { redactSecrets } from "../lib/cli/output.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 

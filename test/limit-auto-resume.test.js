@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
-import { setLimitAutoResume } from "../lib/usage-limit.js";
+import { setLimitAutoResume } from "../lib/usage/limits.js";
 import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/limit-resume.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";

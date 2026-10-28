@@ -18,7 +18,7 @@ import {
   summarizeJobs,
   updateJobSample,
   watchJobExits,
-} from "../lib/worktree-jobs.js";
+} from "../lib/worktree/jobs/index.js";
 
 const MIN = 60_000;
 const T_DONE = "2026-10-21T08:00:00.000Z";

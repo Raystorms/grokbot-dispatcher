@@ -11,7 +11,7 @@ import {
 } from "../lib/backend/t3/attachments.js";
 import { launchThreadWithAttachments } from "../lib/backend/t3/launch.js";
 import { buildMessageDispatchCommand, sendThreadFollowUp } from "../lib/backend/t3/thread-control.js";
-import { parseArgv, commandHelp } from "../lib/parse-args.js";
+import { parseArgv, commandHelp } from "../lib/cli/parse-args.js";
 
 let dir;
 const file = (name, bytes) => {

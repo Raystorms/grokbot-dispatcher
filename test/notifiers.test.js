@@ -8,7 +8,7 @@ import { deliverWake, postNotify } from "../lib/notify-send.js";
 import { buildNotifyPayload, deriveNotifyState } from "../lib/watcher/core/planning.js";
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
-import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake-format.js";
+import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake/format.js";
 import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
 import { runNotifyCommand } from "../lib/cli/commands/notify.js";

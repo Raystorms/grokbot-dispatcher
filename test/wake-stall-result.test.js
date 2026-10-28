@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { parseNotifyConfig } from "../lib/notify-config.js";
-import { DEFAULT_STALL_MS, deriveNotifyState, isCoveredBy, pendingTaskSummary, resolveStallMs, wakeReason } from "../lib/watcher/core/planning.js";
-import { redactSecrets, redactStrict } from "../lib/output.js";
+import { DEFAULT_STALL_MS, deriveNotifyState, isCoveredBy, pendingTaskSummary, resolveStallMs } from "../lib/watcher/core/planning.js";
+import { wakeReason } from "../lib/wake/statuses.js";
+import { redactSecrets, redactStrict } from "../lib/cli/output.js";
 import { formatLogLine } from "../lib/watcher/logger.js";
 import { withTimeout } from "../lib/timeouts.js";
 import {
@@ -13,7 +14,7 @@ import {
   RESULT_PR_MAX,
   RESULT_TEXT_MAX,
   RESULT_TEXT_MAX_BYTES,
-} from "../lib/wake-result.js";
+} from "../lib/wake/result.js";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 
 const T_DONE = "2026-10-21T08:00:00.000Z";

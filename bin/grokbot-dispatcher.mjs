@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { parseArgv, commandHelp } from "../lib/parse-args.js";
-import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/output.js";
+import { parseArgv, commandHelp } from "../lib/cli/parse-args.js";
+import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/cli/output.js";
 import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 

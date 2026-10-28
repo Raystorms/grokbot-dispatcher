@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { assertSafeToReuseWithDefault, explainBotWorktrees, planBotWorktree } from "../lib/worktree.js";
-import { detectSquashMerge, executeWorktreePlan, isSquashMergedInto, isUpstreamGone } from "../lib/git-runner.js";
+import { assertSafeToReuseWithDefault, explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
+import { detectSquashMerge, executeWorktreePlan, isSquashMergedInto, isUpstreamGone } from "../lib/worktree/git-runner.js";
 import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/worktree-options.js";
-import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
+import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { consumeWorktreeClaim } from "../lib/worktree-claims.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */

@@ -15,7 +15,7 @@ import {
   validateHeaderName,
   validateWebhookUrl,
 } from "../lib/notify-config.js";
-import { parseArgv } from "../lib/parse-args.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
 
 function tmpDeps() {
   const dir = mkdtempSync(path.join(tmpdir(), "gd-notifycfg-"));
