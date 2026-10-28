@@ -266,6 +266,33 @@ describe("ensureSharedToken (auth)", () => {
     assert.equal(existsSync(tokenPath), false);
   });
 
+  it("on timeout kills the process group (not just the launcher) on POSIX", async () => {
+    const killed = [];
+    const slowSpawn = () => {
+      const proc = new EventEmitter();
+      proc.pid = 999;
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => {};
+      // never emits close — simulates a hung T3 subprocess tree
+      return proc;
+    };
+    await assert.rejects(
+      ensureSharedToken(
+        deps({
+          spawn: slowSpawn,
+          platform: "linux",
+          issueTimeoutMs: 1,
+          killProcess: (pid, sig) => killed.push([pid, sig]),
+          ...fakeT3([]),
+        }),
+      ),
+      /timed out/,
+    );
+    assert.ok(killed.length > 0, "killProcess must have been called on timeout");
+    assert.deepEqual(killed[0], [-999, "SIGTERM"], "must kill the process group, not just the launcher");
+  });
+
   it("reuses the shared key when it verifies: nothing minted, no per-bot key sent", async () => {
     writeFileSync(tokenPath, `${TOKEN}\n`);
     writeFileSync(path.join(dir, "ScribeBot.token"), `${OTHER_SESSION_TOKEN}\n`);
