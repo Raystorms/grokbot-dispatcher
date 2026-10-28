@@ -10,6 +10,7 @@ import {
   assertCleanProjectCheckout,
   executeLocalBranchPlan,
 } from "../lib/worktree/local-branch.js";
+import { normalizePathNative } from "../lib/worktree/paths.js";
 
 function mockGit(responses) {
   const calls = [];
@@ -70,7 +71,7 @@ describe("local branch checkout for launch", () => {
   it("refuses a branch checked out in another worktree", () => {
     assert.throws(
       () => planLocalBranchCheckout(target({ localSha: "c1", relation: "equal", checkedOutAt: { path: "/Users/me/dev/myapp-wt-CoreBot-1", clean: null } }), "main"),
-      (e) => e.code === "worktree-branch-checked-out" && e.hint.includes("--worktree-path /Users/me/dev/myapp-wt-CoreBot-1"),
+      (e) => e.code === "worktree-branch-checked-out" && e.hint.includes(`--worktree-path ${normalizePathNative("/Users/me/dev/myapp-wt-CoreBot-1")}`),
     );
   });
 
