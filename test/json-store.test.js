@@ -119,13 +119,22 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     const data = { threads: { th_1: { status: "done" } }, n: 2 };
     writeJsonAtomic(file, data);
     assert.deepEqual(readJsonSafe(file), data);
-    assert.equal(readFileSync(file, "utf8").split("\n").length, 2); // one line plus the final newline
+    // The same bytes the call sites wrote before (people read and hand-edit these files).
+    assert.equal(readFileSync(file, "utf8"), `${JSON.stringify(data)}\n`);
     let tmpSeen = null;
-    writeJsonAtomic(file, data, { pretty: true, beforeRename: (tmp) => (tmpSeen = tmp) });
+    let renamed = 0;
+    const { renameSync } = process.getBuiltinModule("node:fs");
+    writeJsonAtomic(file, data, {
+      pretty: true,
+      mode: 0o600,
+      beforeRename: (tmp) => (tmpSeen = tmp),
+      renameSync: (a, b) => (renamed++, renameSync(a, b)),
+    });
     assert.deepEqual(readJsonSafe(file), data);
-    assert.ok(readFileSync(file, "utf8").endsWith("}\n"));
-    assert.ok(readFileSync(file, "utf8").split("\n").length > 2);
+    assert.equal(readFileSync(file, "utf8"), `${JSON.stringify(data, null, 2)}\n`);
     assert.ok(tmpSeen && tmpSeen !== file);
+    assert.equal(renamed, 1);
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.deepEqual(readdirSync(dir), ["b.json"]);
   });
 
