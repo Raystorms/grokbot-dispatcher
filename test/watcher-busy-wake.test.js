@@ -33,7 +33,7 @@ function setup({ now = "2026-10-23T09:00:00.000Z" } = {}) {
   const posts = [];
   const logs = [];
   const timers = [];
-  const env = { runs: [], resultGate: null };
+  const env = { runs: [], resultGate: null, fetchFails: 0 };
   const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   const core = createWatcherCore({
     state,
@@ -47,7 +47,13 @@ function setup({ now = "2026-10-23T09:00:00.000Z" } = {}) {
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => ({ runs: env.runs, messages: [] }),
+    fetchProjection: async () => {
+      if (env.fetchFails > 0) {
+        env.fetchFails--;
+        throw new Error("ws down");
+      }
+      return { runs: env.runs, messages: [] };
+    },
     fetchResultProjection: async () => {
       if (env.resultGate) await env.resultGate;
       return { runs: env.runs, visibleTurnItems: [] };
@@ -287,9 +293,26 @@ describe("busy thread: review regressions (round 2)", () => {
     s.env.runs = [{ id: run(1), status: "failed", startedAt: "2026-10-23T09:00:00.000Z", completedAt: "2026-10-23T09:04:00.000Z" }];
     await s.show("2026-10-23T09:10:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
     assert.deepEqual(s.posts.map((p) => [p.status, p.at]), [["failed", "2026-10-23T09:04:00.000Z"]]);
-    // Sent once.
-    await s.show("2026-10-23T09:20:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
-    assert.equal(s.posts.length, 1);
+    // Recorded over the unstarted record: sent once (then only re-sent while unread), and no stall later.
+    assert.equal(s.state.threads[THREAD_ID].key, `failed:${run(1)}`);
+    assert.equal(s.state.threads[THREAD_ID].covers, `cancelled:${run(2)}`);
+    await s.show("2026-10-23T10:00:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.resend ?? 0]), [["failed", 0], ["failed", 1]]);
+  });
+
+  it("when that run's end is never found, the unwoken stall still wakes the bot (round 3)", async () => {
+    const s = setup();
+    s.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: run(1), activeRunId: run(1), latestRunCompletedAt: null })] });
+    await s.core.evaluate();
+    s.env.runs = [{ id: run(1), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
+    const cancelled = shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" });
+    await s.show("2026-10-23T09:05:00.000Z", cancelled);
+    assert.equal(s.state.threads[THREAD_ID].outcome, "unstarted");
+    // Every later lookup of run 1 fails, so it is given up on.
+    s.env.fetchFails = Infinity;
+    for (let m = 6; m <= 60; m++) await s.show(new Date(Date.parse("2026-10-23T09:00:00.000Z") + m * 60_000).toISOString(), cancelled);
+    assert.ok(s.logs.some((l) => l.event === "run-end-unknown" && l.reason === "lookup-failed"));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.unwoken]), [["stalled", true]]);
   });
 });
 
