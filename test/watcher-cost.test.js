@@ -238,11 +238,11 @@ describe("watcher cost: per-thread collections follow the thread", () => {
   it("logs an unwoken stall once while the thread stays, and again for the same stall once it settled and came back", async () => {
     const s = await stalled();
     assert.equal(unwokenLogs(s.logs), 1);
-    // As if its wake had not been recorded: planned (and delivered) again, but not logged again.
+    // As if its wake had not been recorded: planned again, but not logged again (nor sent: it went out).
     delete s.state.threads.a;
     await s.core.evaluate();
     await flush();
-    assert.equal(s.posts.length, 2);
+    assert.equal(s.posts.length, 1);
     assert.equal(unwokenLogs(s.logs), 1, "once per stall while the thread is unsettled");
     delete s.state.threads.a;
     s.core.applyStreamValues([{ kind: "thread.updated", sequence: 50, thread: shell("a", { settledAt: at(22 * MIN) }) }]);
@@ -250,7 +250,7 @@ describe("watcher cost: per-thread collections follow the thread", () => {
     s.core.applyStreamValues([{ kind: "thread.updated", sequence: 51, thread: shell("a") }]);
     await s.core.evaluate();
     await flush();
-    assert.equal(s.posts.length, 3);
+    assert.equal(s.posts.length, 1, "this watcher sent that stall already");
     assert.equal(unwokenLogs(s.logs), 2, "the settle dropped what was remembered about it");
   });
 
