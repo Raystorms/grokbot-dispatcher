@@ -96,7 +96,8 @@ describe("skip LFS", () => {
     const calls = [];
     const spawnSync = (cmd, args, opts) => {
       calls.push({ args, env: opts.env });
-      return { status: 0, stdout: "", stderr: "" };
+      // The fast-forward first checks the worktree is still on the planned branch.
+      return { status: 0, stdout: args[0] === "symbolic-ref" ? "feature/next\n" : "", stderr: "" };
     };
     executeWorktreePlan(planBotWorktree(planInput({ ...merged, skipLfs: true })), { spawnSync });
     const sw = calls.find((c) => c.args[0] === "switch");

@@ -53,10 +53,21 @@ function advanceMain(repo, file = "later.txt") {
   return git(repo, "rev-parse", "HEAD");
 }
 
+/** The worktree command, with T3's thread list read as `shell` (none by default); `token: null` means T3 can't be asked. */
 function prepare(ctx, branch, { base, explainOnly, ...deps } = {}) {
   return withHome(ctx.home, () =>
-    runWorktreeCommand({ botName: BOT, repoPath: ctx.repo, branch, base, explainOnly }, deps).catch((e) => e),
+    runWorktreeCommand({ botName: BOT, repoPath: ctx.repo, branch, base, explainOnly }, { token: "tok", shell: { threads: [] }, ...deps }).catch((e) => e),
   );
+}
+
+/** spawnSync that runs git for real and records each call's args and cwd. */
+function recordingSpawn() {
+  const calls = [];
+  const spawnSync = (cmd, args, opts) => {
+    calls.push({ args, cwd: opts?.cwd });
+    return execFileSyncResult(cmd, args, opts);
+  };
+  return { calls, spawnSync };
 }
 
 const branchSha = (repo, name) => {
@@ -327,14 +338,46 @@ describe("asking again for the branch of this bot's worktree (real git)", () => 
 
   it("refuses with worktree-branch-busy while a thread that is not settled is on it, and resumes once it is", async () => {
     const ctx = await prepared();
+    advanceMain(ctx.repo);
     const thread = { id: "th_1", worktreePath: ctx.wt1, status: "running", activeRunId: "r" };
-    const err = await prepare(ctx, "feature/x", { token: "tok", shell: { threads: [thread] } });
+    const { calls, spawnSync } = recordingSpawn();
+    const err = await prepare(ctx, "feature/x", { token: "tok", shell: { threads: [thread] }, spawnSync });
     assert.equal(err.code, "worktree-branch-busy");
     assert.equal(err.worktreePath, ctx.wt1);
+    // An agent may be working there: nothing ran inside it.
+    assert.deepEqual(calls.filter((c) => c.cwd === ctx.wt1).map((c) => c.args.join(" ")), []);
 
     const settled = { ...thread, status: "idle", activeRunId: null, settledAt: "2026-10-01T00:00:00Z" };
     const out = await prepare(ctx, "feature/x", { token: "tok", shell: { threads: [settled] } });
     assert.equal(out.action, "resume", out.message);
+  });
+});
+
+describe("fast-forward checks at the last moment (real git)", () => {
+  it("refuses when T3's threads can't be read, since one may be working in it", async () => {
+    const ctx = setupRepo();
+    assert.equal((await prepare(ctx, "feature/x")).action, "create");
+    const err = await prepare(ctx, "feature/x", { token: null });
+    assert.equal(err.code, "worktree-branch-busy");
+    assert.match(err.message, /could not be checked/);
+  });
+
+  it("does not fast-forward a worktree that moved to another branch or got changes after planning", () => {
+    const ctx = setupRepo();
+    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/x", ctx.wt1, "origin/main");
+    const main = advanceMain(ctx.repo);
+    const plan = { steps: [{ cmd: "merge", args: ["--ff-only", main], cwd: ctx.wt1, branch: "feature/x" }] };
+    const before = git(ctx.wt1, "rev-parse", "HEAD");
+
+    git(ctx.wt1, "switch", "-q", "-c", "feature/other");
+    assert.throws(() => executeWorktreePlan(plan), /no longer on branch feature\/x \(now feature\/other\)/);
+    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), before);
+
+    git(ctx.wt1, "switch", "-q", "feature/x");
+    writeFileSync(path.join(ctx.wt1, "new.txt"), "work in progress\n");
+    assert.throws(() => executeWorktreePlan(plan), (e) => e.code === "worktree-dirty" && e.worktreePath === ctx.wt1);
+    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), before);
+    assert.equal(readFileSync(path.join(ctx.wt1, "new.txt"), "utf8"), "work in progress\n");
   });
 });
 
@@ -352,14 +395,10 @@ describe("worktree fetch (real git)", () => {
   it("fetches once per command", async () => {
     const ctx = setupRepo();
     git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
-    const fetches = [];
-    const spawnSync = (cmd, args, opts) => {
-      if (args[0] === "fetch") fetches.push(args);
-      return execFileSyncResult(cmd, args, opts);
-    };
+    const { calls, spawnSync } = recordingSpawn();
     const out = await prepare(ctx, "feature/next", { spawnSync });
     assert.equal(out.action, "reuse", out.message);
-    assert.equal(fetches.length, 1);
+    assert.equal(calls.filter((c) => c.args[0] === "fetch").length, 1);
   });
 });
 

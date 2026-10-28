@@ -148,14 +148,14 @@ Find or create this bot’s worktree `<repo>-wt-<bot>-<n>` next to the repo. `gi
 | The branch is | What happens |
 |---|---|
 | checked out in a worktree that is not this bot's (the user's checkout, another bot's) | refused: `worktree-branch-checked-out` |
-| checked out in this bot's worktree, which a thread holds | refused: `worktree-branch-busy` |
+| checked out in this bot's worktree, which a thread holds (or T3's threads can't be read, so one might) | refused: `worktree-branch-busy` |
 | checked out in this bot's skip-LFS worktree, and this request is not `--skip-lfs` | refused: `worktree-branch-checked-out` (ask again with `--skip-lfs`) |
 | checked out in this bot's worktree, otherwise | that worktree is resumed (`"action": "resume"`), whatever its 30-minute claim says: as it is when the branch is at the base or already contains it (uncommitted changes too: a fresh checkout can show binaries committed outside LFS as modified); fast-forwarded when it is behind and the tree is clean; refused with `worktree-dirty` when it is behind and the tree has changes |
 | a local branch, not checked out | checked out as it is (`git switch <branch>` in a reused worktree, or `git worktree add <path> <branch>`), then fast-forwarded when it is behind |
 | only on `origin` | made to track it: `git worktree add --track -b <branch> <path> origin/<branch>` (or `git switch --track -c`), then fast-forwarded to `--base` when that is ahead |
 | nowhere | made at the base with no upstream: `git worktree add --no-track -b <branch> <path> <base>` (or `git switch --no-track -c`) |
 
-A branch that has commits the base lacks while the base also moved on (diverged) is kept as it is and the output has `baseIgnored: true` and `baseIgnoredReason`; with an explicit `--base` it is refused instead (`worktree-not-fast-forward`). `-b` is never planned for a branch that exists, and if a `git worktree add -b <branch>` fails, `git branch -d <branch>` runs only when that `add` created the branch.
+A branch that has commits the base lacks while the base also moved on (diverged) is kept as it is and the output has `baseIgnored: true` and `baseIgnoredReason`; with an explicit `--base` it is refused instead (`worktree-not-fast-forward`). A fast-forward checks again, right before it runs, that the worktree is still on the branch and clean; if not, nothing moves. The worktree of a branch a thread holds is never looked into (no `git status` there). `-b` is never planned for a branch that exists, and if a `git worktree add -b <branch>` fails, `git branch -d <branch>` runs only when that `add` created the branch.
 
 **Reusing a free worktree** (for a branch not checked out anywhere): only if the tree is **clean**, its branch is **merged** into `origin/<default>`, and **no thread holds it**. Then the branch is switched as above and the old one deleted with `git branch -d <old>` (after a squash merge that refuses, so the old local branch is left in place). Otherwise a new worktree is created.
 

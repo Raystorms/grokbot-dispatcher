@@ -312,6 +312,7 @@ function resumeInput(overrides = {}, targetOverrides = {}) {
     defaultBranch: "main",
     busyPaths: new Set([WT1]),
     heldPaths: new Set(),
+    threadsChecked: true,
     pathReasons: new Map([[WT1, "active 30-minute worktree claim"]]),
     pathOptions: { caseInsensitive: true },
     ...overrides,
@@ -346,7 +347,7 @@ describe("asking again for a branch this bot's worktree has checked out", () => 
   it("fast-forwards it when it is behind and clean", () => {
     const plan = planBotWorktree(resumeInput({}, { localSha: "c0", relation: "behind", checkedOutAt: { path: WT1, clean: true } }));
     assert.equal(plan.action, "resume");
-    assert.deepEqual(plan.steps, [{ cmd: "merge", args: ["--ff-only", "c1"], cwd: WT1 }]);
+    assert.deepEqual(plan.steps, [{ cmd: "merge", args: ["--ff-only", "c1"], cwd: WT1, branch: "feature/x" }]);
     assert.equal(plan.fastForward, true);
   });
 
@@ -375,6 +376,13 @@ describe("asking again for a branch this bot's worktree has checked out", () => 
           resumeInput({ heldPaths: new Set([WT1]), pathReasons: new Map([[WT1, "thread th_1 has an active run (running)"]]) }),
         ),
       (e) => e.code === "worktree-branch-busy" && /feature\/x/.test(e.message) && /th_1/.test(e.message) && /--branch/.test(e.hint),
+    );
+  });
+
+  it("refuses with worktree-branch-busy when the threads could not be read", () => {
+    assert.throws(
+      () => planBotWorktree(resumeInput({ threadsChecked: false })),
+      (e) => e.code === "worktree-branch-busy" && /could not be checked/.test(e.message),
     );
   });
 
@@ -428,6 +436,7 @@ describe("what holds a worktree", () => {
     assert.equal(out.busyPaths.has(WT2), false);
     assert.equal(out.heldPaths.has(WT2), false);
     assert.equal(out.heldPaths.has("C:\\dev\\game-wt-CoreBot-3"), true);
+    assert.equal(out.threadsChecked, true);
   });
 
   it("a claimed path a running thread points at is held, with the thread's reason", async () => {
@@ -445,6 +454,7 @@ describe("what holds a worktree", () => {
     for (const d of [deps, { ...deps, token: null }]) {
       const out = await resolveBusyWorktreePaths("CoreBot", d);
       assert.equal(out.t3Reachable, false);
+      assert.equal(out.threadsChecked, false);
       assert.equal(out.heldPaths.has(WT2), true);
       assert.equal(out.heldPaths.has(WT1), false);
     }
