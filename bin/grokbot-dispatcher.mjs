@@ -40,6 +40,7 @@ async function main() {
     fail(e, 1, {
       ...(known ? { code: e.code } : {}),
       ...(known && typeof e.hint === "string" ? { hint: redactSecrets(e.hint) } : {}),
+      ...(known && typeof e.worktreePath === "string" ? { worktreePath: e.worktreePath } : {}),
       ...prepared,
     });
   }
