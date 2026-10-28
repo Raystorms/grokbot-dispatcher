@@ -311,6 +311,20 @@ describe("renewSharedToken", () => {
     assert.equal(stored(), oldToken);
   });
 
+  it("forced: a key check that never answers fails instead of holding the key lock", async () => {
+    const fresh = claimsToken({ sid: KEY_SESSION_ID, iat: T0, exp: T0 + 25 * DAY });
+    writeFileSync(tokenPath, `${fresh}\n`);
+    const stalled = { fetch: () => new Promise(() => {}), serverRuntime: { baseUrl: "http://127.0.0.1:1" } };
+    const cli = fakeCli([NEW]);
+    const keepAlive = setInterval(() => {}, 10);
+    await assert.rejects(
+      renewSharedToken({ reason: "forced" }, deps(stalled, cli, { requestTimeoutMs: 30 })).finally(() => clearInterval(keepAlive)),
+      /timed out/,
+    );
+    assert.equal(cli.calls.length, 0);
+    assert.equal(existsSync(`${tokenPath}.lock`), false, "the lock is released");
+  });
+
   it("a failed revoke doesn't fail the check: it is a warning, and tried again later", async () => {
     writeFileSync(tokenPath, `${oldToken}\n`);
     const t3 = fakeT3({ accepted: new Set([oldToken, newToken]), revokeStatus: 500 });
