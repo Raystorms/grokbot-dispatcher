@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ensureWatcherRunning } from "../lib/watcher.js";
+import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { ENV_PREFIX, envName } from "../lib/env.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

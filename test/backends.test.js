@@ -20,7 +20,7 @@ import {
   UnsupportedCapabilityError,
 } from "../lib/backends/index.js";
 import { t3Backend, threadSummary } from "../lib/backends/t3.js";
-import { codeDirs } from "../lib/watcher.js";
+import { codeDirs } from "../lib/watcher/supervisor.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
@@ -445,7 +445,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
 
   /** The CLI (bin and every file under lib/cli) and the watcher. */
   const commandFiles = () => {
-    const files = ["bin/grokbot-dispatcher.mjs", "lib/watcher.js"];
+    const files = ["bin/grokbot-dispatcher.mjs", "lib/watcher/runtime.js", "lib/watcher/supervisor.js", "lib/watcher/logger.js"];
     const walk = (dir) => {
       for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
         const rel = `${dir}/${e.name}`;
@@ -457,7 +457,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     return files;
   };
   /** The modules that open the worker for the CLI and the watcher (the check that the import parser sees it). */
-  const OPENS_WORKER = ["lib/watcher.js", "lib/cli/helpers.js", "lib/cli/commands/notify.js"];
+  const OPENS_WORKER = ["lib/watcher/runtime.js", "lib/cli/helpers.js", "lib/cli/commands/notify.js"];
 
   it("covers every command module", () => {
     const files = commandFiles();

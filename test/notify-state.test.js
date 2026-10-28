@@ -13,7 +13,7 @@ import {
   writeNotifyState,
 } from "../lib/notify-state.js";
 import { postNotify } from "../lib/notify-send.js";
-import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher.js";
+import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher/supervisor.js";
 import { pickTestThread } from "../lib/cli/commands/notify.js";
 
 function shellThread(overrides = {}) {

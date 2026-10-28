@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 import { createWatcherCore } from "../lib/watcher-core.js";
-import { previousSeenAt, readLastWatcher, stopWatcher } from "../lib/watcher.js";
+import { previousSeenAt, readLastWatcher, stopWatcher } from "../lib/watcher/supervisor.js";
 import {
   cleanCmd,
   DEFAULT_JOB_HOLD_MS,
