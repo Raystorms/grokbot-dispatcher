@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
 import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/output.js";
-import { ensureWatcherRunning } from "../lib/watcher.js";
+import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 
 async function main() {

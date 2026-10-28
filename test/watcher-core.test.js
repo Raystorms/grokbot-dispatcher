@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createWatcherCore, MAX_DELIVERY_ROUNDS, PERSIST_COALESCE_MS } from "../lib/watcher-core.js";
-import { formatLogLine, isReplaceableBy, LOG_KEEP, makeLogger, makeStatusWriter, readPidFile } from "../lib/watcher.js";
+import { formatLogLine, LOG_KEEP, makeLogger } from "../lib/watcher/logger.js";
+import { isReplaceableBy, makeStatusWriter, readPidFile } from "../lib/watcher/supervisor.js";
 import { THREAD_ID } from "./fixtures.js";
 import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
 
@@ -451,7 +452,7 @@ describe("watcher core: state-file writes", () => {
     const script = `
       import { writeFileSync } from "node:fs";
       import { createWatcherCore } from ${lib("watcher-core.js")};
-      import { flushStateOnExit } from ${lib("watcher.js")};
+      import { flushStateOnExit } from ${lib("watcher/supervisor.js")};
       const state = { createdAt: "${T0}", threads: {} };
       const core = createWatcherCore({
         state, baseline: true, persistCoalesceMs: 60_000,
