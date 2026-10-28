@@ -99,21 +99,13 @@ function workerFor(bot) {
   return openWorker({ bot });
 }
 
-/**
- * The full thread id for a --thread value (or the id positional): a short one (`f00dcafe`) is resolved
- * from the bot's registry, else the backend's threads, the same way for every command (see resolveThreadId).
- */
-function fullThreadId(raw, worker) {
-  return worker.threads.resolveId(raw);
-}
-
 /** --bot and --thread (or the thread id as the first positional) for thread commands, and the bot's worker. */
 async function botAndThread(cmd, parsed) {
   const bot = parsed.values.bot;
   const raw = parsed.values.thread ?? parsed.positional[1];
   if (!bot || !raw) fail(`${cmd} requires --bot <name> and --thread <id>`);
   const worker = workerFor(bot);
-  return { bot, worker, threadId: await fullThreadId(raw, worker) };
+  return { bot, worker, threadId: await worker.threads.resolveId(raw) };
 }
 
 async function main() {
@@ -230,7 +222,7 @@ async function main() {
       case "thread": {
         if (!parsed.positional[1]) fail("thread requires <id>");
         const worker = workerFor(values.bot);
-        const threadId = await fullThreadId(parsed.positional[1], worker);
+        const threadId = await worker.threads.resolveId(parsed.positional[1]);
         await worker.connect();
         const detail = await worker.threads.snapshot(threadId);
         printJson({ ok: true, threadId, snapshot: detail });
@@ -388,7 +380,7 @@ async function main() {
         const bot = values.bot;
         if (!bot || !values.thread) fail("compact requires --bot <name> and --thread <id>");
         const worker = workerFor(bot);
-        const threadId = await fullThreadId(values.thread, worker);
+        const threadId = await worker.threads.resolveId(values.thread);
         assertBotMayUseThread(bot, threadId, flags);
         await worker.connect();
         const result = await worker.control.compact(threadId, {
@@ -403,7 +395,7 @@ async function main() {
         const bot = values.bot;
         if (!bot || !values.thread) fail("send requires --bot <name> and --thread <id>");
         const worker = workerFor(bot);
-        const threadId = await fullThreadId(values.thread, worker);
+        const threadId = await worker.threads.resolveId(values.thread);
         assertBotMayUseThread(bot, threadId, flags);
         const promptText = readPromptForCommand(values, "send");
         const attachments = inspectAttachmentPaths(parsed.lists.attach ?? []);
@@ -443,7 +435,7 @@ async function main() {
         const bot = values.bot;
         if (!bot || !values.thread) fail("interrupt requires --bot <name> and --thread <id>");
         const worker = workerFor(bot);
-        const threadId = await fullThreadId(values.thread, worker);
+        const threadId = await worker.threads.resolveId(values.thread);
         assertBotMayUseThread(bot, threadId, flags);
         await worker.connect();
         const result = await worker.control.interrupt(threadId);
@@ -454,7 +446,7 @@ async function main() {
         const bot = values.bot;
         if (!bot || !values.thread) fail("stop requires --bot <name> and --thread <id>");
         const worker = workerFor(bot);
-        const threadId = await fullThreadId(values.thread, worker);
+        const threadId = await worker.threads.resolveId(values.thread);
         assertBotMayUseThread(bot, threadId, flags);
         await worker.connect();
         const result = await worker.control.stop(threadId);
@@ -466,7 +458,7 @@ async function main() {
         const bot = values.bot;
         if (!bot || !(values.thread ?? parsed.positional[1])) fail("read requires a thread id and --bot <name> (read <id> --bot <name>)");
         const worker = workerFor(bot);
-        const threadId = await fullThreadId(values.thread ?? parsed.positional[1], worker);
+        const threadId = await worker.threads.resolveId(values.thread ?? parsed.positional[1]);
         if (values.last !== undefined && flags.all) fail("use only one of --last or --all");
         const last = parseLast(values.last);
         await worker.connect();
