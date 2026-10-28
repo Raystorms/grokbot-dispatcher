@@ -334,7 +334,14 @@ describe("retrying worktree preparation for the same branch", () => {
     ["it is skip-LFS and this request is not", { skipLfsByPath: { [WT1]: true } }],
   ]) {
     it(`does not reuse it when ${name}`, () => {
-      const plan = planBotWorktree(resumeInput(overrides));
+      let plan;
+      try {
+        plan = planBotWorktree(resumeInput(overrides));
+      } catch (e) {
+        // The branch is still checked out in WT1, so a second worktree for it is refused, not planned with -b.
+        assert.equal(e.code, "worktree-branch-busy");
+        return;
+      }
       assert.notEqual(plan.action, "resume");
       assert.notEqual(plan.path, WT1);
     });
@@ -346,13 +353,11 @@ describe("retrying worktree preparation for the same branch", () => {
     assert.equal(plan.skipLfs, true);
   });
 
-  it("a non-resumable case still plans what it did before (a second worktree with -b)", () => {
-    const plan = planBotWorktree(resumeInput({ threadPaths: new Set([WT1]) }));
-    assert.equal(plan.action, "create");
-    // Planned paths are native to the platform (backslashes only on Windows).
-    const wt2 = normalizePathNative("C:/dev/game-wt-grok-2");
-    assert.equal(plan.path, wt2);
-    assert.deepEqual(plan.steps[0].args, ["add", wt2, "-b", "feature/x", "origin/main"]);
+  it("a non-resumable case refuses a second worktree for the branch instead of planning -b", () => {
+    assert.throws(
+      () => planBotWorktree(resumeInput({ threadPaths: new Set([WT1]) })),
+      (e) => e.code === "worktree-branch-busy" && /feature\/x/.test(e.message) && /--branch/.test(e.hint),
+    );
   });
 });
 
@@ -486,7 +491,9 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       threads = [{ id: "th1", worktreePath: wtPath, status: "idle", settledAt: "2026-10-01T00:00:00Z" }];
       const held = await runCli(args, env);
       assert.equal(held.code, 1);
-      assert.match(held.json.error, /already exists/);
+      assert.equal(held.json.code, "worktree-branch-busy");
+      assert.match(held.json.hint, /--branch/);
+      assert.equal(git(wtPath, "branch", "--show-current"), "feature/x");
       assert.equal(held.json.worktreePath, undefined);
       assert.ok(seen.includes("POST /api/auth/websocket-ticket"));
     } finally {
