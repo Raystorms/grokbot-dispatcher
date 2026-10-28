@@ -22,7 +22,7 @@ import {
 } from "../lib/setup-ui/launch.js";
 import { escapeHtml, renderPage, renderStatusPage, PAGE_JS } from "../lib/setup-ui/page.js";
 import { registerNotifier } from "../lib/notifiers/index.js";
-import { isPidAlive } from "../lib/watcher.js";
+import { isPidAlive } from "../lib/process-util.js";
 import { cliEnv } from "./cli-env.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
