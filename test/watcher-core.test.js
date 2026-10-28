@@ -430,3 +430,19 @@ describe("watcher process helpers", () => {
     }
   });
 });
+
+describe("watcher core: bot without webhook config", () => {
+  it("logs skip-no-config once per bot, however many threads and passes", async () => {
+    const state = { createdAt: T0, threads: {} };
+    const { core, posts, logs } = setup({ state, tracked: ["a", "b", "c"], readConfig: () => ({ bots: {} }) });
+    core.applyHttpSnapshot({ threads: [thread("a"), thread("b"), thread("c")] });
+    await core.evaluate();
+    await core.evaluate();
+    core.applyHttpSnapshot({ threads: [thread("a"), thread("b"), thread("c", { latestRunId: "run_c2", latestRunCompletedAt: "2026-10-21T08:30:00.000Z" })] });
+    await core.evaluate();
+    assert.equal(posts.length, 0);
+    assert.equal(logs.filter((l) => l.event === "skip-no-config").length, 1);
+    assert.equal(logs.find((l) => l.event === "skip-no-config").bot, "CoreBot");
+    for (const id of ["a", "b", "c"]) assert.equal(state.threads[id].outcome, "no-config", id);
+  });
+});

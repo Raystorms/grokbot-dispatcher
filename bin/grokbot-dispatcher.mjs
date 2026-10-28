@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgv, commandHelp } from "../lib/parse-args.js";
 import { inspectAttachmentPaths, summarizeAttachments } from "../lib/attachments.js";
-import { printJson, fail } from "../lib/output.js";
+import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/output.js";
 import { openWorker } from "../lib/backends/index.js";
 import { readPromptForCommand, resolveRuntimeMode, withPreparedWorktree } from "../lib/launch.js";
 import { appendThreadRecord, readThreadLog } from "../lib/thread-log.js";
@@ -22,7 +22,7 @@ import {
 import { TERMINAL_RUN_STATUSES } from "../lib/notify-state.js";
 import { HELD_STATES, readTakeovers, takeoverState, updateTakeover } from "../lib/takeover.js";
 import { setAutoResumeOptOut } from "../lib/limit-resume.js";
-import { ensureWatcherRunning, runWatcher, stopWatcher, watcherStatus } from "../lib/watcher.js";
+import { ensureWatcherRunning, runWatcher, stopWatcher, watchReport } from "../lib/watcher.js";
 import { runNotifyCommand } from "../lib/commands/notify-cmd.js";
 import { runSetupCommand } from "../lib/commands/setup-cmd.js";
 import { parsePauseAt, pauseView } from "../lib/usage-pause.js";
@@ -139,16 +139,16 @@ async function main() {
           break;
         }
         if (flags.stop) {
-          printJson({ ok: true, ...stopWatcher() });
+          printJson(watchReport({ stopped: stopWatcher() }));
           break;
         }
         if (flags.status) {
-          printJson({ ok: true, ...watcherStatus() });
+          printJson(watchReport());
           break;
         }
         const started = ensureWatcherRunning({ force: true, dryRun });
         if (started.started) await new Promise((r) => setTimeout(r, 1500));
-        printJson({ ok: true, ensure: started, ...watcherStatus() });
+        printJson(watchReport({ ensure: started }));
         break;
       }
       case "notify": {
@@ -642,8 +642,7 @@ async function main() {
     if (e?.code === "t3-auth") {
       fail(e, 1, { code: "auth-required", ...prepared });
     }
-    const known = ["already-answered", "not-limited", "no-reset-time", "unsupported-capability", "unknown-backend"].includes(e?.code);
-    fail(e, 1, { ...(known ? { code: e.code } : {}), ...prepared });
+    fail(e, 1, { ...(KNOWN_ERROR_CODES.has(e?.code) ? { code: e.code } : {}), ...prepared });
   }
 }
 

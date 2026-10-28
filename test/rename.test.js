@@ -97,7 +97,10 @@ describe("data folder", () => {
         const exited = new Promise((resolve) => oldWatcher.once("exit", resolve));
         const env = cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: rel });
         const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "watch", "--stop"], { encoding: "utf8", env });
-        assert.deepEqual(JSON.parse(r.stdout), { ok: true, stopped: true, pid: oldWatcher.pid, wasRunning: true }, rel);
+        const out = JSON.parse(r.stdout);
+        assert.equal(out.ok, true, rel);
+        assert.equal(out.running, false, rel);
+        assert.deepEqual(out.stopped, { stopped: true, pid: oldWatcher.pid, wasRunning: true }, rel);
         await exited;
       } finally {
         oldWatcher.kill();

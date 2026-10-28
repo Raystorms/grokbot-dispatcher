@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 import { DEFAULT_STALL_MS, deriveNotifyState, isCoveredBy, pendingTaskSummary, resolveStallMs, wakeReason } from "../lib/notify-state.js";
 import { redactSecrets, redactStrict } from "../lib/output.js";
-import { formatLogLine, withTimeout } from "../lib/watcher.js";
+import { formatLogLine } from "../lib/watcher.js";
+import { withTimeout } from "../lib/timeouts.js";
 import {
   buildWakeResult,
   cutText,
