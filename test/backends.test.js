@@ -443,10 +443,35 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     }
   });
 
-  for (const rel of ["bin/grokbot-dispatcher.mjs", "lib/watcher.js", "lib/commands/notify-cmd.js"]) {
+  /** The CLI (bin and every file under lib/cli) and the watcher. */
+  const commandFiles = () => {
+    const files = ["bin/grokbot-dispatcher.mjs", "lib/watcher.js"];
+    const walk = (dir) => {
+      for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) walk(rel);
+        else if (e.name.endsWith(".js")) files.push(rel);
+      }
+    };
+    walk("lib/cli");
+    return files;
+  };
+  /** The modules that open the worker for the CLI and the watcher (the check that the import parser sees it). */
+  const OPENS_WORKER = ["lib/watcher.js", "lib/cli/helpers.js", "lib/cli/commands/notify.js"];
+
+  it("covers every command module", () => {
+    const files = commandFiles();
+    for (const rel of ["lib/cli/commands/launch.js", "lib/cli/commands/send.js", "lib/cli/commands/index.js", ...OPENS_WORKER]) {
+      assert.ok(files.includes(rel), rel);
+    }
+  });
+
+  for (const rel of commandFiles()) {
     it(`${rel} imports no T3 module and no T3 function`, () => {
       const imports = importsOf(rel);
-      assert.ok(imports.some((i) => i.from === "lib/backends/index.js" && i.names.includes("openWorker")), "uses the worker");
+      if (OPENS_WORKER.includes(rel)) {
+        assert.ok(imports.some((i) => i.from === "lib/backends/index.js" && i.names.includes("openWorker")), "uses the worker");
+      }
       const banned = t3Functions();
       for (const { from, names } of imports) {
         assert.ok(!T3_MODULES.includes(from), `${rel} imports ${from}`);
