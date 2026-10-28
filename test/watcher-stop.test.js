@@ -183,4 +183,32 @@ describe("stopping the watcher", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("leaves a successor's record alone when a start already under way holds the lock", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-race-"));
+    try {
+      const pidFile = path.join(dir, "watch.pid.json");
+      writeFileSync(pidFile, JSON.stringify({ pid: 4242, heartbeatAt: new Date().toISOString(), stopCheckMs: 250 }));
+      const successor = { pid: 4343, heartbeatAt: new Date().toISOString(), stopCheckMs: 250 };
+      let looks = 0;
+      const r = stopWatcher({
+        pidFile,
+        lastFile: path.join(dir, "watch.last.json"),
+        // The replacing start won the lock and its watcher has written its record already.
+        tryTakeSpawnLock: () => {
+          writeFileSync(pidFile, JSON.stringify(successor));
+          return false;
+        },
+        releaseSpawnLock: () => assert.fail("not the stop's lock to release"),
+        kill: (pid, sig) => {
+          if (sig === 0 && pid === 4242 && ++looks < 3) return true;
+          throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        },
+      });
+      assert.equal(r.stopped, true);
+      assert.deepEqual(readPidFile({ pidFile }), successor);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
