@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { planNotifications } from "../lib/watcher/core/planning.js";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
@@ -60,6 +61,7 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
   const writes = [];
   const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
   const core = createWatcherCore({
+    pendingWork,
     ...(wakeDefaults ? { wakeDefaults } : {}),
     state,
     persist: () => writes.push(JSON.parse(JSON.stringify(state))),

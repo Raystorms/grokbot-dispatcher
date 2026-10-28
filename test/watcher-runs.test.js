@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import {
   createWatcherCore,
   MAX_RESENDS,
@@ -30,6 +31,7 @@ function setup({ dryRun = false, takeovers = {} } = {}) {
   const env = { sent: {}, readAt: null, runs: [], fetchFails: 0 };
   const state = { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    pendingWork,
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
     wakeDefaults: { wakePolicy: "all" },
     state,

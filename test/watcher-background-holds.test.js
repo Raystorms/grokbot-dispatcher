@@ -1,0 +1,302 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
+import { t3Backend } from "../lib/backend/t3/backend.js";
+import { CAPABILITIES, openWorker } from "../lib/backend/index.js";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
+
+const T0 = "2026-10-21T07:00:00.000Z";
+const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
+const MIN = 60_000;
+const at = (ms) => new Date(Date.parse("2026-10-21T08:00:00.000Z") + ms).toISOString();
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+
+// As T3 lists them in `pendingBackgroundTasks` (seen live on a completed thread, and in T3's own schema).
+const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "Codex review", childThreadId: "thread:delegated-task:x" };
+const COMMAND = { taskId: "bg_task_1", kind: "command", description: "Run full test suite" };
+const AWAITED_COMMAND = { ...COMMAND, awaited: true };
+const PR_WATCH = { taskId: "pull-request-watch:github.com/acme/app#7", kind: "monitor", description: "Watching pull request #7", awaited: true };
+
+const shell = (o = {}) => ({
+  id: "a",
+  projectId: "p",
+  title: "T a",
+  status: "completed",
+  latestRunId: "r1",
+  activeRunId: null,
+  latestRunStartedAt: at(-MIN),
+  latestRunCompletedAt: at(0),
+  pendingRuntimeRequest: null,
+  ...o,
+});
+
+/** Core on a fake clock with the T3 backend's pending work; `later` timers run on `tick`; `runs` is the projection's run list. */
+function setup({ state, config = {}, wakePolicy = "all", backendPendingWork = pendingWork } = {}) {
+  const clock = { now: Date.parse(at(0)) };
+  const posts = [];
+  const logs = [];
+  const timers = [];
+  const env = { runs: [] };
+  const st = state ?? { createdAt: T0, threads: {} };
+  const core = createWatcherCore({
+    pendingWork: backendPendingWork,
+    wakeDefaults: { wakePolicy },
+    state: st,
+    baseline: false,
+    persist: () => {},
+    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
+    readConfig: () => ({ bots: { CoreBot: ENTRY }, ...config }),
+    post: async (_entry, payload) => {
+      posts.push(payload);
+      return { ok: true, status: 200, attempts: 1 };
+    },
+    log: (event, fields) => logs.push({ event, ...fields }),
+    now: () => clock.now,
+    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
+    fetchProjection: async () => ({ runs: env.runs, messages: [] }),
+    readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map() }),
+    lastReadAt: () => null,
+    readTakeovers: () => ({ threads: {} }),
+    updateTakeover: () => null,
+  });
+  let seq = 1;
+  const show = async (thread) => {
+    core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
+    await core.evaluate();
+    await flush();
+  };
+  const tick = async (ms = 0) => {
+    clock.now += ms;
+    for (const t of timers.splice(0)) {
+      if (t.due <= clock.now) t.fn();
+      else timers.push(t);
+    }
+    await flush();
+  };
+  const start = async (thread) => {
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
+    await core.evaluate();
+    await flush();
+  };
+  return { core, posts, logs, state: st, env, clock, tick, show, start };
+}
+
+const running = (runId) => shell({ status: "running", latestRunId: runId, activeRunId: runId, latestRunStartedAt: at(-MIN), latestRunCompletedAt: null });
+
+describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
+  it("maps pendingBackgroundTasks to the neutral list, with T3's own rule for what holds", () => {
+    const listed = pendingWork({
+      pendingBackgroundTasks: [SUBAGENT, COMMAND, AWAITED_COMMAND, PR_WATCH, { taskId: "m", kind: "monitor" }, { taskId: "b", kind: "background_task" }, { taskId: "n", kind: "brand_new_kind" }, null],
+    });
+    assert.deepEqual(listed, [
+      { id: SUBAGENT.taskId, kind: "subagent", awaited: true, description: "Codex review" },
+      { id: COMMAND.taskId, kind: "command", awaited: false, description: "Run full test suite" },
+      { id: COMMAND.taskId, kind: "command", awaited: true, description: "Run full test suite" },
+      { id: PR_WATCH.taskId, kind: "monitor", awaited: true, description: "Watching pull request #7" },
+      { id: "m", kind: "monitor", awaited: false },
+      { id: "b", kind: "task", awaited: true },
+      { id: "n", kind: "task", awaited: true },
+    ]);
+    for (const thread of [{}, null, { pendingBackgroundTasks: null }, { pendingBackgroundTasks: "x" }]) assert.deepEqual(pendingWork(thread), []);
+  });
+
+  it("is the t3 backend's events.pendingWork: synchronous, no session read", () => {
+    assert.ok(CAPABILITIES.events.includes("pendingWork"));
+    let reads = 0;
+    const worker = openWorker({ backend: { ...t3Backend, connect: async () => (reads++, {}) } });
+    assert.deepEqual(worker.events.pendingWork({ pendingBackgroundTasks: [PR_WATCH] }), [
+      { id: PR_WATCH.taskId, kind: "monitor", awaited: true, description: "Watching pull request #7" },
+    ]);
+    assert.equal(reads, 0);
+  });
+});
+
+describe("watcher: completed wake held for background work", () => {
+  it("holds while a background command the agent waits on runs, then sends the completion once", async () => {
+    const { posts, logs, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [AWAITED_COMMAND] }));
+    await tick(5 * MIN);
+    assert.equal(posts.length, 0);
+    assert.ok(logs.some((l) => l.event === "hold-pending-work" && l.runId === "r1" && l.kinds.join() === "command"));
+    await show(shell({ pendingBackgroundTasks: [] }));
+    await show(shell({ pendingBackgroundTasks: [] }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.equal(posts[0].pendingTasks, undefined);
+    assert.ok(logs.some((l) => l.event === "release-pending-work" && l.runId === "r1" && !l.capped));
+  });
+
+  it("never holds for a background command the agent didn't say it waits on (a dev server left running)", async () => {
+    const { posts, start, show } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [COMMAND] }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("a command that outlives the stall window sends one stalled wake naming it", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [AWAITED_COMMAND] }));
+    await tick(20 * MIN);
+    await tick(5 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.deepEqual(posts[0].pendingTasks, [{ kind: "command", description: "Run full test suite" }]);
+  });
+
+  it("a pull-request watch holds the wake for the monitor cap only, then the completion goes out listing it", async () => {
+    const { posts, logs, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    await tick(9 * MIN);
+    assert.equal(posts.length, 0);
+    assert.ok(logs.some((l) => l.event === "hold-pending-work" && l.capMin === 10));
+    await tick(MIN + 100);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"], "on its own timer, at the cap");
+    assert.deepEqual(posts[0].pendingTasks, [{ kind: "monitor", description: "Watching pull request #7" }]);
+    assert.ok(logs.some((l) => l.event === "release-pending-work" && l.capped === true));
+    await tick(30 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1, "never a stall for a watch, and the end only once");
+  });
+
+  it("the monitor cap comes from notify.json", async () => {
+    const { posts, start, show, tick } = setup({ config: { monitorHoldMinutes: 2 } });
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    await tick(MIN);
+    assert.equal(posts.length, 0);
+    await tick(MIN + 100);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("a watch update starting the next run before the cap: the held end is folded into that run's wake", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    await tick(3 * MIN);
+    await show(running("r2"));
+    await show(shell({ latestRunId: "r2", latestRunCompletedAt: at(5 * MIN), pendingBackgroundTasks: [] }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.deepEqual(posts[0].foldedEnds?.map((e) => [e.status, e.runId]), [["completed", "r1"]]);
+  });
+
+  it("a hold survives a restart and is released exactly once after it", async () => {
+    const first = setup();
+    await first.start(running("r1"));
+    await first.show(shell({ pendingBackgroundTasks: [AWAITED_COMMAND] }));
+    assert.equal(first.posts.length, 0);
+    // The watcher restarts with the state file as it was; the command is still running.
+    const second = setup({ state: first.state });
+    second.clock.now = first.clock.now + MIN;
+    await second.start(shell({ pendingBackgroundTasks: [AWAITED_COMMAND] }));
+    assert.equal(second.posts.length, 0);
+    await second.show(shell({ pendingBackgroundTasks: [] }));
+    assert.deepEqual(second.posts.map((p) => p.status), ["completed"]);
+    // And once more: what went out is not sent again.
+    const third = setup({ state: second.state });
+    third.clock.now = second.clock.now + MIN;
+    await third.start(shell({ pendingBackgroundTasks: [] }));
+    assert.equal(third.posts.length, 0);
+  });
+
+  it("without the backend's pending work nothing is held", async () => {
+    const { posts, start, show } = setup({ backendPendingWork: null });
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [SUBAGENT] }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+});
+
+describe("watcher: a follow-up stopped unstarted while work is out (the hold left stuck by PR 1)", () => {
+  it("hidden run: its completion is held while the subagent runs, and released with the stopped run's wake when the subagent ends", async () => {
+    const { posts, state, env, start, show, tick } = setup();
+    await start(running("r7"));
+    // A follow-up is queued behind r7 and cancelled before it started, while r7 still runs.
+    await show(shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunStartedAt: null, latestRunCompletedAt: null }));
+    await show(shell({ status: "cancelled", latestRunId: "r8", activeRunId: "r7", latestRunStartedAt: null, latestRunCompletedAt: at(MIN) }));
+    assert.equal(posts.length, 0, "r7 still runs");
+    // r7 ends unseen with a subagent out: T3 lists it on the thread, whose latest run is still the cancelled r8.
+    env.runs = [
+      { id: "r7", status: "completed", startedAt: at(-MIN), completedAt: at(2 * MIN) },
+      { id: "r8", status: "cancelled", startedAt: null, completedAt: at(MIN) },
+    ];
+    const stopped = { status: "cancelled", latestRunId: "r8", activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(MIN) };
+    await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
+    await tick();
+    await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
+    assert.equal(posts.length, 0, "held while the subagent runs");
+    assert.equal(state.threads.a.covers, undefined, "the held end doesn't stand for the stopped run");
+    // The subagent ends and starts nothing: the bot is woken once, and that wake lists r7's completion.
+    await show(shell({ ...stopped, pendingBackgroundTasks: [] }));
+    await tick(MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
+    assert.equal(posts[0].unstarted, true);
+    assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r7"));
+    await tick(30 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1, "one wake (re-sends of an unread one aside)");
+  });
+
+  it("hidden run: the subagent's result starting the next run wakes once, for that run, listing the held end", async () => {
+    const { posts, env, start, show, tick } = setup();
+    await start(running("r7"));
+    await show(shell({ status: "cancelled", latestRunId: "r8", activeRunId: "r7", latestRunStartedAt: null, latestRunCompletedAt: at(MIN) }));
+    env.runs = [
+      { id: "r7", status: "completed", startedAt: at(-MIN), completedAt: at(2 * MIN) },
+      { id: "r8", status: "cancelled", startedAt: null, completedAt: at(MIN) },
+    ];
+    await show(shell({ status: "cancelled", latestRunId: "r8", activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(MIN), pendingBackgroundTasks: [SUBAGENT] }));
+    await tick();
+    await show(running("r9"));
+    await show(shell({ latestRunId: "r9", latestRunStartedAt: at(3 * MIN), latestRunCompletedAt: at(4 * MIN) }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r7"));
+  });
+
+  it("hidden run seen held, but the work ended and started nothing by the lookup: the completion is sent", async () => {
+    const { posts, env, start, show, tick } = setup();
+    await start(running("r7"));
+    // The subagent is listed while r7's end is still unknown ...
+    await show(shell({ status: "cancelled", latestRunId: "r8", activeRunId: "r7", latestRunStartedAt: null, latestRunCompletedAt: at(MIN), pendingBackgroundTasks: [SUBAGENT] }));
+    env.runs = [
+      { id: "r7", status: "completed", startedAt: at(-MIN), completedAt: at(2 * MIN) },
+      { id: "r8", status: "cancelled", startedAt: null, completedAt: at(MIN) },
+    ];
+    // ... and gone, with nothing started, once it is looked up.
+    await show(shell({ status: "cancelled", latestRunId: "r8", activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: at(MIN), pendingBackgroundTasks: [] }));
+    await tick();
+    await tick(MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    await tick(30 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1, "the stopped run is covered by the completion");
+  });
+
+  it("seen completed and held, then a follow-up stopped unstarted: nothing while the work runs, one wake when it ends", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [SUBAGENT] }));
+    await show(shell({ status: "queued", latestRunId: "r2", latestRunStartedAt: null, latestRunCompletedAt: null, latestRunRequestedAt: at(MIN), pendingBackgroundTasks: [SUBAGENT] }));
+    const stopped = { status: "cancelled", latestRunId: "r2", latestRunStartedAt: null, latestRunRequestedAt: at(MIN), latestRunCompletedAt: at(MIN) };
+    await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
+    await tick(5 * MIN);
+    assert.equal(posts.length, 0, "no wake while the subagent is still out");
+    await show(shell({ ...stopped, pendingBackgroundTasks: [] }));
+    assert.deepEqual(posts.map((p) => p.status), ["cancelled"]);
+    assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r1"));
+    await tick(30 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1);
+  });
+
+  it("and a subagent that never ends: one stalled wake after the stall window, then nothing more", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [SUBAGENT] }));
+    const stopped = { status: "cancelled", latestRunId: "r2", latestRunStartedAt: null, latestRunRequestedAt: at(MIN), latestRunCompletedAt: at(MIN) };
+    await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
+    await tick(20 * MIN);
+    await tick(MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    await tick(60 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1);
+  });
+});
