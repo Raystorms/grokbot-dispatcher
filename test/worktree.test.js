@@ -138,6 +138,17 @@ describe("worktree safety", () => {
       () => planBotWorktree(input),
       (e) => e.code === "worktree-branch-checked-out" && e.hint.includes(`--worktree-path ${own}`),
     );
+    // A path with a space is quoted, so the copied flags name the whole path.
+    const spaced = normalizePathNative("C:/dev/my repo-wt-grok-1");
+    assert.throws(
+      () =>
+        planBotWorktree({
+          ...input,
+          repoPath: "C:\\dev\\my repo",
+          worktreeLines: [{ path: spaced, branch: "refs/heads/feature/existing" }],
+        }),
+      (e) => e.hint.includes(`--worktree-path '${spaced}' --branch feature/existing`),
+    );
   });
 
   it("refuses a local branch with commits of its own instead of planning -b", () => {
