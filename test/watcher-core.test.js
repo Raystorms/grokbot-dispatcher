@@ -1,3 +1,4 @@
+// Over 400 lines: the watcher core's main paths (first run, holds, once per state, failures, dry run, state writes) share one core setup; narrower parts have their own files.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -446,7 +447,7 @@ describe("watcher core: state-file writes", () => {
     assert.equal(writes.at(-1)?.threads.b.outcome, "notified", "a wake that went out is still recorded, as before");
   });
 
-  it("writes pending state on SIGTERM (watch --stop)", { skip: process.platform === "win32" && "a kill on Windows runs no handlers" }, async () => {
+  it("writes pending state on SIGTERM (a stop's kill fallback outside Windows)", { skip: process.platform === "win32" && "a kill on Windows runs no handlers" }, async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gbd-sigterm-"));
     const file = path.join(dir, "notify-state.json");
     const lib = (f) => JSON.stringify(pathToFileURL(path.resolve("lib", f)).href);

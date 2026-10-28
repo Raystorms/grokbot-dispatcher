@@ -1,3 +1,4 @@
+// Over 400 lines: the setup page's security checks (link, cookie, Host/Origin/CSRF, limits, timeouts) all run against one real local server per test.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

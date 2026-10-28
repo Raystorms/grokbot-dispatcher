@@ -24,7 +24,7 @@ const shell = (o = {}) => ({
 });
 
 /** A core on a fake clock with in-memory takeovers; `later` timers run on `tick`. */
-function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjection, dryRun = false } = {}) {
+function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjection, dryRun = false, tracked = ["a"], fail = () => false } = {}) {
   const clock = { now: Date.parse(at(MIN)) };
   const posts = [];
   const logs = [];
@@ -35,11 +35,11 @@ function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjecti
     state: st,
     baseline: false,
     persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
+    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
     readConfig: () => ({ bots, userName: "Alex" }),
     post: async (_e, payload) => {
       posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+      return fail() ? { ok: false, status: 503, attempts: 1, error: "HTTP 503" } : { ok: true, status: 200, attempts: 1 };
     },
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
@@ -160,5 +160,54 @@ describe("watcher core parts: decisions handed between parts", () => {
     );
     // Its result block can't read the projection either: it goes out with what the shell knows.
     assert.deepEqual(posts.map((p) => [p.status, p.result?.partial]), [["completed", true]]);
+  });
+});
+
+describe("watcher core parts: what is kept per thread goes with the thread", () => {
+  /** Thread "a" leaves T3 and no bot tracks it (gone, so pruned), then comes back the same. */
+  async function goneAndBack(s, tracked, thread) {
+    tracked.length = 0;
+    s.core.applyStreamValues([{ kind: "thread.removed", sequence: 10, threadId: "a" }]);
+    await s.core.evaluate();
+    tracked.push("a");
+    s.core.applyStreamValues([{ kind: "thread.updated", sequence: 11, thread }]);
+    await s.core.evaluate();
+    await s.flush();
+  }
+
+  it("a wake's failed delivery rounds are dropped with its thread: one that comes back counts afresh", async () => {
+    const tracked = ["a"];
+    const s = setup({ tracked, fail: () => true });
+    s.core.applyHttpSnapshot({ threads: [shell()] });
+    for (let i = 0; i < MAX_DELIVERY_ROUNDS - 1; i++) {
+      await s.core.evaluate();
+      await s.flush();
+    }
+    assert.equal(s.logs.filter((l) => l.event === "notify-failed").length, MAX_DELIVERY_ROUNDS - 1);
+    await goneAndBack(s, tracked, shell());
+    assert.equal(s.logs.filter((l) => l.event === "notify-failed").length, MAX_DELIVERY_ROUNDS);
+    assert.deepEqual(s.logs.filter((l) => l.event === "notify-gave-up"), [], "not given up after one more round");
+    assert.equal(s.state.threads.a, undefined, "still unrecorded: retried on the next pass");
+  });
+
+  it("a stepped-in wake's failed rounds are dropped with its thread too", async () => {
+    const tracked = ["a"];
+    const s = setup({
+      tracked,
+      fail: () => true,
+      state: { createdAt: T0, threads: {}, userSeen: { a: at(-2 * MIN) } },
+      fetchProjection: async () => ({ visibleTurnItems: [], runtimeRequests: [] }),
+      takeovers: { a: { bot: "CoreBot", state: "paused", since: at(-MIN), messageId: "m1", at: at(-MIN), notified: false } },
+    });
+    const thread = shell({ status: "running", activeRunId: "run_1", latestRunCompletedAt: null });
+    s.core.applyHttpSnapshot({ threads: [thread] });
+    for (let i = 0; i < MAX_DELIVERY_ROUNDS - 1; i++) {
+      await s.core.evaluate();
+      await s.flush();
+    }
+    assert.equal(s.posts.filter((p) => p.status === "user-stepped-in").length, MAX_DELIVERY_ROUNDS - 1);
+    await goneAndBack(s, tracked, thread);
+    assert.equal(s.posts.filter((p) => p.status === "user-stepped-in").length, MAX_DELIVERY_ROUNDS);
+    assert.deepEqual(s.logs.filter((l) => l.event === "notify-backoff"), [], "no back-off after one more round");
   });
 });

@@ -1,3 +1,4 @@
+// Over 400 lines: limit auto-resume end to end (arming, opt-outs, hidden-run limit stops, the last check before sending) through one watcher-core harness.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";

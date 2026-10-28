@@ -63,15 +63,15 @@ describe("usage-limit stops", () => {
     assert.equal(wake.result.reason, "limit");
     assert.match(wake.result.error, /session limit/);
     // Same dedupe key as before (`failed:<run>`): --wait results and catch-up still match it.
-    assert.equal(deriveNotifyState(limited()).key, "failed:run_1");
+    assert.equal(deriveNotifyState(limited(), Date.parse(AFTER)).key, "failed:run_1");
   });
 
   it("says whether T3 will resume the thread on its own", () => {
     const armed = limited({ limitRecovery: { runId: "run_1", resetAt: RESET, autoResume: true } });
-    const p = buildNotifyPayload({ bot: "CoreBot", shellThread: armed, derived: deriveNotifyState(armed), nowIso: AFTER });
+    const p = buildNotifyPayload({ bot: "CoreBot", shellThread: armed, derived: deriveNotifyState(armed, Date.parse(AFTER)), nowIso: AFTER });
     assert.equal(p.autoResume, true);
     const stale = limited({ limitRecovery: { runId: "run_0", resetAt: RESET, autoResume: true } });
-    assert.equal(buildNotifyPayload({ bot: "CoreBot", shellThread: stale, derived: deriveNotifyState(stale), nowIso: AFTER }).autoResume, false);
+    assert.equal(buildNotifyPayload({ bot: "CoreBot", shellThread: stale, derived: deriveNotifyState(stale, Date.parse(AFTER)), nowIso: AFTER }).autoResume, false);
   });
 
   it("marks a limit end of a run that never started as unstarted, like the failure it is", async () => {
@@ -85,7 +85,7 @@ describe("usage-limit stops", () => {
 
   it("leaves other failures as `failed`", () => {
     const other = shell({ status: "failed", lastErrorClass: "provider_error" });
-    const p = buildNotifyPayload({ bot: "CoreBot", shellThread: other, derived: deriveNotifyState(other), nowIso: AFTER });
+    const p = buildNotifyPayload({ bot: "CoreBot", shellThread: other, derived: deriveNotifyState(other, Date.parse(AFTER)), nowIso: AFTER });
     assert.equal(p.status, "failed");
     assert.equal("resetAt" in p, false);
   });

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandHelp } from "../lib/cli/help.js";
+import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { cliEnv } from "./cli-env.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
@@ -48,7 +49,8 @@ const USAGE_ERRORS = {
 };
 
 describe("CLI dispatch", () => {
-  it("every command the help lists is one the CLI runs", () => {
+  /** The command names the help's "Commands:" section lists. */
+  function helpCommands() {
     const listed = new Set();
     const lines = commandHelp().split("\n");
     for (const line of lines.slice(lines.indexOf("Commands:") + 1)) {
@@ -56,8 +58,15 @@ describe("CLI dispatch", () => {
       const m = line.match(/^ {2}([a-z][a-z-]*(?: \| [a-z][a-z-]*)*)(?:\s|$)/);
       if (m) for (const name of m[1].split(" | ")) listed.add(name);
     }
-    for (const name of ["auth", "projects", "threads", "usage", "watch"]) assert.ok(listed.has(name), name);
-    for (const name of Object.keys(USAGE_ERRORS)) assert.ok(listed.has(name), `help lists ${name}`);
+    return listed;
+  }
+
+  it("the help lists exactly the commands the CLI runs", () => {
+    const listed = helpCommands();
+    for (const name of ["auth", "projects", "threads", "usage", "watch", "settle", "unarchive"]) assert.ok(listed.has(name), name);
+    assert.deepEqual([...listed].filter((name) => !Object.hasOwn(COMMANDS, name)), [], "listed in the help but not run");
+    assert.deepEqual(Object.keys(COMMANDS).filter((name) => !listed.has(name)), [], "run but not listed in the help");
+    for (const name of [...Object.keys(USAGE_ERRORS), ...WATCHER_COMMANDS]) assert.ok(Object.hasOwn(COMMANDS, name), name);
   });
 
   it("each command reaches its own handler and fails there with one JSON object", async () => {

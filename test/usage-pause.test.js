@@ -1,3 +1,4 @@
+// Over 400 lines: the low-usage pause is one long flow (ask, wait, compact, wake, resume, and every way it stops), driven through one watcher-core harness.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -191,6 +192,24 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
 const texts = (dispatched) => dispatched.map((c) => c.text);
 
 describe("low-usage pause: the watcher", () => {
+  it("forgets a thread's last usage look once the thread is gone, so one that comes back is looked at again at once", async () => {
+    let reads = 0;
+    const t = setup({
+      percentLeft: () => {
+        reads++;
+        return 80;
+      },
+    });
+    await t.show(running("run_1"));
+    assert.equal(reads, 1);
+    await t.show(running("run_1"));
+    assert.equal(reads, 1, "not again within PAUSE_CHECK_MS");
+    await t.show(running("run_1", { deletedAt: new Date(t.now()).toISOString() }));
+    await t.show(running("run_1"));
+    assert.equal(reads, 2, "its last look went with it");
+    assert.deepEqual(t.dispatched, []);
+  });
+
   it("asks once, waits for the turn however long it takes, compacts, wakes paused-low-usage and resumes at the reset", async () => {
     const t = setup();
     await t.show(running("run_1"));

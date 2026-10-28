@@ -1,3 +1,4 @@
+// Over 400 lines: regression tests for fixes found in review, one suite per area (locks, parse refusals, redaction, the watcher); each is small and standalone.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import path from "node:path";
 import { breakStaleLock, withFileLock } from "../lib/json-store.js";
 import { setBotNotifyConfig } from "../lib/notify-config.js";
 import { updateTakeover } from "../lib/takeover.js";
-import { redactSecrets } from "../lib/cli/output.js";
+import { redactSecrets } from "../lib/redact.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 

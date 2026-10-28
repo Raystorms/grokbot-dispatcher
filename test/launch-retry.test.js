@@ -1,3 +1,4 @@
+// Over 400 lines: every launch and worktree failure path that must leave a retry, against one fake T3 and real temporary repos.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";

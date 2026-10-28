@@ -1,3 +1,4 @@
+// Over 400 lines: the setup page's status view, from gathering the status to the served page, against one set of injected watcher, config and T3 fakes.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
