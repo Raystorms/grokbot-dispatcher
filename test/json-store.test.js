@@ -59,6 +59,17 @@ describe("json store", () => {
     assert.deepEqual(readdirSync(dir).filter((n) => /\.(lock|tmp)$/.test(n)), [], "no lock or temp files left");
   });
 
+  it("skips the write when fn does not change the data", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "noop.json");
+    writeJsonAtomic(file, { a: 1 });
+    const before = statSync(file).mtimeMs;
+    updateJsonFile(file, () => {});
+    assert.equal(statSync(file).mtimeMs, before, "mtime unchanged when data unchanged");
+    updateJsonFile(file, (d) => { d.b = 2; });
+    assert.ok(statSync(file).mtimeMs > before, "mtime updated when data changes");
+  });
+
   it("refuses to overwrite a file it cannot parse instead of wiping its records", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "x.json");
