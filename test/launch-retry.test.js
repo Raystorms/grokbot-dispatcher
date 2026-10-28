@@ -14,10 +14,12 @@ import {
   isStaleSocketError,
 } from "../lib/backend/t3/client.js";
 import { fetchWebSocketTicket, orchestrationRpc } from "../lib/backend/t3/ws-rpc.js";
-import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/backend/t3/launch.js";
-import { normalizePathNative, pathsEqual, planBotWorktree } from "../lib/worktree.js";
-import { resolveBusyWorktreePaths } from "../lib/worktree-busy.js";
-import { runWorktreeCommand } from "../lib/commands/worktree-cmd.js";
+import { findThreadFromLostLaunch } from "../lib/backend/t3/launch.js";
+import { withPreparedWorktree } from "../lib/worktree/prepared.js";
+import { planBotWorktree } from "../lib/worktree/plan.js";
+import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
+import { resolveBusyWorktreePaths } from "../lib/worktree/busy.js";
+import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { cliEnv, withHome } from "./cli-env.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */

@@ -1,16 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  worktreeNamePrefix,
-  listBotWorktrees,
-  planBotWorktree,
-  isWorkingTreeClean,
-  assertSafeToReuseWithDefault,
-  parseBotWorktreeDirName,
-  nextWorktreeIndex,
-  canReuseExistingLocalBranch,
-} from "../lib/worktree.js";
-import { executeWorktreePlan } from "../lib/git-runner.js";
+import { planBotWorktree, isWorkingTreeClean, assertSafeToReuseWithDefault, canReuseExistingLocalBranch } from "../lib/worktree/plan.js";
+import { worktreeNamePrefix, listBotWorktrees, parseBotWorktreeDirName, nextWorktreeIndex } from "../lib/worktree/paths.js";
+import { executeWorktreePlan } from "../lib/worktree/git-runner.js";
 
 const win = { caseInsensitive: true };
 

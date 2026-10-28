@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { KNOWN_ERROR_CODES } from "../lib/output.js";
+import { KNOWN_ERROR_CODES } from "../lib/cli/output.js";
 import { watchReport } from "../lib/watcher/supervisor.js";
 import { cliEnv } from "./cli-env.js";
 

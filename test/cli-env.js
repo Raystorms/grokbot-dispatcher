@@ -1,4 +1,4 @@
-import { ENV_PREFIX } from "../lib/env.js";
+import { ENV_PREFIX } from "../lib/cli/env.js";
 
 /**
  * The environment for running the CLI in a test: the given home (HOME and USERPROFILE) and none of

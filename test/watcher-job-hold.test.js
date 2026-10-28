@@ -7,18 +7,9 @@ import path from "node:path";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { previousSeenAt, readLastWatcher, stopWatcher } from "../lib/watcher/supervisor.js";
-import {
-  cleanCmd,
-  DEFAULT_JOB_HOLD_MS,
-  findWorktreeJobs,
-  JOBS_MAX,
-  listProcesses,
-  parseProcessList,
-  resolveJobHoldMs,
-  summarizeJobs,
-  updateJobSample,
-  watchJobExits,
-} from "../lib/worktree-jobs.js";
+import { cleanCmd, DEFAULT_JOB_HOLD_MS, findWorktreeJobs, JOBS_MAX, resolveJobHoldMs, summarizeJobs, updateJobSample } from "../lib/worktree/jobs/index.js";
+import { watchJobExits } from "../lib/worktree/jobs/exit-watch-win.js";
+import { listProcesses, parseProcessList } from "../lib/worktree/jobs/list-processes-win.js";
 
 const MIN = 60_000;
 const T_DONE = "2026-10-21T08:00:00.000Z";

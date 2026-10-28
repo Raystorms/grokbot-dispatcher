@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseArgv } from "../lib/parse-args.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
 
 describe("parseArgv", () => {
   it("parses subcommand and flags", () => {

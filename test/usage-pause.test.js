@@ -5,18 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
-import {
-  pauseDispatchMode,
-  COMPACT_WAIT_MS,
-  lowUsage,
-  parsePauseAt,
-  PAUSE_CHECK_MS,
-  PAUSE_MESSAGE,
-  pauseView,
-  RESUME_MARGIN_MS,
-  RESUME_MESSAGE,
-  resolvePauseAt,
-} from "../lib/usage-pause.js";
+import { pauseDispatchMode } from "../lib/usage/pause/dispatch-mode.js";
+import { COMPACT_WAIT_MS, lowUsage, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
 import { parseNotifyConfig } from "../lib/notify-config.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
