@@ -1,4 +1,6 @@
 import { describe, it } from "node:test";
+import { guardChildProcesses } from "./helpers/child-guard.js";
+guardChildProcesses();
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -166,8 +168,10 @@ describe("tray supervisor", () => {
       assert.equal(t.spawns[0].exitCode, null, "not killed");
       assert.equal(t.spawns[0].signalCode, null, "not killed");
     } finally {
-      t.spawns[0].kill();
-      await exited(t.spawns[0]);
+      // Stop the supervisor before killing, so any setImmediate-scheduled respawn is cancelled.
+      t.tray.stop();
+      for (const c of t.spawns) if (c.exitCode === null && c.signalCode === null) c.kill();
+      await Promise.all(t.spawns.map(exited));
     }
   });
 

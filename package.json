@@ -7,7 +7,7 @@
     "grokbot-dispatcher": "./bin/grokbot-dispatcher.mjs"
   },
   "scripts": {
-    "test": "node --test test/**/*.test.js",
+    "test": "node --test --test-timeout=60000 test/**/*.test.js",
     "setup-hooks": "git config core.hooksPath .githooks",
     "privacy-scan": "node scripts/privacy-scan.mjs --all"
   },
