@@ -212,17 +212,22 @@ describe("watcher core: completed wake held for a delegated task", () => {
 });
 
 describe("watcher core: once per state change", () => {
-  it("sends a completion even when the next run starts in the same chunk", async () => {
-    const { core, posts } = setup();
+  it("drops a completion the thread moved past before it went out (the next run started in the same chunk); that run's end wakes", async () => {
+    const { core, posts, logs } = setup();
     core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
     core.applyStreamValues([
       { kind: "thread.updated", location: "active", thread: thread("a") },
       {
         kind: "thread.updated",
         location: "active",
-        thread: thread("a", { status: "running", latestRunId: "run_next", latestRunCompletedAt: null }),
+        thread: thread("a", { status: "running", latestRunId: "run_next", activeRunId: "run_next", latestRunCompletedAt: null }),
       },
     ]);
+    await new Promise((r) => setImmediate(r));
+    await core.evaluate();
+    assert.deepEqual(posts, []);
+    assert.ok(logs.some((l) => l.event === "skip-moved-on" && l.status === "completed"));
+    core.applyStreamValues([{ kind: "thread.updated", location: "active", thread: thread("a", { latestRunId: "run_next" }) }]);
     await new Promise((r) => setImmediate(r));
     await core.evaluate();
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
@@ -267,7 +272,7 @@ describe("watcher core: once per state change", () => {
     assert.equal(state.threads.a.key, "completed:run_a");
   });
 
-  it("still sends a state reached during a delivery after the thread has moved on", async () => {
+  it("drops a state reached during a delivery once the thread has moved past it", async () => {
     let release;
     const gate = new Promise((r) => (release = r));
     const state = { createdAt: T0, threads: {} };
@@ -287,8 +292,8 @@ describe("watcher core: once per state change", () => {
     ]);
     release();
     await first;
-    assert.deepEqual(posts.map((p) => p.status), ["approval-pending", "completed"]);
-    assert.equal(state.threads.a.key, "completed:run_a");
+    assert.deepEqual(posts.map((p) => p.status), ["approval-pending"], "run_2 started: its end is the wake");
+    assert.equal(state.threads.a.key, "approval:req_1");
   });
 
   it("drops a queued state when the thread was settled before it could be sent", async () => {
@@ -300,6 +305,7 @@ describe("watcher core: once per state change", () => {
     const running = { status: "running", latestRunCompletedAt: null };
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a")] });
     const first = core.evaluate(); // completed:run_a in flight
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); // its POST has started
     core.applyStreamValues([
       { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a", { ...running, latestRunId: "run_2", pendingRuntimeRequest: { id: "rq", kind: "user_input", createdAt: AFTER } }) },
     ]);
