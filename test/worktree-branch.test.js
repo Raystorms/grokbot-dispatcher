@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { executeWorktreePlan, listMergedBranches } from "../lib/worktree/git-runner.js";
+import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { withHome } from "./cli-env.js";
 
 const BOT = "CoreBot";
@@ -56,7 +57,7 @@ function advanceMain(repo, file = "later.txt") {
 /** The worktree command, with T3's thread list read as `shell` (none by default); `token: null` means T3 can't be asked. */
 function prepare(ctx, branch, { base, explainOnly, ...deps } = {}) {
   return withHome(ctx.home, () =>
-    runWorktreeCommand({ botName: BOT, repoPath: ctx.repo, branch, base, explainOnly }, { token: "tok", shell: { threads: [] }, ...deps }).catch((e) => e),
+    runWorktreeCommand({ botName: BOT, repoPath: ctx.repo, branch, base, explainOnly }, { token: "tok", shell: { threads: [] }, resolveBusy: resolveBusyWorktreePaths, ...deps }).catch((e) => e),
   );
 }
 
