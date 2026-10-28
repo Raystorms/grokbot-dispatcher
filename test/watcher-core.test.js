@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createWatcherCore, MAX_DELIVERY_ROUNDS, PERSIST_COALESCE_MS } from "../lib/watcher-core.js";
 import { formatLogLine, isReplaceableBy, LOG_KEEP, makeLogger, makeStatusWriter, readPidFile } from "../lib/watcher.js";
 import { THREAD_ID } from "./fixtures.js";
@@ -427,6 +429,53 @@ describe("watcher core: state-file writes", () => {
     assert.equal(writes.at(-1).threads.a.key, "completed:run_a");
   });
 
+  it("drops a gathered write once another watcher owns the state file, never a recorded wake", async () => {
+    let owner = true;
+    const { core, posts, writes, logs } = setup({ tracked: ["a", "b"], ownsState: () => owner, persistCoalesceMs: 60_000 });
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    owner = false;
+    core.flushPersist();
+    assert.equal(writes.length, 0, "the successor's state file is left alone");
+    assert.ok(logs.some((l) => l.event === "state-write-skipped-not-owner"));
+    core.applyHttpSnapshot({ threads: [thread("b")] });
+    await core.evaluate();
+    assert.equal(posts.length, 1);
+    assert.equal(writes.at(-1)?.threads.b.outcome, "notified", "a wake that went out is still recorded, as before");
+  });
+
+  it("writes pending state on SIGTERM (watch --stop)", { skip: process.platform === "win32" && "a kill on Windows runs no handlers" }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gbd-sigterm-"));
+    const file = path.join(dir, "notify-state.json");
+    const lib = (f) => JSON.stringify(pathToFileURL(path.resolve("lib", f)).href);
+    const script = `
+      import { writeFileSync } from "node:fs";
+      import { createWatcherCore } from ${lib("watcher-core.js")};
+      import { flushStateOnExit } from ${lib("watcher.js")};
+      const state = { createdAt: "${T0}", threads: {} };
+      const core = createWatcherCore({
+        state, baseline: true, persistCoalesceMs: 60_000,
+        persist: () => writeFileSync(${JSON.stringify(file)}, JSON.stringify(state)),
+        readTracked: () => [], readConfig: () => ({ bots: {} }), post: async () => ({ ok: true }), log: () => {},
+      });
+      flushStateOnExit(core);
+      core.applyHttpSnapshot({ threads: [] });
+      await core.evaluate();
+      console.log("ready");
+      setInterval(() => {}, 1000);
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise((resolve, reject) => {
+      child.stdout.on("data", (d) => String(d).includes("ready") && resolve());
+      child.on("exit", () => reject(new Error("child exited early")));
+    });
+    assert.ok(!existsSync(file), "still gathered when the signal arrives");
+    const exited = new Promise((r) => child.on("exit", (code, signal) => r(signal)));
+    child.kill("SIGTERM");
+    assert.equal(await exited, "SIGTERM", "it still dies of the signal");
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).createdAt, T0);
+  });
+
   it("flushPersist writes what is pending at once (the watcher's exit)", async () => {
     const { core, writes } = setup({ baseline: true, persistCoalesceMs: 60_000 });
     core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
@@ -493,6 +542,17 @@ describe("watcher process helpers", () => {
     status.heartbeatAt = "2026-10-21T08:00:15.000Z";
     assert.equal(write(status, { heartbeat: true }), true);
     assert.equal(readPidFile({ pidFile }).heartbeatAt, "2026-10-21T08:00:15.000Z");
+  });
+
+  it("writes the pending state before each pid-record write, never on a skipped one", () => {
+    const calls = [];
+    const write = makeStatusWriter(path.join(mkdtempSync(path.join(tmpdir(), "gbd-status-")), "watch.pid.json"), { write: () => calls.push("pid"), beforeWrite: () => calls.push("state") });
+    const status = { pid: 42, heartbeatAt: T0, stream: "connected", lastPollAt: null };
+    write(status);
+    status.lastPollAt = AFTER;
+    write(status);
+    write(status, { heartbeat: true });
+    assert.deepEqual(calls, ["state", "pid", "state", "pid"]);
   });
 
   it("keeps the last five rotated logs, newest first", () => {
