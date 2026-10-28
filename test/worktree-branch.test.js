@@ -91,6 +91,17 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
     assert.equal(existsSync(ctx.wt1), false);
   });
 
+  it("treats refs/heads/<branch> as the same branch", async () => {
+    const ctx = setupRepo();
+    commitOnBranch(ctx.repo, "feature/work");
+    git(ctx.repo, "push", "-q", "origin", "feature/work");
+    git(ctx.repo, "branch", "-q", "-D", "feature/work");
+
+    const err = await prepare(ctx, "refs/heads/feature/work");
+    assert.equal(err.code, "worktree-branch-exists");
+    assert.equal(branchSha(ctx.repo, "feature/work"), null);
+  });
+
   it("checks out an existing local branch at main as it is, without -b", async () => {
     const ctx = setupRepo();
     git(ctx.repo, "branch", "fix/old");
