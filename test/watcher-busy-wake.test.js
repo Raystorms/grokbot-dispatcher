@@ -273,6 +273,26 @@ describe("busy thread: review regressions", () => {
   });
 });
 
+describe("busy thread: review regressions (round 2)", () => {
+  it("a run's failure found after an unstarted cancel was recorded still wakes (the record never went out)", async () => {
+    const s = setup();
+    s.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell({ status: "running", latestRunId: run(1), activeRunId: run(1), latestRunCompletedAt: null })] });
+    await s.core.evaluate();
+    s.env.runs = [{ id: run(1), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
+    // Follow-up 2 is cancelled unstarted and the shell no longer shows run 1 active; the projection lags behind.
+    await s.show("2026-10-23T09:05:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.state.threads[THREAD_ID].outcome, "unstarted");
+    // The projection catches up: run 1 failed at 09:04, before the cancel was recorded.
+    s.env.runs = [{ id: run(1), status: "failed", startedAt: "2026-10-23T09:00:00.000Z", completedAt: "2026-10-23T09:04:00.000Z" }];
+    await s.show("2026-10-23T09:10:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.at]), [["failed", "2026-10-23T09:04:00.000Z"]]);
+    // Sent once.
+    await s.show("2026-10-23T09:20:00.000Z", shell({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:05:00.000Z" }));
+    assert.equal(s.posts.length, 1);
+  });
+});
+
 describe("busy thread: runs looked up behind a newer one", () => {
   it("a hidden run cancelled before it started is never sent; the runs around it are", async () => {
     const s = setup();
