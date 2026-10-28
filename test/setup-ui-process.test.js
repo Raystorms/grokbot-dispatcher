@@ -106,6 +106,7 @@ describe("setup ui processes", () => {
     const bodies = [];
     const record = (res) => res.text().then((t) => (bodies.push(t), { status: res.status, text: t }));
 
+    // Raw read on purpose: the record is the contract with `status`/`stop`, and only the file shows it never holds the token.
     const recordWhileUp = readFileSync(path.join(dataDir, "setup-ui.json"), "utf8");
     assert.deepEqual(Object.keys(JSON.parse(recordWhileUp)).sort(), ["expiresAt", "mode", "pid", "port", "startedAt"]);
     assert.ok(!recordWhileUp.includes(hello.token), "the record never holds the token");
