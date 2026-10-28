@@ -14,7 +14,7 @@ import {
 } from "../lib/notify-state.js";
 import { postNotify } from "../lib/notify-send.js";
 import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher.js";
-import { pickTestThread } from "../lib/commands/notify-cmd.js";
+import { pickTestThread } from "../lib/cli/commands/notify.js";
 
 function shellThread(overrides = {}) {
   return {
