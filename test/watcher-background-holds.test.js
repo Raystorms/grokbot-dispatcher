@@ -202,6 +202,7 @@ describe("watcher: completed wake held for background work", () => {
 
   it("a watch hold on a thread without timestamps keeps its elapsed wait across a restart", async () => {
     const bare = shell({ latestRunStartedAt: null, latestRunCompletedAt: null, createdAt: at(-60 * MIN), pendingBackgroundTasks: [PR_WATCH] });
+    // The state file a previous watcher left: the hold first seen a minute ago (the only time a thread without timestamps has).
     const state = { createdAt: T0, threads: {}, holdSeen: { a: { runId: "r1", at: Date.parse(at(-MIN)) } } };
     const { posts, start, tick } = setup({ state });
     await start(bare);
@@ -254,6 +255,59 @@ describe("watcher: completed wake held for background work", () => {
     assert.deepEqual(second.posts.map((p) => p.status), ["completed"], "not another ten-minute hold");
   });
 
+  it("a watch's cap counts from the turn's end: other work ending next to it doesn't start it over", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH, SUBAGENT] }));
+    await tick(15 * MIN);
+    assert.equal(posts.length, 0);
+    // The subagent is cancelled; the thread stays completed with only the watch, whose cap has passed.
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("a follow-up queued behind a watch alone stays held and stalls after the stall window", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    await show(shell({ status: "queued", latestRunId: "r2", latestRunStartedAt: null, latestRunCompletedAt: null, latestRunRequestedAt: at(MIN), pendingBackgroundTasks: [PR_WATCH] }));
+    await tick(15 * MIN);
+    assert.equal(posts.length, 0, "the cap is for a finished turn, not a queued one");
+    await tick(10 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.deepEqual(posts[0].pendingTasks, [{ kind: "monitor", description: "Watching pull request #7" }]);
+    assert.ok(posts[0].foldedEnds?.some((e) => e.status === "completed" && e.runId === "r1"));
+  });
+
+  it("a completion sent at a watch's cap is never listed again in a later wake, however long the watch lasts", async () => {
+    const { posts, start, show, tick } = setup({ wakePolicy: "act" });
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    await tick(10 * MIN + 100);
+    await tick(MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    // A day later (the idle reminder replaces the record), a pull-request update starts r2.
+    await tick(25 * 60 * MIN);
+    await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
+    assert.equal(posts.at(-1).status, "idle-unsettled");
+    await show(running("r2"));
+    await show(shell({ latestRunId: "r2", latestRunStartedAt: at(26 * 60 * MIN), latestRunCompletedAt: at(26 * 60 * MIN + MIN) }));
+    await tick(MIN);
+    const last = posts.at(-1);
+    assert.equal(last.status, "completed");
+    assert.ok(!(last.foldedEnds ?? []).some((e) => e.runId === "r1"), "r1's end already went out");
+  });
+
+  it("a hold let go because the thread settled isn't logged as capped", async () => {
+    const { logs, start, show } = setup();
+    await start(running("r1"));
+    await show(shell({ pendingBackgroundTasks: [SUBAGENT] }));
+    await show(shell({ settledAt: at(MIN), pendingBackgroundTasks: [SUBAGENT] }));
+    const release = logs.find((l) => l.event === "release-pending-work");
+    assert.ok(release);
+    assert.equal(release.capped, undefined);
+  });
+
   it("without the backend's pending work nothing is held", async () => {
     const { posts, start, show } = setup({ backendPendingWork: null });
     await start(running("r1"));
@@ -280,6 +334,8 @@ describe("watcher: a follow-up stopped unstarted while work is out (the hold lef
     await tick();
     await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
     assert.equal(posts.length, 0, "held while the subagent runs");
+    // A direct state read: whether the held end stands for the stopped run (`covers`) is what left the old hold stuck,
+    // and nothing else shows it before the work ends.
     assert.equal(state.threads.a.covers, undefined, "the held end doesn't stand for the stopped run");
     // The subagent ends and starts nothing: the bot is woken once, and that wake lists r7's completion.
     await show(shell({ ...stopped, pendingBackgroundTasks: [] }));
@@ -319,6 +375,40 @@ describe("watcher: a follow-up stopped unstarted while work is out (the hold lef
     assert.equal(posts.filter((p) => !p.resend).length, 1, "one wake once the subagent is gone");
     assert.equal(posts[0].status, "cancelled");
     assert.ok(posts[0].foldedEnds.some((e) => e.status === "completed" && e.runId === "r7"));
+  });
+
+  it("a stall of a stopped follow-up still goes out when the turn before it already woke the bot", async () => {
+    const { posts, start, show, tick } = setup();
+    await start(running("r1"));
+    await show(shell());
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    const stopped = { status: "cancelled", latestRunId: "r2", latestRunStartedAt: null, latestRunRequestedAt: at(MIN), latestRunCompletedAt: at(MIN) };
+    await show(shell({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }));
+    await tick(21 * MIN);
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed", "stalled"]);
+  });
+
+  it("hidden run seen held while a later run started and ended: not sent after the run after it stopped unstarted", async () => {
+    const { posts, env, start, show, tick } = setup();
+    await start(running("r7"));
+    await show(shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunStartedAt: null, latestRunCompletedAt: null, pendingBackgroundTasks: [SUBAGENT] }));
+    // r7's end lookup waits while r8 runs and ends, and r9 is queued and cancelled before it started.
+    let open;
+    env.fetch = () => new Promise((r) => (open = r)).then(() => ({ runs: env.runs, messages: [] }));
+    env.runs = [
+      { id: "r7", status: "completed", startedAt: at(-MIN), completedAt: at(MIN) },
+      { id: "r8", status: "completed", startedAt: at(2 * MIN), completedAt: at(3 * MIN) },
+      { id: "r9", status: "cancelled", startedAt: null, completedAt: at(4 * MIN) },
+    ];
+    await show(shell({ status: "queued", latestRunId: "r8", activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: null, pendingBackgroundTasks: [SUBAGENT] }));
+    await show(shell({ status: "running", latestRunId: "r8", activeRunId: "r8", latestRunStartedAt: at(2 * MIN), latestRunCompletedAt: null }));
+    await show(shell({ latestRunId: "r8", latestRunStartedAt: at(2 * MIN), latestRunCompletedAt: at(3 * MIN) }));
+    await show(shell({ status: "cancelled", latestRunId: "r9", latestRunStartedAt: null, latestRunCompletedAt: at(4 * MIN) }));
+    open?.();
+    env.fetch = null;
+    await tick();
+    await tick(MIN);
+    assert.ok(!posts.some((p) => p.status === "completed" && p.at === at(MIN)), "r7's completion: r8 ran after it");
   });
 
   it("hidden run: the subagent's result starting the next run wakes once, for that run, listing the held end", async () => {
@@ -380,6 +470,7 @@ describe("watcher: a follow-up stopped unstarted while work is out (the hold lef
     await tick(20 * MIN);
     await tick(MIN);
     assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.equal(posts[0].unstarted, undefined, "a stall, not the stopped run's end");
     await tick(60 * MIN);
     assert.equal(posts.filter((p) => !p.resend).length, 1);
   });
