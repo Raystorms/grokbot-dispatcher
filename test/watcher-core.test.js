@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore, MAX_DELIVERY_ROUNDS } from "../lib/watcher-core.js";
-import { formatLogLine, isReplaceableBy } from "../lib/watcher.js";
+import { createWatcherCore, MAX_DELIVERY_ROUNDS, PERSIST_COALESCE_MS } from "../lib/watcher-core.js";
+import { formatLogLine, isReplaceableBy, LOG_KEEP, makeLogger, makeStatusWriter, readPidFile } from "../lib/watcher.js";
 import { THREAD_ID } from "./fixtures.js";
 import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
 
@@ -28,11 +30,13 @@ function thread(id, overrides = {}) {
 function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, respond, now, ...rest } = {}) {
   const posts = [];
   const logs = [];
-  let persists = 0;
+  /** What each state-file write held. */
+  const writes = [];
+  const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
-    state: state ?? { createdAt: T0, threads: {} },
+    state: st,
     baseline,
-    persist: () => persists++,
+    persist: () => writes.push(structuredClone(st)),
     readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
     readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
     post: async (entry, payload) => {
@@ -46,7 +50,7 @@ function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, resp
     now: now ?? (() => Date.parse(AFTER) + 60_000),
     ...rest,
   });
-  return { core, posts, logs, persists: () => persists };
+  return { core, posts, logs, writes };
 }
 
 describe("watcher core: first run and catch-up", () => {
@@ -94,11 +98,14 @@ describe("watcher core: first run and catch-up", () => {
   });
 
   it("persists an empty baseline so a restart catches up instead of re-baselining", async () => {
-    const { core, persists } = setup({ baseline: true });
+    const { core, writes } = setup({ baseline: true });
     core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
     await core.evaluate();
-    // The baseline, and the running thread's run (busyRuns).
-    assert.equal(persists(), 2);
+    core.flushPersist();
+    // The baseline, and the running thread's run (busyRuns), in one write.
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].createdAt, T0);
+    assert.deepEqual(writes[0].busyRuns, { a: "run_a" });
   });
 
   it("catches up on archived threads that finished while down", async () => {
@@ -394,6 +401,43 @@ describe("watcher core: dry run", () => {
   });
 });
 
+describe("watcher core: state-file writes", () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  it("gathers a burst of changes into one write, made within the coalesce window", async () => {
+    const { core, writes } = setup({ tracked: ["a", "b"], baseline: true });
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null }), thread("b", { status: "running", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    assert.equal(writes.length, 0, "nothing written yet");
+    await wait(PERSIST_COALESCE_MS + 100);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].busyRuns, { a: "run_a", b: "run_b" }, "the one write holds every change");
+    core.flushPersist();
+    assert.equal(writes.length, 1, "nothing pending: nothing written");
+  });
+
+  it("writes a sent wake at once, so a restart never sends it again", async () => {
+    const { core, posts, writes } = setup({ persistCoalesceMs: 60_000 });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    assert.equal(posts.length, 1);
+    assert.equal(writes.at(-1)?.threads.a.outcome, "notified");
+    assert.equal(writes.at(-1).threads.a.key, "completed:run_a");
+  });
+
+  it("flushPersist writes what is pending at once (the watcher's exit)", async () => {
+    const { core, writes } = setup({ baseline: true, persistCoalesceMs: 60_000 });
+    core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
+    await core.evaluate();
+    assert.equal(writes.length, 0);
+    core.flushPersist();
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].busyRuns, { a: "run_a" });
+  });
+});
+
 describe("watcher process helpers", () => {
   const bin = path.resolve("C:/x/grokbot-dispatcher/bin/grokbot-dispatcher.mjs");
 
@@ -428,6 +472,39 @@ describe("watcher process helpers", () => {
       if (prev === undefined) delete process.env.GROKBOT_DISPATCHER_WATCH_DIR;
       else process.env.GROKBOT_DISPATCHER_WATCH_DIR = prev;
     }
+  });
+
+  it("rewrites the pid record only when it changed, or on a heartbeat", () => {
+    const pidFile = path.join(mkdtempSync(path.join(tmpdir(), "gbd-status-")), "watch.pid.json");
+    const write = makeStatusWriter(pidFile);
+    const status = { pid: 42, heartbeatAt: T0, stream: "connecting", lastPollAt: null, lastEventAt: null, lastError: null };
+    assert.equal(write(status), true);
+    // Only the clock moved (a poll): left for the next heartbeat.
+    status.heartbeatAt = AFTER;
+    status.lastPollAt = AFTER;
+    assert.equal(write(status), false);
+    assert.equal(readPidFile({ pidFile }).lastPollAt, null);
+    // Something the tray shows changed: written at once.
+    status.stream = "connected";
+    assert.equal(write(status), true);
+    assert.equal(readPidFile({ pidFile }).stream, "connected");
+    assert.equal(readPidFile({ pidFile }).lastPollAt, AFTER);
+    // A heartbeat always writes: it is what says the watcher runs.
+    status.heartbeatAt = "2026-10-21T08:00:15.000Z";
+    assert.equal(write(status, { heartbeat: true }), true);
+    assert.equal(readPidFile({ pidFile }).heartbeatAt, "2026-10-21T08:00:15.000Z");
+  });
+
+  it("keeps the last five rotated logs, newest first", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "watch.log");
+    const log = makeLogger(file, { maxBytes: 300 });
+    for (let n = 0; n < 60; n++) log("tick", { n });
+    const firstN = (f) => JSON.parse(readFileSync(f, "utf8").split("\n")[0]).n;
+    const files = [file, ...Array.from({ length: LOG_KEEP }, (_, i) => `${file}.${i + 1}`)];
+    for (const f of files) assert.ok(existsSync(f), `${path.basename(f)} kept`);
+    assert.ok(!existsSync(`${file}.${LOG_KEEP + 1}`), "older ones dropped");
+    const starts = files.map(firstN);
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i] < starts[i - 1], `${path.basename(files[i])} is older than the one before`);
   });
 });
 

@@ -575,7 +575,7 @@ All three print the same status object (`ok`, `running`, `pid`, …); only the o
 
 **Unread wakes are re-sent.** If the bot hasn't run `read` on the thread since a wake was sent (counted from when the webhook call started) (for example because its link to this machine was down), the same payload is sent again with `"resend": <n>` added: 30 minutes after the wake, then every hour, at most 6 times. Re-sending stops as soon as the bot reads the thread, the thread is settled, it is paused or taken over, or it reaches a new state (which is notified as usual and starts its own count). `read` records when the bot last read each thread in `<bot>.read.json`. `user-stepped-in` wakes are not re-sent: the thread stays paused, which already stops them.
 
-**Log:** `~/.grokbot-dispatcher/watch.log` (rotates at 1 MB; bot, thread id, status, HTTP code only — no URLs, keys or content; error text is redacted).
+**Log:** `~/.grokbot-dispatcher/watch.log` (rotates at 1 MB, keeping the last five as `watch.log.1` (newest) to `watch.log.5`; bot, thread id, status, HTTP code only — no URLs, keys or content; error text is redacted).
 
 ### `notify set --bot <name> [--header <name>]`
 

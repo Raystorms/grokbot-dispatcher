@@ -27,7 +27,7 @@ const limited = (extra = {}) =>
  * Core with an arming backend. `env.optOuts` is what auto-resume.json holds; `env.armFails` makes that
  * many arms fail; `env.armGate` holds an arm until resolved. `arms` lists every call.
  */
-function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, usageForWake } = {}) {
+function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, usageForWake, persist = () => {} } = {}) {
   const clock = { now: Date.parse(AFTER) + 60_000 };
   const posts = [];
   const logs = [];
@@ -38,7 +38,7 @@ function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, u
   const core = createWatcherCore({
     state,
     baseline: false,
-    persist: () => {},
+    persist: () => persist(state),
     readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
     readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
     post: async (_entry, payload) => {
@@ -124,6 +124,24 @@ describe("limit auto-resume, on by default", () => {
     await core.evaluate();
     await flush();
     assert.equal(arms.length, 1);
+    assert.equal(posts.length, 1);
+  });
+
+  it("an arm is in the state file before it goes out, so a restart knows it may have landed", async () => {
+    const writes = [];
+    let seenBySend;
+    const { core, posts } = setup({
+      persist: (state) => writes.push(structuredClone(state)),
+      armLimitResume: async () => {
+        seenBySend = writes.at(-1)?.limitArms?.a;
+        return { runId: "run_1", resetAt: RESET, autoResume: true };
+      },
+    });
+    core.applyHttpSnapshot({ threads: [limited()] });
+    await core.evaluate();
+    await flush();
+    assert.equal(seenBySend?.sentArm, true);
+    assert.equal(seenBySend.runId, "run_1");
     assert.equal(posts.length, 1);
   });
 
