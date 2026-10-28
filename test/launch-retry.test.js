@@ -14,7 +14,8 @@ import {
   isStaleSocketError,
 } from "../lib/backend/t3/client.js";
 import { fetchWebSocketTicket, orchestrationRpc } from "../lib/backend/t3/ws-rpc.js";
-import { findThreadFromLostLaunch, withPreparedWorktree } from "../lib/backend/t3/launch.js";
+import { findThreadFromLostLaunch } from "../lib/backend/t3/launch.js";
+import { withPreparedWorktree } from "../lib/worktree/prepared.js";
 import { planBotWorktree } from "../lib/worktree/plan.js";
 import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
 import { resolveBusyWorktreePaths } from "../lib/worktree/busy.js";

@@ -3,15 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  MAX_ATTACHMENTS,
-  inspectAttachmentPaths,
-  mimeTypeForFile,
-  uploadAttachments,
-} from "../lib/backend/t3/attachments.js";
+import { uploadAttachments } from "../lib/backend/t3/attachments.js";
+import { MAX_ATTACHMENTS, inspectAttachmentPaths, mimeTypeForFile } from "../lib/attachment-files.js";
 import { launchThreadWithAttachments } from "../lib/backend/t3/launch.js";
 import { buildMessageDispatchCommand, sendThreadFollowUp } from "../lib/backend/t3/thread-control.js";
-import { parseArgv, commandHelp } from "../lib/cli/parse-args.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
+import { commandHelp } from "../lib/cli/help.js";
 
 let dir;
 const file = (name, bytes) => {

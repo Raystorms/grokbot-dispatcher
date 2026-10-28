@@ -420,19 +420,55 @@ describe("commands and the watcher reach T3 only through the contract", () => {
   const T3_MODULES = [
     "backend/t3/client.js", "backend/t3/ws-rpc.js", "backend/t3/orchestration-constants.js", "backend/t3/token-pick.js",
     "backend/t3/auth.js", "backend/t3/config.js", "backend/t3/thread-control.js", "backend/t3/thread-compact.js",
-    "backend/t3/send-landing.js", "usage-limit.js", "local-branch.js", "worktree-busy.js", "backend/t3/project-add.js",
-    "usage.js", "backend/t3/manifest.js", "backend/t3/backend.js",
+    "backend/t3/send-landing.js", "usage/limits.js", "worktree/local-branch.js", "worktree/busy.js", "backend/t3/project-add.js",
+    "usage/read.js", "usage/pause/actions.js", "usage/pause/dispatch-mode.js", "backend/t3/manifest.js", "backend/t3/backend.js",
   ].map((m) => `lib/${m}`);
-  /** Where the backend modules lived before lib/backend/: nothing may come back there (no aliases). */
+  /**
+   * Where moved modules lived before: the backend before lib/backend/, the wake, usage, worktree and
+   * CLI modules before lib/wake/, lib/usage/, lib/worktree/ and lib/cli/. Nothing may come back there
+   * (no aliases).
+   */
   const OLD_PATHS = [
     "backends", "t3-client.js", "ws-rpc.js", "manifest.js", "auth.js", "token-pick.js", "config.js", "launch.js",
     "attachments.js", "send-landing.js", "thread-manage.js", "thread-read.js", "thread-compact.js", "thread-control.js",
     "thread-id.js", "thread-access.js", "thread-wait.js", "project-add.js", "orchestration-constants.js",
+    "wake-format.js", "wake-result.js", "wake-usage.js", "risk-hint.js", "usage.js", "usage-limit.js", "usage-pause.js",
+    "worktree.js", "worktree-jobs.js", "worktree-busy.js", "local-branch.js", "git-runner.js", "commands",
+    "parse-args.js", "output.js", "env.js", "backend/t3/thread-access.js",
   ].map((m) => `lib/${m}`);
 
-  it("the backend modules live only under lib/backend (none at their old paths)", () => {
+  it("moved modules live only at their new paths (none at their old paths)", () => {
     const back = OLD_PATHS.filter((rel) => existsSync(path.join(root, rel)));
     assert.deepEqual(back, []);
+  });
+
+  /** Every .js file under lib, as repo-relative paths. */
+  const libFiles = () => {
+    const files = [];
+    const walk = (dir) => {
+      for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) walk(rel);
+        else if (e.name.endsWith(".js")) files.push(rel);
+      }
+    };
+    walk("lib");
+    return files;
+  };
+
+  it("the wake statuses are exported only from lib/wake/statuses.js (no re-exports elsewhere)", () => {
+    const names = [...read("lib/wake/statuses.js").matchAll(/^export\s+(?:const|function)\s+(\w+)/gm)].map((m) => m[1]);
+    for (const n of ["TERMINAL_RUN_STATUSES", "LIMIT_STATUS", "PAUSED_STATUS", "wakeReason", "isLimitStopped", "runLimitStop"]) {
+      assert.ok(names.includes(n), n);
+    }
+    for (const rel of libFiles().filter((f) => f !== "lib/wake/statuses.js")) {
+      const src = read(rel);
+      const exported = [
+        ...[...src.matchAll(/^export\s+(?:async\s+)?(?:const|let|function)\s+(\w+)/gm)].map((m) => m[1]),
+        ...[...src.matchAll(/^export\s*\{([^}]*)\}/gm)].flatMap((m) => m[1].split(",").map((x) => x.trim().split(/\s+as\s+/).pop())),
+      ];
+      for (const n of names) assert.ok(!exported.includes(n), `${rel} exports ${n}`);
+    }
   });
   /** Exported functions that take a T3 token first, from every module in lib, plus T3-specific reads. */
   const t3Functions = () => {
@@ -478,6 +514,26 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     }
   });
 
+  /**
+   * What the CLI and the watcher may still take from lib/backend/t3/ (thread-id resolution and the read
+   * cursor, not yet moved out). Anything else they need from there belongs in a neutral module.
+   */
+  const T3_ALLOWED = {
+    "lib/backend/t3/thread-id.js": ["findShellThread", "resolveThreadId"],
+    "lib/backend/t3/thread-read.js": ["parseLast", "readReadState", "saveReadCursor", "lastReadAt"],
+  };
+
+  for (const rel of commandFiles()) {
+    it(`${rel} takes from lib/backend/t3 only what is allowed`, () => {
+      for (const { from, names } of importsOf(rel)) {
+        if (!from.startsWith("lib/backend/t3/")) continue;
+        const allowed = T3_ALLOWED[from] ?? [];
+        for (const n of names) assert.ok(allowed.includes(n), `${rel} imports ${n} from ${from}`);
+        assert.ok(names.length > 0, `${rel} imports all of ${from}`);
+      }
+    });
+  }
+
   for (const rel of commandFiles()) {
     it(`${rel} imports no T3 module and no T3 function`, () => {
       const imports = importsOf(rel);
@@ -492,8 +548,9 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     });
   }
 
-  it("a backend update replaces a running watcher (its code stamp covers lib/backend and lib/backend/t3)", () => {
-    for (const dir of [["lib", "backend"], ["lib", "backend", "t3"]]) {
+  it("an update anywhere in lib replaces a running watcher (its code stamp covers the nested module folders)", () => {
+    const nested = [["lib", "backend"], ["lib", "backend", "t3"], ["lib", "cli"], ["lib", "wake"], ["lib", "usage", "pause"], ["lib", "worktree", "jobs"]];
+    for (const dir of nested) {
       assert.ok(codeDirs().some((d) => path.resolve(d) === path.join(root, ...dir)), dir.join("/"));
     }
   });

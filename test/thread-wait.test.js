@@ -1,14 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  deriveThreadState,
-  isProjectionTurnRunning,
-  lastAssistantMessage,
-  parseTimeoutSec,
-  summarizeThreadTurn,
-  trimAssistantText,
-  waitForThreadSettled,
-} from "../lib/backend/t3/thread-wait.js";
+import { deriveThreadState, isProjectionTurnRunning, lastAssistantMessage, summarizeThreadTurn, trimAssistantText, waitForThreadSettled } from "../lib/backend/t3/thread-wait.js";
+import { parseTimeoutSec } from "../lib/timeouts.js";
 
 describe("thread wait helpers", () => {
   it("validates timeout", () => {

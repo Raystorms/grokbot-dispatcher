@@ -1,23 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  assertBetweenTurns,
-  botTitle,
-  buildAnswers,
-  buildArchiveCommand,
-  buildForkCommand,
-  buildModelSelectionCommand,
-  buildRenameCommand,
-  buildSettleCommand,
-  buildUnarchiveCommand,
-  buildUnsettleCommand,
-  isThreadSettled,
-  latestForkableRun,
-  parseAnswersJson,
-  respondToApproval,
-  selectPendingRequest,
-  answerThreadQuestion,
-} from "../lib/backend/t3/thread-manage.js";
+import { assertBetweenTurns, buildAnswers, buildArchiveCommand, buildForkCommand, buildModelSelectionCommand, buildRenameCommand, buildSettleCommand, buildUnarchiveCommand, buildUnsettleCommand, forkThread, isThreadSettled, latestForkableRun, respondToApproval, selectPendingRequest, answerThreadQuestion } from "../lib/backend/t3/thread-manage.js";
+import { parseAnswersJson } from "../lib/cli/flag-values.js";
+import { botTitle } from "../lib/thread-title.js";
 
 const strip = ({ commandId, ...rest }) => {
   assert.equal(typeof commandId, "string");
@@ -258,6 +243,20 @@ function fakeRpc(projection, { dispatchError } = {}) {
   };
   return { sent, deps };
 }
+
+describe("fork dispatch", () => {
+  it("forks the latest finished run under the bot's title", async () => {
+    const projection = { thread: { title: "Fix noisy auth token" }, runs: [{ id: "run-1", ordinal: 1, status: "completed" }, { id: "run-2", ordinal: 2, status: "running" }] };
+    const { sent, deps } = fakeRpc(projection);
+    const out = await forkThread("tok", { threadId: "t1", botName: "CoreBot" }, deps);
+    assert.equal(out.runId, "run-1");
+    assert.equal(out.title, "CoreBot · Fix noisy auth token fork");
+    assert.equal(sent[0].type, "thread.fork");
+    assert.equal(sent[0].title, "CoreBot · Fix noisy auth token fork");
+    const named = await forkThread("tok", { threadId: "t1", botName: "CoreBot", title: "CoreBot · Retry" }, deps);
+    assert.equal(named.title, "CoreBot · Retry");
+  });
+});
 
 describe("answer / approve dispatch", () => {
   const items = [
