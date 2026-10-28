@@ -3,15 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  deriveNotifyState,
-  hasDelegatedTaskPending,
-  IDLE_UNSETTLED_MS,
-  planNotifications,
-  readNotifyState,
-  readTrackedThreads,
-  writeNotifyState,
-} from "../lib/notify-state.js";
+import { deriveNotifyState, hasDelegatedTaskPending, IDLE_UNSETTLED_MS, planNotifications } from "../lib/watcher/core/planning.js";
+import { readNotifyState, readTrackedThreads, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { postNotify } from "../lib/notify-send.js";
 import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher/supervisor.js";
 import { pickTestThread } from "../lib/cli/commands/notify.js";
@@ -309,6 +302,19 @@ describe("notify state files", () => {
     assert.deepEqual(corrupt.state.threads, {});
     // Cutoff = last write, so a corrupt file cannot replay every old completion.
     assert.ok(Number.isFinite(Date.parse(corrupt.state.createdAt)));
+  });
+
+  it("a plan's recorded states survive a write and read, so the next plan sends nothing", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-notify-"));
+    const stateFile = path.join(dir, "notify-state.json");
+    const live = new Map([["th_1", shellThread({ status: "completed" })]]);
+    const { state } = readNotifyState({ stateFile });
+    const first = planNotifications({ tracked, liveById: live, state, baseline: false, isConfigured: () => false, nowIso: "2026-01-01T00:00:00.000Z" });
+    assert.equal(first.send.length, 0);
+    assert.equal(first.record.th_1.key, "completed:run_1");
+    writeNotifyState({ ...state, threads: { ...state.threads, ...first.record } }, { stateFile });
+    const again = planNotifications({ tracked, liveById: live, state: readNotifyState({ stateFile }).state, baseline: false, isConfigured: yes });
+    assert.deepEqual(again, { send: [], record: {} });
   });
 });
 

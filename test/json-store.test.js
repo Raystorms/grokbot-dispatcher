@@ -7,7 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readJsonSafe, updateJsonFile, withFileLock, writeAtomic, writeJsonAtomic } from "../lib/json-store.js";
 import { readAutoResumeOptOuts } from "../lib/limit-resume.js";
-import { readNotifyState, readTrackedThreads } from "../lib/notify-state.js";
+import { readNotifyState, readTrackedThreads } from "../lib/state/notify-state-store.js";
 import { readTakeovers } from "../lib/takeover.js";
 import { readActiveWorktreeClaims } from "../lib/worktree-claims.js";
 import { readWorktreeOptions } from "../lib/worktree-options.js";
