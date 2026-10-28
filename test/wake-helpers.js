@@ -1,5 +1,6 @@
 // Shared fixtures for the stalled-wake and wake-result tests.
 import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 
 export const T_DONE = "2026-10-21T08:00:00.000Z";
 export const at = (ms) => new Date(Date.parse(T_DONE) + ms).toISOString();
@@ -54,6 +55,7 @@ export function setup({ state, stallMs, env: envVars, config = {}, fetchResultPr
   const timers = [];
   const st = state ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
   const core = createWatcherCore({
+    pendingWork,
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
     wakeDefaults: { wakePolicy: "all" },
     state: st,

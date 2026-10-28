@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { pendingTaskSummary } from "../lib/watcher/core/planning.js";
+import { pendingWorkSummary } from "../lib/watcher/core/planning.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { redactSecrets, redactStrict } from "../lib/redact.js";
 import { formatLogLine } from "../lib/watcher/logger.js";
 import { withTimeout } from "../lib/timeouts.js";
@@ -234,8 +235,8 @@ describe("wake text is redacted", () => {
     const p = projection({ visibleTurnItems: [{ position: 1, item: { type: "assistant_message", runId: RUN, text } }] });
     const r = buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: RUN });
     for (const leak of ["horse", "battery", "dXNlcjpwYXNz", "k1 2 3"]) assert.ok(!r.lastMessage.text.includes(leak), `leaked ${leak}`);
-    const tasks = pendingTaskSummary(
-      shell({ pendingBackgroundTasks: [{ kind: "subagent", taskId: "t", description: "deploy with DB_PASSWORD=hunter2 to https://deploy:letmein123@example.test/repo" }] }),
+    const tasks = pendingWorkSummary(
+      pendingWork(shell({ pendingBackgroundTasks: [{ kind: "subagent", taskId: "t", description: "deploy with DB_PASSWORD=hunter2 to https://deploy:letmein123@example.test/repo" }] })),
     );
     assert.ok(!JSON.stringify(tasks).includes("hunter2"));
     assert.ok(!JSON.stringify(tasks).includes("letmein123"));
