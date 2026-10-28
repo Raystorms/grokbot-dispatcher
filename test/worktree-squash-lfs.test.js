@@ -50,7 +50,7 @@ describe("worktree reuse after a squash merge", () => {
     assert.equal(plan.action, "reuse");
     assert.equal(plan.path, WT1);
     assert.deepEqual(plan.squashMerged, squash);
-    assert.deepEqual(plan.steps[1].args, ["-c", "feature/next", "origin/main"]);
+    assert.deepEqual(plan.steps[0].args, ["--no-track", "-c", "feature/next", "origin/main"]);
     const explained = explainBotWorktrees(planInput({ squashMerged: { [WT2]: { via: "upstream-deleted" } } }));
     assert.equal(explained[0].reusable, false);
     assert.match(explained[0].reason, /not merged/);
@@ -96,12 +96,13 @@ describe("skip LFS", () => {
     const calls = [];
     const spawnSync = (cmd, args, opts) => {
       calls.push({ args, env: opts.env });
-      return { status: 0, stdout: "", stderr: "" };
+      // The fast-forward first checks the worktree is still on the planned branch.
+      return { status: 0, stdout: args[0] === "symbolic-ref" ? "feature/next\n" : "", stderr: "" };
     };
     executeWorktreePlan(planBotWorktree(planInput({ ...merged, skipLfs: true })), { spawnSync });
     const sw = calls.find((c) => c.args[0] === "switch");
     assert.equal(sw.env.GIT_LFS_SKIP_SMUDGE, "1");
-    assert.equal(calls.find((c) => c.args[0] === "fetch").env, undefined);
+    assert.equal(calls.find((c) => c.args[0] === "branch").env, undefined);
 
     calls.length = 0;
     executeWorktreePlan(planBotWorktree(planInput({ skipLfs: true, worktreeLines: [] })), { spawnSync });
@@ -111,6 +112,23 @@ describe("skip LFS", () => {
     calls.length = 0;
     executeWorktreePlan(planBotWorktree(planInput({ worktreeLines: [] })), { spawnSync });
     assert.equal(calls.find((c) => c.args[0] === "worktree").env, undefined);
+
+    // The fast-forward of an existing branch that is behind checks files out too.
+    calls.length = 0;
+    const behind = {
+      branch: "feature/next",
+      target: "origin/main",
+      targetSha: "c1",
+      explicitBase: false,
+      localSha: "c0",
+      remoteRef: null,
+      remoteSha: null,
+      relation: "behind",
+      checkedOutAt: null,
+    };
+    executeWorktreePlan(planBotWorktree(planInput({ ...merged, skipLfs: true, branchTarget: behind })), { spawnSync });
+    assert.deepEqual(calls.find((c) => c.args[0] === "merge").args, ["merge", "--ff-only", "c1"]);
+    assert.equal(calls.find((c) => c.args[0] === "merge").env.GIT_LFS_SKIP_SMUDGE, "1");
   });
 
   it("remembers skip-LFS per worktree path", () => {

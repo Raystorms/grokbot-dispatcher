@@ -52,13 +52,16 @@ describe("failure codes", () => {
     assert.deepEqual([...KNOWN_ERROR_CODES].sort(), [
       "already-answered",
       "auth-required",
+      "bad-base",
       "no-reset-time",
       "not-limited",
       "unknown-backend",
       "unsupported-capability",
       "worktree-branch-busy",
       "worktree-branch-checked-out",
-      "worktree-branch-exists",
+      "worktree-branch-mismatch",
+      "worktree-dirty",
+      "worktree-not-fast-forward",
     ]);
   });
 });
