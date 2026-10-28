@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -422,10 +422,18 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "backend/t3/auth.js", "backend/t3/config.js", "backend/t3/thread-control.js", "backend/t3/thread-compact.js",
     "backend/t3/send-landing.js", "usage-limit.js", "local-branch.js", "worktree-busy.js", "backend/t3/project-add.js",
     "usage.js", "backend/t3/manifest.js", "backend/t3/backend.js",
-    // The old paths of the moved modules, re-exports until they are deleted.
-    "t3-client.js", "ws-rpc.js", "orchestration-constants.js", "token-pick.js", "auth.js", "config.js",
-    "thread-control.js", "thread-compact.js", "send-landing.js", "project-add.js", "manifest.js", "backends/t3.js",
   ].map((m) => `lib/${m}`);
+  /** Where the backend modules lived before lib/backend/: nothing may come back there (no aliases). */
+  const OLD_PATHS = [
+    "backends", "t3-client.js", "ws-rpc.js", "manifest.js", "auth.js", "token-pick.js", "config.js", "launch.js",
+    "attachments.js", "send-landing.js", "thread-manage.js", "thread-read.js", "thread-compact.js", "thread-control.js",
+    "thread-id.js", "thread-access.js", "thread-wait.js", "project-add.js", "orchestration-constants.js",
+  ].map((m) => `lib/${m}`);
+
+  it("the backend modules live only under lib/backend (none at their old paths)", () => {
+    const back = OLD_PATHS.filter((rel) => existsSync(path.join(root, rel)));
+    assert.deepEqual(back, []);
+  });
   /** Exported functions that take a T3 token first, from every module in lib, plus T3-specific reads. */
   const t3Functions = () => {
     const names = new Set(["readUsageFromCaches", "createUsageReader", "runWorktreeCommand", "buildReadView", "resolveBusyWorktreePaths"]);
