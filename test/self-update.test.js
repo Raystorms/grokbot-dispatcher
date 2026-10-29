@@ -154,6 +154,17 @@ describe("tray Update", () => {
     assert.equal(t.restarts.length, 1);
   });
 
+  it("running code behind an up-to-date checkout with uncommitted changes: refuses, rather than restart into them", async () => {
+    const r = makeRepos();
+    writeFileSync(path.join(r.app, "package.json"), "{}\n");
+    const t = updater(r, { isStale: () => true });
+    const out = await t.u.run();
+    assert.deepEqual([out.state, out.code, out.message], ["refused", "sync-dirty", "Not updated: uncommitted changes"]);
+    assert.equal(t.restarts.length, 0);
+    assert.equal(existsSync(t.handoffFile), false);
+    assert.equal(readFileSync(path.join(r.app, "package.json"), "utf8"), "{}\n");
+  });
+
   it("a restart that can't start: says the update went through but the restart failed, and drops the handoff", async () => {
     const r = makeRepos();
     const landed = landOnMain(r);
