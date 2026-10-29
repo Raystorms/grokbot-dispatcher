@@ -278,6 +278,36 @@ describe("hook event files", () => {
     });
   });
 
+  it("a turn's end can say it was interrupted or failed; an approval answered elsewhere is no longer pending", async () => {
+    await withHome(newHome(), () => {
+      recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
+      cli.prompt(LAUNCH_PROMPT);
+      cli.approval("rm -rf build");
+      ingestHookEvents(BACKEND);
+      assert.equal(findSession(THREAD).state, "waiting-approval");
+      writeHookEvent({ backend: BACKEND, event: "approval-resolved", sessionId: SESSION });
+      ingestHookEvents(BACKEND);
+      let rec = findSession(THREAD);
+      assert.deepEqual([rec.state, rec.activity.approval, rec.activity.runStatus], ["busy", null, "running"], "the turn goes on");
+      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, outcome: "interrupted" });
+      ingestHookEvents(BACKEND);
+      rec = findSession(THREAD);
+      assert.deepEqual([rec.state, rec.activity.runStatus], ["idle", "interrupted"]);
+      const idle = findSession(THREAD);
+      writeHookEvent({ backend: BACKEND, event: "approval-resolved", sessionId: SESSION });
+      ingestHookEvents(BACKEND);
+      assert.deepEqual([findSession(THREAD).state, findSession(THREAD).stateAt], [idle.state, idle.stateAt], "nothing pending: nothing changes");
+      cli.prompt("next");
+      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, outcome: "exploded" });
+      ingestHookEvents(BACKEND);
+      assert.equal(findSession(THREAD).activity.runStatus, "completed", "an outcome it doesn't know is a plain end");
+      cli.prompt("and again");
+      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, outcome: "failed" });
+      ingestHookEvents(BACKEND);
+      assert.equal(findSession(THREAD).activity.runStatus, "failed");
+    });
+  });
+
   it("events released after a failed apply come back for the next drain", async () => {
     await withHome(newHome(), () => {
       writeHookEvent({ backend: BACKEND, event: "session-ended", sessionId: SESSION });

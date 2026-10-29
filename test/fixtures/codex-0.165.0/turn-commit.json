@@ -1,0 +1,423 @@
+{
+ "codex": "codex-cli 0.165.0 (app-server 0.165.0), macOS, model gpt-6-luna",
+ "recorded": "2026-10-29",
+ "what": "A bot turn (clientUserMessageId set) that commits in a linked worktree, as the client that started it sees it",
+ "note": "UUIDs are <uuid:N> (test/codex-fixtures.js fills them in), home paths /Users/me; agentMessage deltas, token usage and other notifications the backend skips are left out.",
+ "messages": [
+  {
+   "response": {
+    "method": "thread/start",
+    "result": {
+     "thread": {
+      "id": "<uuid:1>",
+      "environments": [
+       {
+        "environmentId": "local",
+        "cwd": "/Users/me/src/app-wt-CoreBot-1",
+        "runtimeWorkspaceRoots": [
+         "/Users/me/src/app-wt-CoreBot-1"
+        ]
+       }
+      ],
+      "extra": null,
+      "sessionId": "<uuid:1>",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "",
+      "ephemeral": false,
+      "section": null,
+      "sectionEnteredAt": null,
+      "projectId": null,
+      "historyMode": "paginated",
+      "modelProvider": "openai",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "createdAt": 1793264597,
+      "updatedAt": 1793264597,
+      "recencyAt": 1793264597,
+      "status": {
+       "type": "idle"
+      },
+      "path": "/Users/me/.codex/sessions/2026/10/29/rollout-2026-10-29T16-03-17-<uuid:1>.jsonl",
+      "cwd": "/Users/me/src/app-wt-CoreBot-1",
+      "cliVersion": "0.165.0",
+      "originator": "gbd-probe",
+      "source": "vscode",
+      "canAcceptDirectInput": true,
+      "threadSource": null,
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "daybreakEnabled": null
+     },
+     "model": "gpt-6-luna",
+     "modelProvider": "openai",
+     "serviceTier": null,
+     "disabledPluginIds": [],
+     "cwd": "/Users/me/src/app-wt-CoreBot-1",
+     "runtimeWorkspaceRoots": [
+      "/Users/me/src/app-wt-CoreBot-1"
+     ],
+     "instructionSources": [],
+     "approvalPolicy": "on-request",
+     "approvalsReviewer": "user",
+     "sandbox": {
+      "type": "workspaceWrite",
+      "writableRoots": [],
+      "networkAccess": false,
+      "excludeTmpdirEnvVar": false,
+      "excludeSlashTmp": false
+     },
+     "activePermissionProfile": null,
+     "reasoningEffort": null,
+     "multiAgentMode": "explicitRequestOnly"
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/started",
+    "params": {
+     "thread": {
+      "id": "<uuid:1>",
+      "environments": [
+       {
+        "environmentId": "local",
+        "cwd": "/Users/me/src/app-wt-CoreBot-1",
+        "runtimeWorkspaceRoots": [
+         "/Users/me/src/app-wt-CoreBot-1"
+        ]
+       }
+      ],
+      "extra": null,
+      "sessionId": "<uuid:1>",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "",
+      "ephemeral": false,
+      "section": null,
+      "sectionEnteredAt": null,
+      "projectId": null,
+      "historyMode": "paginated",
+      "modelProvider": "openai",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "createdAt": 1793264597,
+      "updatedAt": 1793264597,
+      "recencyAt": 1793264597,
+      "status": {
+       "type": "idle"
+      },
+      "path": "/Users/me/.codex/sessions/2026/10/29/rollout-2026-10-29T16-03-17-<uuid:1>.jsonl",
+      "cwd": "/Users/me/src/app-wt-CoreBot-1",
+      "cliVersion": "0.165.0",
+      "originator": "gbd-probe",
+      "source": "vscode",
+      "canAcceptDirectInput": true,
+      "threadSource": null,
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "daybreakEnabled": null,
+      "turns": []
+     }
+    }
+   }
+  },
+  {
+   "response": {
+    "method": "turn/start",
+    "result": {
+     "turn": {
+      "id": "<uuid:2>",
+      "rootTurnId": "<uuid:2>",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": null,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:1>",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "turn/started",
+    "params": {
+     "threadId": "<uuid:1>",
+     "turn": {
+      "id": "<uuid:2>",
+      "rootTurnId": "<uuid:2>",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1793264597,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "<uuid:3>",
+      "clientId": "gbd-1793264597857",
+      "content": [
+       {
+        "type": "text",
+        "text": "Run exactly this one shell command in the current directory and report its output, nothing else: git add hello.txt && git commit -m 'add hello'",
+        "text_elements": []
+       }
+      ]
+     },
+     "threadId": "<uuid:1>",
+     "turnId": "<uuid:2>",
+     "startedAtMs": 1793264598845
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "<uuid:3>",
+      "clientId": "gbd-1793264597857",
+      "content": [
+       {
+        "type": "text",
+        "text": "Run exactly this one shell command in the current directory and report its output, nothing else: git add hello.txt && git commit -m 'add hello'",
+        "text_elements": []
+       }
+      ]
+     },
+     "threadId": "<uuid:1>",
+     "turnId": "<uuid:2>",
+     "completedAtMs": 1793264598845
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "commandExecution",
+      "id": "exec-<uuid:4>",
+      "pluginId": null,
+      "scriptPath": null,
+      "command": "/bin/zsh -lc \"git add hello.txt && git commit -m 'add hello'\"",
+      "cwd": "/Users/me/src/app-wt-CoreBot-1",
+      "processId": "98685",
+      "source": "unifiedExecStartup",
+      "status": "inProgress",
+      "commandActions": [
+       {
+        "type": "unknown",
+        "command": "git add hello.txt && git commit -m 'add hello'"
+       }
+      ],
+      "aggregatedOutput": null,
+      "exitCode": null,
+      "durationMs": null
+     },
+     "threadId": "<uuid:1>",
+     "turnId": "<uuid:2>",
+     "startedAtMs": 1793264601314
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "commandExecution",
+      "id": "exec-<uuid:4>",
+      "pluginId": null,
+      "scriptPath": null,
+      "command": "/bin/zsh -lc \"git add hello.txt && git commit -m 'add hello'\"",
+      "cwd": "/Users/me/src/app-wt-CoreBot-1",
+      "processId": "98685",
+      "source": "unifiedExecStartup",
+      "status": "completed",
+      "commandActions": [
+       {
+        "type": "unknown",
+        "command": "git add hello.txt && git commit -m 'add hello'"
+       }
+      ],
+      "aggregatedOutput": "[feat-a d2cbf6e] add hello\n 1 file changed, 1 insertion(+)\n create mode 100644 hello.txt\n",
+      "exitCode": 0,
+      "durationMs": 0
+     },
+     "threadId": "<uuid:1>",
+     "turnId": "<uuid:2>",
+     "completedAtMs": 1793264601314
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 28,
+       "windowDurationMins": 300,
+       "resetsAt": 1793266917
+      },
+      "secondary": {
+       "usedPercent": 33,
+       "windowDurationMins": 10080,
+       "resetsAt": 1793774533
+      },
+      "credits": {
+       "hasCredits": false,
+       "unlimited": false,
+       "balance": "0"
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": "plus",
+      "rateLimitReachedType": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "id": "msg_07e0efdc4a15f14f016ae30bdb6ec48191adea25e2be9b548d",
+      "text": "",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "threadId": "<uuid:1>",
+     "turnId": "<uuid:2>",
+     "startedAtMs": 1793264603485
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "id": "msg_07e0efdc4a15f14f016ae30bdb6ec48191adea25e2be9b548d",
+      "text": "[feat-a d2cbf6e] add hello\n 1 file changed, 1 insertion(+)\n create mode 100644 hello.txt",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "threadId": "<uuid:1>",
+     "turnId": "<uuid:2>",
+     "completedAtMs": 1793264603898
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 28,
+       "windowDurationMins": 300,
+       "resetsAt": 1793266917
+      },
+      "secondary": {
+       "usedPercent": 33,
+       "windowDurationMins": 10080,
+       "resetsAt": 1793774533
+      },
+      "credits": {
+       "hasCredits": false,
+       "unlimited": false,
+       "balance": "0"
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": "plus",
+      "rateLimitReachedType": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:1>",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "<uuid:1>",
+     "turn": {
+      "id": "<uuid:2>",
+      "rootTurnId": "<uuid:2>",
+      "items": [
+       {
+        "type": "agentMessage",
+        "id": "msg_07e0efdc4a15f14f016ae30bdb6ec48191adea25e2be9b548d",
+        "text": "[feat-a d2cbf6e] add hello\n 1 file changed, 1 insertion(+)\n create mode 100644 hello.txt",
+        "phase": "final_answer",
+        "memoryCitation": null,
+        "delivery": null,
+        "questions": null
+       }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1793264597,
+      "completedAt": 1793264603,
+      "durationMs": 6048
+     }
+    }
+   }
+  }
+ ]
+}

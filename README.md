@@ -84,14 +84,14 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 |---------|--------|
 | [T3 Code](https://github.com/pingdotgg/t3code) | Supported |
 | [Claude Code](https://code.claude.com/docs/en/agent-view) | Preview: each thread is one of Claude Code's own background sessions, which you list with `claude agents` and open with `claude attach <id>` (see the [reference](docs/reference.md#claude-code-backend)) |
-| Codex | Coming soon |
+| Codex | Preview: macOS and Linux, on your own Codex CLI ([how it works](docs/reference.md#the-codex-backend)) |
 
 ## Install
 
 You need, on the computer the agents will run on:
 
 - **Node 22+** and **Git**.
-- A **backend** for the worker agents, installed and running. Today that is [T3 Code](https://github.com/pingdotgg/t3code), or Claude Code in preview; Codex is coming soon (see [Backends](#backends)).
+- A **backend** for the worker agents, installed and running. Today that is [T3 Code](https://github.com/pingdotgg/t3code), or Claude Code or Codex in preview (Codex on macOS and Linux; see [Backends](#backends)).
 
 Neither install method installs these for you: the bot only checks what's there and, if something is missing, gives you the install page and waits.
 
