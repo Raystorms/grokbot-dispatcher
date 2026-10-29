@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { applyHookEvent, sessionShellThread, SESSION_PROMPT_COUNTS_MAX } from "../lib/sessions/session-feed.js";
-import { readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
+import { findSession, markSessionArchived, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { readSettledThreads, writeSettledThreads } from "../lib/state/settled-store.js";
 import { threadCounts } from "../lib/watcher/supervisor.js";
 import { withHome } from "./cli-env.js";
@@ -329,6 +329,64 @@ describe("the session registry", () => {
       assert.deepEqual(readSessionRegistry(deps), { sequence: 9, sessions: {} });
       rmSync(deps.registryFile);
       assert.deepEqual(readSessionRegistry(deps), { sequence: 0, sessions: {} });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps every session however long ago it stopped, and slims a finished one to what reusing it needs", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-registry-"));
+    try {
+      let now = DONE_MS;
+      const deps = { registryFile: path.join(dir, "cli-sessions.json"), now: () => now };
+      const digest = (n) => `sha256:${String(n).padStart(16, "c")}${"0".repeat(48)}`;
+      // Two sessions with three turns each, prompts, messages and applied events; one is then stopped by the bot
+      // (archived), the other's process just went away (stopped, still an active thread).
+      for (const id of ["th_done", "th_idle"]) {
+        recordSession({ bot: "CoreBot", backend: "codex", threadId: id, sessionId: `s_${id}`, state: "idle" }, deps);
+        updateSessions((sessions) => {
+          let rec = sessions[id];
+          let i = 0;
+          for (let turn = 1; turn <= 3; turn++) {
+            rec = applyHookEvent(rec, { id: `${id}_${i++}`, event: "prompt-submitted", at: T_DONE, promptId: digest(turn % 2) });
+            rec = applyHookEvent(rec, { id: `${id}_${i++}`, event: "turn-ended", at: T_DONE, message: `turn ${turn} done ${"x".repeat(500)}` });
+          }
+          rec = applyHookEvent(rec, { id: `${id}_${i++}`, event: "session-ended", at: T_DONE });
+          sessions[id] = rec;
+        }, deps);
+      }
+      const before = sessionShellThread(findSession("th_done", deps));
+      const fullSize = JSON.stringify(findSession("th_idle", deps)).length;
+      markSessionArchived("th_done", true, deps);
+
+      // A year later, after more writes: both are still there.
+      now += 365 * 24 * HOUR;
+      recordSession({ bot: "CoreBot", backend: "codex", threadId: "th_new", sessionId: "s_new", state: "busy" }, deps);
+      const done = findSession("th_done", deps);
+      const idle = findSession("th_idle", deps);
+      assert.ok(done && idle, "no session is dropped on a timer");
+
+      // The finished one is slim; the active one keeps everything.
+      assert.deepEqual(done.activity.prompts, []);
+      assert.equal(done.activity.runs.length, 1);
+      assert.equal(done.activity.messages.length, 1);
+      assert.equal(idle.activity.prompts.length, 3);
+      assert.ok(JSON.stringify(done).length < fullSize / 2, `slim: ${JSON.stringify(done).length} vs ${fullSize} bytes`);
+      // To the watcher it is the same thread (as settled now): same run, status and times, so no wake again for it.
+      const after = sessionShellThread(done);
+      for (const field of ["status", "latestRunId", "latestRunStartedAt", "latestRunCompletedAt", "latestUserMessageAt"]) {
+        assert.equal(after[field], before[field], field);
+      }
+      assert.ok(after.settledAt);
+
+      // Reused: the bot's send takes the archive mark off; turns and prompt numbering go on where they were.
+      markSessionArchived("th_done", false, deps);
+      updateSessions((sessions) => {
+        sessions.th_done = applyHookEvent(sessions.th_done, { id: "th_done_new", event: "prompt-submitted", at: T_DONE, promptId: digest(1) });
+      }, deps);
+      const reused = findSession("th_done", deps);
+      assert.equal(sessionShellThread(reused).latestRunId, "th_done:turn:4");
+      assert.equal(reused.activity.prompts.at(-1).id, `${digest(1)}#3`, "the third prompt of that text");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
