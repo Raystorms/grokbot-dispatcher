@@ -201,6 +201,62 @@ describe("thread store: Active and Settled", () => {
   });
 });
 
+describe("thread store: review fixes (Codex review)", () => {
+  it("a record a hand edit broke is hidden from readers but written back as it was by every change", () => {
+    const deps = seeded();
+    const files = threadStorePaths(deps.dir);
+    // Written by hand: a damaged record no API call can make.
+    const data = JSON.parse(readFileSync(files.active, "utf8"));
+    data.threads.th_broken = { threadId: "th_broken", bot: 7, title: "kept anyway" };
+    writeFileSync(files.active, JSON.stringify(data));
+    assert.equal(getThread("th_broken", deps), null);
+    upsertThread({ bot: BOT_ID, threadId: "th_new" }, deps);
+    settleThreads([{ threadId: THREAD_ID }], deps);
+    // Read directly: the point is that the file still holds the damaged entry.
+    assert.deepEqual(JSON.parse(readFileSync(files.active, "utf8")).threads.th_broken, { threadId: "th_broken", bot: 7, title: "kept anyway" });
+  });
+
+  it("a Settled section entry newer than the store's Active record settles it, even with no log left", () => {
+    const dir = newDir();
+    const deps = { dir, now: () => Date.parse(T0) };
+    upsertThread({ bot: BOT_ID, threadId: "th_1", title: "one" }, deps);
+    // As a run cut short after removing the logs: only the section is left, settled after the store's record.
+    const record = { bot: BOT_ID, key: "completed:r1", status: "completed", at: T1 };
+    writeFileSync(path.join(dir, "settled.json"), JSON.stringify({ version: 1, threads: { th_1: { bot: BOT_ID, settledAt: T1, record } } }));
+    migrateLegacyThreads(deps);
+    assert.equal(getThread("th_1", deps).state, "settled");
+    assert.deepEqual(settledSection("t3", deps).threads.th_1.record, record);
+    assert.ok(!existsSync(path.join(dir, "settled.json")));
+  });
+
+  it("CLI sessions are moved in when only the registry has them, once", () => {
+    const dir = newDir();
+    writeFileSync(path.join(dir, "cli-sessions.json"), JSON.stringify({ sessions: { [CLAUDE_THREAD]: { threadId: CLAUDE_THREAD, bot: BOT_ID, backend: "claude", sessionId: CLAUDE_SESSION_UUID, name: "CoreBot · Review", state: "idle", startedAt: T1 } } }));
+    const result = migrateLegacyThreads({ dir });
+    assert.deepEqual([result.added, result.backup], [1, null]);
+    assert.deepEqual(listThreads({}, { dir }).map((r) => [r.threadId, r.bot, r.backend, r.state]), [[CLAUDE_THREAD, BOT_ID, "claude", "active"]]);
+    assert.equal(migrateLegacyThreads({ dir }), null, "the store exists now: nothing more");
+  });
+
+  it("a separate watcher's Settled section (GROKBOT_DISPATCHER_WATCH_DIR) is moved aside without settling anything", async () => {
+    const home = newDir();
+    const data = path.join(home, ".grokbot-dispatcher");
+    const own = path.join(home, "own-watch");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(own);
+    writeFileSync(path.join(data, `${BOT_ID}.threads.json`), JSON.stringify({ threads: [{ threadId: "th_1", createdAt: T0 }] }));
+    writeFileSync(path.join(own, "settled.json"), JSON.stringify({ version: 1, threads: { th_1: { bot: BOT_ID, settledAt: T1, record: { key: "k" } } } }));
+    await withHome(home, () => {
+      process.env.GROKBOT_DISPATCHER_WATCH_DIR = own;
+      const result = ensureThreadStore();
+      assert.equal(result.sources, 2);
+      assert.equal(getThread("th_1").state, "active");
+      assert.deepEqual(settledSection("t3").threads, {});
+      assert.ok(!existsSync(path.join(own, "settled.json")), "backed up and moved out of the way");
+    });
+  });
+});
+
 describe("thread store: concurrent writers", () => {
   it("processes adding, settling and unsettling at once lose no update", { timeout: 60_000 }, async () => {
     const deps = { dir: newDir() };
