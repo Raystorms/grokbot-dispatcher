@@ -11,9 +11,9 @@ import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
 import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand } from "../lib/backend/codex/daemon.js";
 import { turnSettings } from "../lib/backend/codex/sandbox.js";
-import { launchThread, sendPrompt, waitForTurn } from "../lib/backend/codex/session-ops.js";
+import { launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
-import { createCodexStream, SYNC_MS } from "../lib/backend/codex/live.js";
+import { createCodexStream, POLL_MS, SYNC_MS } from "../lib/backend/codex/live.js";
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
 import { buildCodexReadView } from "../lib/backend/codex/read.js";
 import { resolveThreadId, threadIdOf } from "../lib/backend/codex/ids.js";
@@ -23,7 +23,7 @@ import { buildUsageBlock } from "../lib/wake/usage.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { appendThreadRecord } from "../lib/state/thread-log.js";
-import { recordSentMessage } from "../lib/state/sent-log.js";
+import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents } from "../lib/sessions/session-feed.js";
@@ -297,7 +297,12 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        posts.push(JSON.parse(body));
+        // A delivery cut short (the machine slow, the test over) is no wake.
+        try {
+          posts.push(JSON.parse(body));
+        } catch {
+          res.statusCode = 400;
+        }
         res.end("{}");
       });
     });
@@ -307,9 +312,12 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
   after(() => hook.server.close());
   beforeEach(async () => {
     hook.posts.length = 0;
+    // The thread's status as the daemon reports it (a test moves it on as its turn goes).
+    const status = { type: "active", activeFlags: [] };
     daemon = await startFakeDaemon({
       handlers: {
-        "thread/resume": () => ({ thread: { status: { type: "active", activeFlags: [] } } }),
+        "thread/resume": () => ({ thread: { status } }),
+        "thread/read": () => ({ thread: { status, updatedAt: 1 } }),
         "thread/turns/list": () => ({ data: [] }),
         "thread/loaded/list": () => ({ data: [] }),
         "account/rateLimits/read": () => codexFixture("rate-limits").result,
@@ -317,6 +325,10 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
     });
   });
   afterEach(() => daemon.close());
+  const setStatus = (type, activeFlags = []) => {
+    daemon.handlers["thread/resume"] = () => ({ thread: { status: { type, activeFlags } } });
+    daemon.handlers["thread/read"] = () => ({ thread: { status: { type, activeFlags }, updatedAt: 1 } });
+  };
 
   it("the bot's turn, an approval (asked again on a rejoin), the user typing in the TUI: one wake each, as for a T3 thread", async () => {
     await withHome(newHome(), () =>
@@ -386,6 +398,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         // The approval, asked twice (a rejoin asks it again), then declined in the TUI; the user types a prompt there.
         const msgs = streamOf(step).map(onSession);
         const ask = msgs.find((m) => m.request).request;
+        setStatus("active", ["waitingOnApproval"]);
         daemon.ask(ask.method, ask.params, 7);
         await until(() => hook.posts.length === 2, "the approval", step1);
         assert.equal(hook.posts[1].status, "approval-pending");
@@ -396,6 +409,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         assert.equal(findSession(threadId).state, "waiting-approval");
         for (const m of msgs) {
           if (m.request) continue;
+          if (m.notification.method === "serverRequest/resolved") setStatus("active");
           const p = m.notification.method === "serverRequest/resolved" ? { ...m.notification.params, requestId: 8 } : m.notification.params;
           daemon.notify(m.notification.method, p);
           for (let i = 0; i < 3; i++) await step1();
@@ -406,6 +420,80 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         assert.equal(hook.posts.filter((p) => p.threadId !== threadId).length, 0, "Codex's title thread wakes nobody");
         stream.stop();
         assert.ok(!logs.some((l) => l.event === "codex-feed-failed"), JSON.stringify(logs));
+      }),
+    );
+  });
+
+  it("a turn the user ran in the ChatGPT app is the user stepping in, seen without the daemon loading the thread", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(5);
+        const threadId = threadIdOf(session);
+        const botPrompt = "fix the failing tests";
+        const promptId = promptDigest(botPrompt);
+        const turnOf = (id, clientId, text, answer, at) => ({
+          id,
+          status: "completed",
+          startedAt: at,
+          completedAt: at + 5,
+          items: [
+            { type: "userMessage", id: `${id}-u`, clientId, content: [{ type: "text", text }] },
+            { type: "agentMessage", id: `${id}-a`, text: answer, phase: "final_answer" },
+          ],
+        });
+        // The app runs the thread in its own Codex process: the daemon has it unloaded, and only its history changes.
+        let turns = [turnOf("t1", promptId, botPrompt, "fixed them", 1_793_268_000)];
+        let updatedAt = 1_793_268_005;
+        daemon.handlers["thread/read"] = () => ({ thread: { status: { type: "notLoaded" }, updatedAt } });
+        daemon.handlers["thread/turns/list"] = () => ({ data: [...turns].reverse() });
+        writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url: hook.url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
+        appendThreadRecord(BOT, { threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
+        recordSentMessage(BOT, threadId, promptId);
+        recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, name: "CoreBot · fix tests", state: "idle" });
+
+        const worker = openWorker({ backend: codexBackend });
+        const lane = createLane({
+          worker,
+          primary: false,
+          status: {},
+          report: () => {},
+          readTracked: () => readTrackedThreads(),
+          lateStart: true,
+          startedAt: "2026-10-29T09:00:00.000Z",
+          previousSeenAt: null,
+          log: () => {},
+          canSend: () => true,
+          ownsState: () => true,
+          excludePids: () => [process.pid],
+          later: (ms, fn) => setTimeout(fn, ms).unref(),
+        });
+        lane.core.applyHttpSnapshot(await worker.events.snapshot());
+        await lane.core.evaluate();
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: (values) => lane.core.applyStreamValues(values), mapThread: (t) => ({ ...t, providerInstanceId: "codex" }) });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          await lane.core.evaluate();
+          await flush();
+          await tick();
+        };
+        stream.start();
+        await until(() => hook.posts.length === 1, "the bot's turn, caught up", step);
+        assert.equal(hook.posts[0].status, "completed");
+
+        // The user's turn in the app, seen first while it runs (the session busy, the daemon still without it), then ended.
+        const appTurn = turnOf("t2", "app-composer-1", "also update the docs", "updated", 1_793_268_100);
+        turns = [turns[0], { ...appTurn, status: "inProgress", completedAt: null, items: appTurn.items.slice(0, 1) }];
+        updatedAt = 1_793_268_101;
+        await until(() => findSession(threadId).state === "busy", "the user's turn running", step);
+        for (let i = 0; i < 3; i++) await step();
+        turns = [turns[0], appTurn];
+        updatedAt = 1_793_268_105;
+        await until(() => hook.posts.some((p) => p.status === "user-stepped-in"), "the user stepping in", step);
+        for (let i = 0; i < 6; i++) await step();
+        assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "user-stepped-in"]);
+        assert.deepEqual(daemon.callsOf("thread/resume"), [], "the thread was never loaded in the daemon (the app has it)");
+        stream.stop();
       }),
     );
   });
@@ -701,5 +789,360 @@ describe("Codex takeover", () => {
     } finally {
       await daemon.close();
     }
+  });
+});
+
+describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has loaded)", () => {
+  let daemon;
+  /** The daemon's view of the thread: its status, a goal, and whether it is loaded (archiving unloads it). */
+  let thread;
+  beforeEach(async () => {
+    thread = { status: { type: "idle", activeFlags: [] }, goal: null, updatedAt: 1 };
+    daemon = await startFakeDaemon({
+      handlers: {
+        "thread/read": () => ({ thread: { status: thread.status, updatedAt: thread.updatedAt } }),
+        "thread/resume": () => {
+          if (thread.status.type === "notLoaded") thread.status = { type: "idle", activeFlags: [] };
+          return { thread: { status: thread.status } };
+        },
+        "thread/turns/list": () => ({ data: [] }),
+        "thread/loaded/list": () => ({ data: [] }),
+        "thread/goal/get": () => ({ goal: thread.goal }),
+        "thread/archive": () => {
+          thread.status = { type: "notLoaded" };
+          return {};
+        },
+        "thread/unarchive": () => ({ thread: {} }),
+        "account/rateLimits/read": () => codexFixture("rate-limits").result,
+      },
+    });
+  });
+  afterEach(() => daemon.close());
+
+  const seed = (n, state) => {
+    const threadId = threadIdOf(codexUuid(n));
+    appendThreadRecord(BOT, { threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
+    recordSession({ bot: BOT, backend: "codex", threadId, sessionId: codexUuid(n), state });
+    return threadId;
+  };
+  const takeover = async (threadId) => {
+    const { run } = await import("../lib/cli/commands/takeover.js");
+    return run({ values: { bot: BOT, thread: threadId }, flags: {}, lists: {}, positional: [] }, "takeover");
+  };
+  const methods = () => daemon.calls.map((c) => c.method).filter((m) => m.startsWith("thread/") && m !== "thread/loaded/list");
+
+  it("the watcher follows a session live only while a turn may run in it; an idle one is only looked at, never loaded", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(1);
+        const threadId = seed(1, "idle");
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          await tick();
+        };
+        stream.start();
+        await until(() => stream.connected && daemon.callsOf("thread/read").length > 0, "looked at", step);
+        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        assert.deepEqual(daemon.callsOf("thread/resume"), [], "an idle session is not loaded");
+        assert.ok(daemon.callsOf("thread/read").length >= 2, "it is looked at again");
+
+        // The bot starts a turn: followed live from then on.
+        recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "busy" });
+        await until(() => daemon.callsOf("thread/resume").length === 1, "followed live", step);
+        // Its turn ends: no longer followed, so the daemon can let go of it.
+        daemon.notify("turn/completed", { threadId: session, turn: { id: "turn-1", status: "completed", items: [], completedAt: 1_793_268_000 } });
+        await until(() => {
+          ingestHookEvents("codex");
+          return daemon.callsOf("thread/unsubscribe").length === 1;
+        }, "unfollowed once idle", step);
+        assert.equal(findSession(threadId).state, "idle");
+        assert.equal(daemon.callsOf("thread/resume").length, 1);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("takeover lets the daemon go of an idle thread at once, so the app can continue it, and gives the app link", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(2, "idle");
+        const out = await takeover(threadId);
+        assert.equal(out.takeover.state, "taken-over");
+        assert.deepEqual(out.release, { released: true, appLink: `codex://threads/${codexUuid(2)}` });
+        assert.deepEqual(methods(), ["thread/read", "thread/goal/get", "thread/archive", "thread/unarchive"]);
+        assert.equal(thread.status.type, "notLoaded");
+      }),
+    );
+  });
+
+  it("a thread with a Codex goal is kept (letting go would clear the goal), and takeover says why", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        thread.goal = { objective: "ship it" };
+        const threadId = seed(3, "idle");
+        const out = await takeover(threadId);
+        assert.equal(out.release.released, false);
+        assert.equal(out.release.reason, "goal");
+        assert.equal(daemon.callsOf("thread/archive").length, 0);
+      }),
+    );
+  });
+
+  it("taken over while its turn runs: let go of once the turn has ended, once; not at all if handed back first", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(4);
+        thread.status = { type: "active", activeFlags: [] };
+        const threadId = seed(4, "busy");
+        const out = await takeover(threadId);
+        assert.equal(out.release.released, false);
+        assert.equal(out.release.pending, true);
+        assert.equal(daemon.callsOf("thread/archive").length, 0, "not while the turn runs");
+
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        stream.start();
+        for (let i = 0; i < 3; i++) await step();
+        assert.deepEqual(daemon.callsOf("thread/resume"), [], "the user has it: never loaded by the watcher");
+        // The turn ends (the user may have finished it in a `codex resume --remote`).
+        thread.status = { type: "idle", activeFlags: [] };
+        thread.updatedAt = 2;
+        daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
+        await until(() => daemon.callsOf("thread/unarchive").length === 1, "let go of after the turn", step);
+        assert.equal(daemon.callsOf("thread/archive").length, 1);
+        assert.equal(findSession(threadId).state, "idle");
+        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        assert.equal(daemon.callsOf("thread/archive").length, 1, "once");
+        stream.stop();
+
+        // Another session, handed back before its turn ended: nothing is let go of.
+        const other = codexUuid(6);
+        thread.status = { type: "active", activeFlags: [] };
+        const otherId = seed(6, "busy");
+        assert.equal((await takeover(otherId)).release.pending, true);
+        updateTakeover(otherId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+        const again = createCodexStream({ timers, onValues: () => {} });
+        again.start();
+        thread.status = { type: "idle", activeFlags: [] };
+        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        assert.equal(daemon.callsOf("thread/archive").length, 1, "the handed-back session was not let go of");
+        assert.ok(daemon.callsOf("thread/resume").some((p) => p.threadId === other), "handed back: followed live again while its turn runs");
+        assert.ok(!daemon.callsOf("thread/resume").some((p) => p.threadId === session));
+        again.stop();
+      }),
+    );
+  });
+
+  it("a send while the app has the thread is refused as session-in-use: nothing sent, nothing in the sent log", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(7, "idle");
+        daemon.handlers["thread/resume"] = () => {
+          throw new Error(`thread ${codexUuid(7)} already has an active writer`);
+        };
+        const { run: send } = await import("../lib/cli/commands/send.js");
+        await assert.rejects(send({ values: { bot: BOT, thread: threadId, prompt: "go on" }, flags: {}, lists: {}, positional: [] }), (e) => e.code === "session-in-use" && /open in another app/.test(e.message));
+        assert.equal(daemon.callsOf("turn/start").length, 0);
+        assert.deepEqual(readSentLog(BOT).threads[threadId]?.messages ?? [], []);
+      }),
+    );
+  });
+
+  it("a thread followed because the daemon said a turn ran there is no longer followed once that turn has ended", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(9);
+        seed(9, "idle");
+        thread.status = { type: "active", activeFlags: [] };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        stream.start();
+        await until(() => daemon.callsOf("thread/resume").length === 1, "followed while the daemon says a turn runs", step);
+        thread.status = { type: "idle", activeFlags: [] };
+        daemon.notify("thread/status/changed", { threadId: session, status: { type: "idle" } });
+        daemon.notify("turn/completed", { threadId: session, turn: { id: "turn-1", status: "completed", items: [], completedAt: 1_793_268_000 } });
+        await until(() => daemon.callsOf("thread/unsubscribe").length === 1, "unfollowed once the turn ended", step);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a session taken over while the watcher is about to follow it is not loaded", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(10, "busy");
+        // The user takes it over between the watcher's look and its resume.
+        daemon.handlers["thread/read"] = () => {
+          updateTakeover(threadId, () => ({ bot: BOT, state: "taken-over", at: new Date().toISOString() }));
+          return { thread: { status: { type: "idle", activeFlags: [] }, updatedAt: 1 } };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        for (let i = 0; i < 4; i++) {
+          await timers.advance(SYNC_MS);
+          await tick();
+        }
+        assert.ok(daemon.callsOf("thread/read").length > 0);
+        assert.deepEqual(daemon.callsOf("thread/resume"), []);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a session stopped while the watcher is about to follow it is not loaded; one stopped during the load is let go of again", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const first = codexUuid(13);
+        const firstId = seed(13, "busy");
+        const second = codexUuid(14);
+        const secondId = seed(14, "busy");
+        // `stop` runs between the watcher's look and its resume (the first), or while the resume is answered (the second).
+        daemon.handlers["thread/read"] = (p) => {
+          if (p.threadId === first) recordSession({ bot: BOT, backend: "codex", threadId: firstId, sessionId: first, state: "stopped" });
+          return { thread: { status: { type: "idle", activeFlags: [] }, updatedAt: 1 } };
+        };
+        daemon.handlers["thread/resume"] = (p) => {
+          if (p.threadId === second) recordSession({ bot: BOT, backend: "codex", threadId: secondId, sessionId: second, state: "stopped" });
+          return { thread: { status: { type: "idle", activeFlags: [] } } };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await until(() => daemon.callsOf("thread/archive").some((p) => p.threadId === second), "the second let go of again", async () => {
+          await timers.advance(SYNC_MS);
+          await tick();
+        });
+        assert.ok(!daemon.callsOf("thread/resume").some((p) => p.threadId === first), "the first is not loaded");
+        assert.ok(!daemon.callsOf("thread/archive").some((p) => p.threadId === first));
+        stream.stop();
+      }),
+    );
+  });
+
+  it("an idle status the daemon sends while the resume is answered is not overwritten by the resume's older one", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(15);
+        seed(15, "busy");
+        daemon.handlers["thread/resume"] = (_p, conn) => {
+          conn.send({ method: "thread/status/changed", params: { threadId: session, status: { type: "idle" } } });
+          return { thread: { status: { type: "active", activeFlags: [] } } };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        stream.start();
+        await until(() => stream.connected && daemon.callsOf("thread/resume").length === 1, "followed", step);
+        daemon.notify("turn/completed", { threadId: session, turn: { id: "turn-1", status: "completed", items: [], completedAt: 1_793_268_000 } });
+        await until(() => daemon.callsOf("thread/unsubscribe").length === 1, "unfollowed once its turn ended", step);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a deferred release handed back while it is under way keeps the thread", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        thread.status = { type: "active", activeFlags: [] };
+        const threadId = seed(11, "idle");
+        assert.equal((await takeover(threadId)).release.pending, true);
+        thread.status = { type: "idle", activeFlags: [] };
+        // Handed back while the watcher's release reads the thread's goal.
+        daemon.handlers["thread/goal/get"] = () => {
+          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          return { goal: null };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await until(() => daemon.callsOf("thread/goal/get").length > 0, "the release under way", async () => {
+          await timers.advance(SYNC_MS);
+          await tick();
+        });
+        for (let i = 0; i < 4; i++) {
+          await timers.advance(SYNC_MS);
+          await tick();
+        }
+        assert.equal(daemon.callsOf("thread/archive").length, 0);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a takeover handed back while its release is under way keeps the thread", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(16, "idle");
+        daemon.handlers["thread/goal/get"] = () => {
+          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          return { goal: null };
+        };
+        const out = await takeover(threadId);
+        assert.equal(out.release.released, false);
+        assert.equal(out.release.reason, "handed-back");
+        assert.equal(daemon.callsOf("thread/archive").length, 0);
+      }),
+    );
+  });
+
+  it("a stopped session is stopped at once, and a catch-up still under way reports nothing into it", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(17);
+        const threadId = seed(17, "busy");
+        const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        assert.equal(out.stopped, true);
+        assert.equal(findSession(threadId).state, "stopped", "before the watcher drains anything");
+        const late = turnsEvents(session, [{ id: "turn-9", status: "completed", startedAt: 1_793_268_000, completedAt: 1_793_268_010, items: [{ type: "userMessage", id: "u9", clientId: null, content: [{ type: "text", text: "late" }] }] }], () => false);
+        assert.equal(report(late), 0);
+        ingestHookEvents("codex");
+        assert.equal(findSession(threadId).state, "stopped");
+      }),
+    );
+  });
+
+  it("stop says so when the thread was archived to let go of it but not unarchived again", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(12, "idle");
+        daemon.handlers["thread/unarchive"] = () => {
+          throw new Error("disk full");
+        };
+        const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        assert.equal(out.stopped, true);
+        assert.equal(out.released, false);
+        assert.match(out.releaseError, /did not unarchive it/);
+      }),
+    );
+  });
+
+  it("stop lets the daemon go of the thread, so it can be opened in the app straight away", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(8, "idle");
+        const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        assert.equal(out.stopped, true);
+        assert.equal(out.released, true);
+        assert.deepEqual(daemon.callsOf("thread/archive"), [{ threadId: codexUuid(8) }]);
+        assert.deepEqual(daemon.callsOf("thread/unarchive"), [{ threadId: codexUuid(8) }]);
+      }),
+    );
   });
 });

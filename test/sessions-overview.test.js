@@ -117,6 +117,35 @@ describe("listSessionOverview", () => {
     }
   });
 
+  it("adds the link that opens a session in the backend's app, only an app's own link (never a web or script one)", async () => {
+    const home = seedHome({
+      bots: { CoreBot: BOT_ENTRY },
+      logs: { CoreBot: ["fake-1", "fake-2", "fake-3"].map((threadId) => ({ threadId, backend: "fakecli", title: threadId })) },
+    });
+    const remove = registerBackend(
+      fakeBackend("fakecli", {
+        threads: [
+          { id: "fake-1", open: "fakecli attach fake-1", appLink: "fakeapp://threads/fake-1" },
+          { id: "fake-2", appLink: "https://example.com/threads/fake-2" },
+          { id: "fake-3", appLink: "javascript://alert(1)" },
+        ],
+      }),
+    );
+    try {
+      await withHome(home, async () => {
+        const { rows } = await listSessionOverview({});
+        const byId = Object.fromEntries(rows.map((r) => [r.threadId, r]));
+        assert.equal(byId["fake-1"].appLink, "fakeapp://threads/fake-1");
+        assert.equal(byId["fake-1"].open, "fakecli attach fake-1");
+        assert.equal("appLink" in byId["fake-2"], false);
+        assert.equal("appLink" in byId["fake-3"], false);
+      });
+    } finally {
+      remove();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to the logged title, worktree and branch when the backend has no live match", async () => {
     const home = seedHome({
       bots: { CoreBot: BOT_ENTRY },

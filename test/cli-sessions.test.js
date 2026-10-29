@@ -99,7 +99,12 @@ async function webhook() {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      posts.push(JSON.parse(body));
+      // A delivery cut short (the machine slow, the test over) is no wake.
+      try {
+        posts.push(JSON.parse(body));
+      } catch {
+        res.statusCode = 400;
+      }
       res.end("{}");
     });
   });
