@@ -191,6 +191,54 @@ describe("GET /api/threads: the Active Sessions and Settled Sessions tabs", () =
     assert.equal((await fetch(`${base}/api/threads?state=active`, { headers: { Cookie: "gd_session_1=x" } })).status, 403);
   });
 
+  it("finds a row by what it shows: a title or branch its backend has newer than the store's", async () => {
+    await start();
+    const read = seeded.deps.readLiveThreads;
+    // The actions were made with the seed's live read; a fresh set reads this one, where the app renamed the thread.
+    const actions = createSetupActions({}, {
+      ...seeded.deps,
+      readLiveThreads: async (names) => {
+        const out = await read(names);
+        out.get("t3")?.live.set(THREAD_ID, { id: THREAD_ID, title: "Renamed in the app", branch: "corebot/renamed", status: "idle" });
+        return out;
+      },
+    });
+    const found = await actions.listThreads({ state: "active", q: "renamed app" });
+    assert.deepEqual(found.threads.map((t) => [t.threadId, t.title]), [[THREAD_ID, "Renamed in the app"]]);
+    assert.deepEqual((await actions.listThreads({ state: "active", q: "corebot/renamed" })).threads.map((t) => t.threadId), [THREAD_ID]);
+    assert.deepEqual((await actions.listThreads({ state: "active", q: "login flow" })).threads.map((t) => t.threadId), [THREAD_ID], "the stored title still finds it");
+  });
+
+  it("a live read slower than LIVE_TTL_MS is shared, not started again by every request meanwhile", async () => {
+    seeded = seed(dir);
+    clock = fakeClock(Date.parse("2026-10-30T09:00:00Z"));
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const calls = [];
+    const actions = createSetupActions({}, {
+      ...seeded.deps,
+      now: clock.now,
+      readLiveThreads: async (names) => {
+        calls.push(names.length);
+        await gate;
+        return new Map();
+      },
+    });
+    const first = actions.listThreads({ state: "active" });
+    clock.advance(LIVE_TTL_MS * 3);
+    const second = actions.listThreads({ state: "active", q: "login" });
+    clock.advance(LIVE_TTL_MS * 3);
+    const third = actions.listThreads({ state: "settled" });
+    release();
+    await Promise.all([first, second, third]);
+    assert.deepEqual(calls, [3], "one read while it was on its way");
+    await actions.listThreads({ state: "active" });
+    assert.deepEqual(calls, [3], "fresh for LIVE_TTL_MS from when it finished");
+    clock.advance(LIVE_TTL_MS);
+    await actions.listThreads({ state: "active" });
+    assert.equal(calls.length, 2, "read again once that has passed");
+  });
+
   it("a bot's own setup page lists only that bot's threads, whatever bot it asks for", async () => {
     await start({ bot: OTHER_BOT_ID });
     assert.deepEqual(await ids(`?state=active&bot=${BOT_ID}`), [CODEX_THREAD]);
@@ -361,6 +409,7 @@ describe("the page's script: copying a thread ID", () => {
 function fakePage({ mode = "status", answer }) {
   const elements = new Map();
   const timers = [];
+  const intervals = [];
   const fetched = [];
   const written = [];
   const doc = {
@@ -426,7 +475,7 @@ function fakePage({ mode = "status", answer }) {
     },
     setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
     clearTimeout: (h) => { if (timers[h - 1]) timers[h - 1].fn = null; },
-    setInterval: () => 0,
+    setInterval: (fn) => (intervals.push(fn), intervals.length),
     now: () => Date.parse("2026-10-30T09:00:00Z"),
   };
   const flush = () => new Promise((r) => setImmediate(r));
@@ -436,6 +485,7 @@ function fakePage({ mode = "status", answer }) {
     fetched,
     written,
     timers,
+    poll() { for (const fn of intervals) fn(); },
     async settle() { for (let i = 0; i < 5; i++) await flush(); },
     tick() { for (const t of timers.splice(0)) t.fn?.(); },
   };
@@ -515,6 +565,43 @@ describe("the page's script: the whole page against a fake DOM", () => {
     assert.equal(attrs["data-tip"], "Copied");
     assert.ok(classes.has("is-copied"));
     assert.equal(page.el("announcer").textContent, "Thread ID copied");
+  });
+
+  it("a poll's answer doesn't redraw rows the keyboard moved into while it was on its way", async () => {
+    let hold = null;
+    const page = fakePage({ answer: (url) => (url.startsWith("/api/threads") && hold ? hold : answer(url)) });
+    runPage(page);
+    await page.settle();
+    const rowsBefore = page.el("threads-body").innerHTML;
+    let release;
+    hold = new Promise((r) => (release = r));
+    page.poll();
+    await page.settle();
+    page.env.document.activeElement = page.el("threads-body");
+    release({ ...threadsAnswer("/api/threads?state=active&q=changed"), counts: { active: 5, settled: 7 } });
+    await page.settle();
+    assert.equal(page.el("threads-body").innerHTML, rowsBefore, "the focused rows stay");
+    assert.equal(page.el("count-active").textContent, "5", "the counts still update");
+  });
+
+  it("Send test while a save is on its way doesn't drop the save's answer", async () => {
+    let releaseSave;
+    const saving = new Promise((r) => (releaseSave = r));
+    const page = fakePage({
+      mode: "setup",
+      answer: (url) => (url === "/api/save" ? saving : url === "/api/send-test" ? { ok: true, tested: { ok: true, message: "Delivered — HTTP 200" } } : answer(url)),
+    });
+    runPage(page);
+    page.el("key").value = "Bearer x";
+    page.el("setup").fire("submit");
+    page.el("test").fire("click");
+    await page.settle();
+    releaseSave({ ok: true, saved: { bot: BOT_ID, name: "CoreBot", urlHost: "hooks.example.com" } });
+    await page.settle();
+    assert.equal(page.el("setup").hidden, true, "the form gives way to Saved");
+    assert.equal(page.el("key").value, "", "the key is cleared");
+    assert.equal(page.el("done-bot").textContent, `CoreBot · ${BOT_ID}`);
+    assert.equal(page.el("test-result").textContent, "Delivered — HTTP 200", "the test's own answer shows too");
   });
 
   it("a bot's own page runs only the webhook form", async () => {
