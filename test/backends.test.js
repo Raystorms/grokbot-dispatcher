@@ -426,7 +426,8 @@ describe("commands and the watcher reach T3 only through the contract", () => {
    * Where moved modules lived before: the backend before lib/backend/, the wake, usage, worktree and
    * CLI modules before lib/wake/, lib/usage/, lib/worktree/ and lib/cli/, the watcher and its state
    * before lib/watcher/ and lib/state/, the env helper before it left lib/cli/ (lib/env.js), and T3's
-   * usage reads, usage-limit resume and pause delivery before they moved into lib/backend/t3/. Nothing
+   * usage reads, usage-limit resume and pause delivery before they moved into lib/backend/t3/, and the watcher's
+   * feeds before T3's stream moved into lib/backend/t3/shell-stream.js and the poll loop into lib/watcher/. Nothing
    * may come back there (no aliases).
    */
   const OLD_PATHS = [
@@ -441,6 +442,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "settings.js", "token-file.js", "notify-config.js",
     "worktree/busy.js",
     "usage/limits.js", "usage/read.js", "usage/pause/dispatch-mode.js",
+    "watch-stream.js",
   ].map((m) => `lib/${m}`);
 
   it("moved modules live only at their new paths (none at their old paths)", () => {
@@ -554,13 +556,20 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     }
   });
 
-  /** Backend-neutral modules besides the CLI and the watcher process: the setup page, the webhook config, the wake, usage, the watcher core. */
+  /**
+   * Backend-neutral modules besides the CLI and the watcher process: the setup page, the webhook config, the wake,
+   * usage, the watcher core and its poll loop, and the pieces every CLI backend shares (lib/sessions/, the session registry).
+   */
   const neutralFiles = () =>
-    libFiles().filter((f) => ["lib/setup-ui/", "lib/wake/", "lib/usage/", "lib/watcher/core/"].some((d) => f.startsWith(d)) || f === "lib/state/notify-config.js");
+    libFiles().filter(
+      (f) =>
+        ["lib/setup-ui/", "lib/wake/", "lib/usage/", "lib/watcher/core/", "lib/sessions/"].some((d) => f.startsWith(d)) ||
+        ["lib/state/notify-config.js", "lib/state/session-registry.js", "lib/watcher/poll-loop.js"].includes(f),
+    );
 
   it("scans the neutral modules", () => {
     const files = neutralFiles();
-    for (const rel of ["lib/setup-ui/server.js", "lib/setup-ui/actions.js", "lib/state/notify-config.js", "lib/wake/result.js", "lib/wake/usage.js", "lib/usage/pause/controller.js", "lib/usage/pause/actions.js", "lib/watcher/core/index.js"]) {
+    for (const rel of ["lib/setup-ui/server.js", "lib/setup-ui/actions.js", "lib/state/notify-config.js", "lib/wake/result.js", "lib/wake/usage.js", "lib/usage/pause/controller.js", "lib/usage/pause/actions.js", "lib/watcher/core/index.js", "lib/watcher/poll-loop.js", "lib/sessions/session-feed.js", "lib/sessions/hook-events.js", "lib/state/session-registry.js"]) {
       assert.ok(files.includes(rel), rel);
     }
   });
