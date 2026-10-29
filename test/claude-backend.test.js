@@ -22,6 +22,7 @@ import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } f
 import { claudeBackend } from "../lib/backend/claude/backend.js";
 import { findSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { readSentLog, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
+import { updateTakeover } from "../lib/state/takeover-store.js";
 import { HOOK_EVENTS, claimHookEvents, promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 
 const FIX = fileURLToPath(new URL("./fixtures/claude-2.1.312/", import.meta.url));
@@ -361,6 +362,23 @@ describe("a follow-up", () => {
       };
       await assert.rejects(sendPrompt(BOT, THREAD, "Spawn", record, cli.deps), /spawn failed/);
       assert.deepEqual(readSentLog(BOT).threads[THREAD].messages, [promptDigest("Signal")]);
+    });
+  });
+
+  it("a send that waited for another one sends nothing if the user took the session meanwhile", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "stopped" });
+      const cli = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null } });
+      const run = cli.deps.run;
+      cli.deps.run = async (args, opts) => {
+        // While the first send is in, the user takes the session over.
+        if (args[0] === "--resume") updateTakeover(THREAD, () => ({ bot: BOT, state: "taken-over", at: T0 }));
+        return run(args, opts);
+      };
+      const [first, second] = await Promise.allSettled([sendPrompt(BOT, THREAD, "One", {}, cli.deps), sendPrompt(BOT, THREAD, "Two", {}, cli.deps)]);
+      assert.equal(first.status, "fulfilled");
+      assert.equal(second.reason?.code, "session-taken-over");
+      assert.deepEqual(cli.calls.filter((c) => c.args[0] === "--resume").map((c) => c.args.at(-1)), ["One"]);
     });
   });
 
