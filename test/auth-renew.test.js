@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,6 +19,7 @@ import {
   renewSharedToken,
 } from "../lib/backend/t3/renew.js";
 import { authed } from "../lib/backend/t3/backend.js";
+import { ensureSharedToken } from "../lib/backend/t3/auth.js";
 import { noteKeyAccepted, trackKeyUse } from "../lib/backend/t3/key-use.js";
 import { getShellSnapshot } from "../lib/backend/t3/client.js";
 import { fetchWebSocketTicket } from "../lib/backend/t3/ws-rpc.js";
@@ -375,6 +376,199 @@ describe("renewSharedToken", () => {
     for (const key of [oldToken, newToken, thirdToken]) {
       for (const text of [onDisk, JSON.stringify(results), ...errors]) assert.ok(!text.includes(key.split(".")[0]), "a key leaked");
     }
+  });
+});
+
+describe("a key renewal cut short (crash or failed write at each step)", () => {
+  let dir;
+  let tokenPath;
+  let recordPath;
+  let now;
+  const oldToken = claimsToken({ sid: KEY_SESSION_ID, iat: T0 - 28 * DAY, exp: T0 + 2 * DAY });
+  const newToken = claimsToken({ sid: NEW_KEY_SESSION_ID, iat: T0, exp: T0 + 30 * DAY });
+  const thirdToken = claimsToken({ sid: THIRD_KEY_SESSION_ID, iat: T0, exp: T0 + 30 * DAY });
+  const NEW = { token: newToken, sessionId: NEW_KEY_SESSION_ID, expiresAt: T0 + 30 * DAY };
+  const THIRD = { token: thirdToken, sessionId: THIRD_KEY_SESSION_ID, expiresAt: T0 + 31 * DAY };
+  // A renewal's writes, in order: the record (rotation started), the record (new session known), the key
+  // file, the record (rotation done).
+  const WRITES = ["started", "minted", "key stored", "done"];
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "gd-renew-crash-"));
+    tokenPath = path.join(dir, "t3-shared.token");
+    recordPath = path.join(dir, "t3-shared.renew.json");
+    now = T0;
+    writeFileSync(tokenPath, `${oldToken}\n`);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const deps = (t3, cli, extra = {}) => ({ tokenPath, fetch: t3.fetch, serverRuntime: t3.serverRuntime, spawn: cli.spawn, now: () => now, ...extra });
+  const stored = () => readFileSync(tokenPath, "utf8").trim();
+  const files = () => Object.fromEntries([tokenPath, recordPath].map((f) => [f, existsSync(f) ? readFileSync(f, "utf8") : null]));
+
+  /**
+   * Run `run(deps)` as a process that dies at a point: right after its `afterWrite`th write to the key
+   * file or the record, or (`issuing.die`, called by the fake T3 CLI) while T3 is issuing the key. From then on it does nothing
+   * more (no request, no spawn, no write), and the files are left as they were at that moment.
+   */
+  async function crash(t3, cli, run, { afterWrite = null, issuing = null } = {}) {
+    let dead = false;
+    let left = null;
+    let writes = 0;
+    const die = () => {
+      dead = true;
+      left = files();
+    };
+    if (issuing) issuing.die = die;
+    const dying = deps(t3, cli, {
+      fetch: (...a) => (dead ? Promise.reject(new Error("dead")) : t3.fetch(...a)),
+      spawn: (...a) => {
+        if (dead) throw new Error("dead");
+        return cli.spawn(...a);
+      },
+      renameSync: (tmp, file) => {
+        if (dead) throw new Error("dead");
+        renameSync(tmp, file);
+        if (++writes === afterWrite) {
+          die();
+          throw new Error("dead");
+        }
+      },
+    });
+    await run(dying).catch(() => {});
+    assert.ok(dead, "it crashed");
+    for (const [file, text] of Object.entries(left)) {
+      if (text === null) rmSync(file, { force: true });
+      else writeFileSync(file, text);
+    }
+    for (const text of Object.values(left)) {
+      for (const key of [oldToken, newToken, thirdToken]) assert.ok(!String(text).includes(key.split(".")[0]) || text === `${key}\n`, "no key in the record");
+    }
+  }
+
+  const expiring = (d) => renewSharedToken({ reason: "expiring" }, d);
+
+  it("cut short while T3 issues the key: the old key stays in use, the next check says so and renews", async () => {
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken, thirdToken]) });
+    const issuing = {};
+    await crash(t3, fakeCli([NEW], { onIssue: () => issuing.die() }), expiring, { issuing });
+    assert.equal(stored(), oldToken);
+    now = T0 + RENEW_COOLDOWN_MS + 1;
+    const cli = fakeCli([THIRD]);
+    const r = await expiring(deps(t3, cli));
+    assert.equal(r.renewed, true);
+    assert.ok(r.warnings.some((w) => /cut short while T3 was issuing/.test(w)), r.warnings.join("\n"));
+    assert.equal(stored(), thirdToken);
+    assert.deepEqual(t3.revokes, [], "the key in use is never revoked");
+  });
+
+  for (const [i, step] of WRITES.entries()) {
+    it(`a crash right after the write "${step}" leaves a working key, and every session that isn't stored is revoked`, async () => {
+      const t3 = fakeT3({ accepted: new Set([oldToken, newToken, thirdToken]) });
+      await crash(t3, fakeCli([NEW]), expiring, { afterWrite: i + 1 });
+      const newStored = i >= 2;
+      assert.equal(stored(), newStored ? newToken : oldToken, "the file holds a working key");
+      assert.ok(t3.accepted.has(stored()));
+
+      // The next check (the watcher's at start, or its hourly one), once the cooldown is over.
+      now = T0 + RENEW_COOLDOWN_MS + 1;
+      const cli = fakeCli([THIRD]);
+      const r = await expiring(deps(t3, cli));
+      assert.equal(r.renewed, !newStored, "the old key is renewed only when the new one never got stored");
+      assert.equal(stored(), newStored ? newToken : thirdToken);
+      if (i === 2) assert.ok(r.warnings.some((w) => /cut short after the new key was stored/.test(w)));
+      if (i === 3) assert.equal(r.warnings, undefined, "it had finished: nothing to recover");
+
+      // Past every grace period: each session that is not the stored key is revoked once, with the stored key.
+      now += REVOKE_GRACE_MS + 1;
+      await expiring(deps(t3, cli));
+      now += 60 * 60_000;
+      await expiring(deps(t3, cli));
+      // A crash before the mint leaves no new session; one after it, a session that is revoked unless stored.
+      const notStored = i === 1 ? [NEW_KEY_SESSION_ID, KEY_SESSION_ID] : [KEY_SESSION_ID];
+      assert.deepEqual(t3.revokes.map((x) => x.sessionId).sort(), notStored.sort());
+      assert.ok(t3.revokes.every((x) => x.key === stored()));
+      assert.equal(issueCalls(cli.calls), newStored ? 0 : 1);
+    });
+  }
+
+  it("a crash after a refused key's replacement was stored: finished without revoking anything (the refused key is dead)", async () => {
+    const t3 = fakeT3({ accepted: new Set([newToken]) });
+    await crash(t3, fakeCli([NEW]), (d) => renewSharedToken({ reason: "refused", refusedToken: oldToken }, d), { afterWrite: 3 });
+    assert.equal(stored(), newToken);
+    now = T0 + REVOKE_GRACE_MS + 60_000;
+    const r = await expiring(deps(t3, fakeCli([])));
+    assert.ok(r.warnings.some((w) => /cut short after the new key was stored/.test(w)));
+    now += REVOKE_GRACE_MS + 1;
+    await expiring(deps(t3, fakeCli([])));
+    assert.deepEqual(t3.revokes, []);
+  });
+
+  it("`auth` finishes a renewal cut short too, and says so", async () => {
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken]) });
+    await crash(t3, fakeCli([NEW]), expiring, { afterWrite: 3 });
+    const r = await ensureSharedToken(deps(t3, fakeCli([])));
+    assert.equal(r.skipped, true);
+    assert.ok(r.warnings.some((w) => /cut short after the new key was stored/.test(w)));
+    now = T0 + REVOKE_GRACE_MS + 1;
+    await expiring(deps(t3, fakeCli([])));
+    assert.deepEqual(t3.revokes, [{ key: newToken, sessionId: KEY_SESSION_ID }]);
+  });
+
+  /** Deps whose write of `which` (the key file or the record) fails from its `nth` write on (nothing renamed). */
+  const failingWrite = (t3, cli, which, nth) => {
+    let n = 0;
+    return deps(t3, cli, {
+      renameSync: (tmp, file) => {
+        if (file === which && ++n >= nth) {
+          unlinkSync(tmp);
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        }
+        renameSync(tmp, file);
+      },
+    });
+  };
+
+  it("the record can't be saved once the new key is stored: the renewal still works (a warning), and the next check finishes it", async () => {
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken]) });
+    const r = await expiring(failingWrite(t3, fakeCli([NEW]), recordPath, 3));
+    assert.equal(r.renewed, true);
+    assert.equal(stored(), newToken);
+    assert.ok(r.warnings.some((w) => /saving the key renewal record failed/.test(w)));
+    now = T0 + 60_000;
+    const next = await expiring(deps(t3, fakeCli([])));
+    assert.ok(next.warnings.some((w) => /cut short after the new key was stored/.test(w)));
+    now += REVOKE_GRACE_MS + 1;
+    await expiring(deps(t3, fakeCli([])));
+    assert.deepEqual(t3.revokes, [{ key: newToken, sessionId: KEY_SESSION_ID }]);
+  });
+
+  it("the new session can't be recorded: nothing stored, and that session is revoked at once with its own key", async () => {
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken]) });
+    await assert.rejects(expiring(failingWrite(t3, fakeCli([NEW]), recordPath, 2)), (e) => e.code === "auth-renew-failed" && /ENOSPC/.test(e.message));
+    assert.equal(stored(), oldToken);
+    assert.deepEqual(t3.revokes, [{ key: newToken, sessionId: NEW_KEY_SESSION_ID }]);
+  });
+
+  it("the key file can't be written: the old key stays, and the new session is revoked by the next check", async () => {
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken, thirdToken]) });
+    await assert.rejects(expiring(failingWrite(t3, fakeCli([NEW]), tokenPath, 1)), (e) => e.code === "auth-renew-failed" && /ENOSPC/.test(e.message));
+    assert.equal(stored(), oldToken);
+    assert.equal(readRenewRecord({ tokenPath }).rotation, undefined, "nothing left to finish");
+    // The old key is still due (2 days left): once the cooldown is over the next check mints again, and the
+    // check after it revokes the session that was never stored.
+    now = T0 + RENEW_COOLDOWN_MS + 1;
+    const cli = fakeCli([THIRD]);
+    await expiring(deps(t3, cli));
+    await expiring(deps(t3, cli));
+    assert.deepEqual(t3.revokes, [{ key: thirdToken, sessionId: NEW_KEY_SESSION_ID }]);
+  });
+
+  it("the record can't be saved before the mint: nothing is minted", async () => {
+    const t3 = fakeT3({ accepted: new Set([oldToken, newToken]) });
+    const cli = fakeCli([NEW]);
+    await assert.rejects(expiring(failingWrite(t3, cli, recordPath, 1)), (e) => e.code === "auth-renew-failed" && /no key was minted/.test(e.message));
+    assert.equal(cli.calls.length, 0);
+    assert.equal(stored(), oldToken);
   });
 });
 

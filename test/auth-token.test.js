@@ -283,6 +283,7 @@ describe("ensureSharedToken (auth)", () => {
           spawn: slowSpawn,
           platform: "linux",
           timeoutMs: 1,
+          killGraceMs: 1,
           killProcess: (pid, sig) => killed.push([pid, sig]),
           ...fakeT3([]),
         }),
@@ -291,6 +292,8 @@ describe("ensureSharedToken (auth)", () => {
     );
     assert.ok(killed.length > 0, "killProcess must have been called on timeout");
     assert.deepEqual(killed[0], [-999, "SIGTERM"], "must kill the process group, not just the launcher");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(killed[1], [-999, "SIGKILL"], "a group that ignores SIGTERM is killed after the grace period");
   });
 
   it("reuses the shared key when it verifies: nothing minted, no per-bot key sent", async () => {

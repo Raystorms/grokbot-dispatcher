@@ -117,6 +117,17 @@ describe("json store", () => {
     assert.throws(() => writeAtomic(file, "2", { renameSync: () => { throw Object.assign(new Error("nope"), { code: "ENOSPC" }); } }), /nope/);
     assert.deepEqual(readdirSync(dir), ["z.json"]);
   });
+
+  it("a durable write gives the same file (mode included) and leaves no temp file, also when it fails", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "k.token");
+    writeAtomic(file, "one\n", { durable: true, mode: 0o600 });
+    assert.equal(readFileSync(file, "utf8"), "one\n");
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.throws(() => writeAtomic(file, "two\n", { durable: true, renameSync: () => { throw Object.assign(new Error("nope"), { code: "ENOSPC" }); } }), /nope/);
+    assert.equal(readFileSync(file, "utf8"), "one\n");
+    assert.deepEqual(readdirSync(dir), ["k.token"]);
+  });
 });
 
 describe("readJsonSafe / writeJsonAtomic", () => {
