@@ -1,0 +1,6 @@
+note: woke session 5e550001 with its saved options (--name, --permission-mode, --settings, --model).
+backgrounded · 5e550001 · CoreBot-probe-one
+  claude agents             list sessions
+  claude attach 5e550001    open in this terminal
+  claude logs 5e550001      show recent output
+  claude stop 5e550001      stop this session

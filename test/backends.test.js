@@ -134,13 +134,13 @@ describe("backend selection", () => {
     assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: " T3 " } }), "t3");
     assert.equal(selectBackend({ env: {} }), t3Backend);
     assert.equal(openWorker({ bot: "grok", env: {} }).backend, "t3");
-    assert.deepEqual(knownBackends(), ["t3"]);
+    assert.deepEqual(knownBackends(), ["t3", "claude"]);
   });
 
   it("an unknown backend name fails clearly, naming the known ones", () => {
     assert.throws(
       () => openWorker({ env: { GROKBOT_DISPATCHER_BACKEND: "claude-direct" } }),
-      (e) => e.code === "unknown-backend" && /Unknown backend "claude-direct" \(known: t3\); check GROKBOT_DISPATCHER_BACKEND/.test(e.message),
+      (e) => e.code === "unknown-backend" && /Unknown backend "claude-direct" \(known: t3, claude\); check GROKBOT_DISPATCHER_BACKEND/.test(e.message),
     );
   });
 
@@ -153,7 +153,7 @@ describe("backend selection", () => {
     } finally {
       remove();
     }
-    assert.deepEqual(knownBackends(), ["t3"]);
+    assert.deepEqual(knownBackends(), ["t3", "claude"]);
   });
 });
 
@@ -232,7 +232,7 @@ describe("an unsupported capability", () => {
     assert.equal(out.code, 1);
     assert.equal(out.json.ok, false);
     assert.equal(out.json.code, "unknown-backend");
-    assert.match(out.json.error, /Unknown backend "nope" \(known: t3\)/);
+    assert.match(out.json.error, /Unknown backend "nope" \(known: t3, claude\)/);
   });
 });
 

@@ -1,0 +1,442 @@
+// The claude backend (Claude Code background sessions) against what the real CLI printed and wrote: the fixtures in
+// test/fixtures/claude-2.1.312/ were recorded from Claude Code 2.1.312 (see its README). The CLI itself is faked
+// in process here: a `run` that answers as `claude --bg`, `--resume … --bg`, `stop` and `rm` did, and a
+// `listAgents` that answers as `claude agents --json` did.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { CLAUDE_COPY_UUID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
+import { withHome } from "./cli-env.js";
+import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
+import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
+import { launchSession, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
+import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
+import { reconcileEvents } from "../lib/backend/claude/reconcile.js";
+import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
+import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
+import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
+import { claudeBackend } from "../lib/backend/claude/backend.js";
+import { findSession, recordSession } from "../lib/state/session-registry.js";
+import { readSentLog, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
+import { promptDigest } from "../lib/sessions/hook-events.js";
+import { HOOK_EVENTS } from "../lib/sessions/hook-events.js";
+
+const FIX = fileURLToPath(new URL("./fixtures/claude-2.1.312/", import.meta.url));
+const fixture = (name) => readFileSync(path.join(FIX, name), "utf8");
+const SHORT = CLAUDE_SESSION_UUID.slice(0, 8);
+const THREAD = threadIdFor(CLAUDE_SESSION_UUID);
+const BOT = "CoreBot";
+const T0 = "2026-10-29T09:00:00.000Z";
+
+/** A temp home with a worktree folder and, under ~/.claude, the recorded transcript as this session's. */
+function newHome({ transcript = true } = {}) {
+  const home = mkdtempSync(path.join(tmpdir(), "gd-claude-"));
+  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+  const worktree = path.join(home, "work", "app-wt-CoreBot-1");
+  mkdirSync(worktree, { recursive: true });
+  if (transcript) {
+    const dir = path.join(home, ".claude", "projects", projectDirName(worktree));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, `${CLAUDE_SESSION_UUID}.jsonl`), fixture("transcript.jsonl").replaceAll("session-0001", CLAUDE_SESSION_UUID));
+  }
+  return { home, worktree };
+}
+
+/** Run `fn` in a temp home, with no CLAUDE_CONFIG_DIR from the developer's environment. */
+async function inHome(opts, fn) {
+  const { home, worktree } = newHome(opts);
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  try {
+    return await withHome(home, () => fn({ home, worktree }));
+  } finally {
+    if (saved !== undefined) process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+}
+
+/**
+ * The CLI, faked from what it printed: `agent` is the session's `claude agents` entry (null: not listed yet).
+ * `copy`: the next resume starts a copy (as it does while the session's process still runs).
+ */
+function fakeCli({ agent = null, copy = false, untrusted = false } = {}) {
+  const calls = [];
+  const state = { agent, copy };
+  const run = async (args, opts = {}) => {
+    calls.push({ args, cwd: opts.cwd });
+    if (untrusted) return { code: 1, stdout: "", stderr: fixture("bg-untrusted.txt"), timedOut: false };
+    if (args[0] === "--bg") {
+      state.agent = { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", name: args[2], cwd: opts.cwd, state: "working", status: "busy", pid: 4242 };
+      return { code: 0, stdout: fixture("bg-launch.txt"), stderr: "" };
+    }
+    if (args[0] === "--resume") {
+      if (state.copy) return { code: 0, stdout: fixture("bg-copy.txt"), stderr: "" };
+      state.agent = { ...state.agent, pid: 4243, status: "busy", state: "working" };
+      return { code: 0, stdout: fixture("bg-resume.txt"), stderr: "" };
+    }
+    if (args[0] === "stop") {
+      if (args[1] === SHORT) state.agent = { ...state.agent, pid: null, status: null, state: "stopped" };
+      return { code: 0, stdout: `stopped ${args[1]}\n`, stderr: "" };
+    }
+    if (args[0] === "rm") return { code: 0, stdout: `removed ${args[1]}\n`, stderr: "" };
+    return { code: 1, stdout: "", stderr: `unexpected: ${args.join(" ")}` };
+  };
+  const listAgents = async () => (state.agent ? [state.agent] : []);
+  const deps = { run, listAgents, isPidAlive: () => false, afterExitMs: 0, settleMs: 50, pollMs: 1, graceMs: 0, drainMs: 0 };
+  return { calls, state, deps };
+}
+
+const spec = (worktree, extra = {}) => ({
+  title: "CoreBot · Fix tests",
+  modelSelection: { model: "haiku" },
+  runtimeMode: "auto",
+  workspace: { type: "worktree", path: worktree, branch: "fix/tests" },
+  prompt: "Fix the failing test",
+  attachments: [],
+  ...extra,
+});
+
+/** A session the bot launched, as the registry has it once launch recorded it. */
+function recorded(worktree, extra = {}) {
+  return recordSession({ bot: BOT, backend: "claude", threadId: THREAD, sessionId: CLAUDE_SESSION_UUID, name: "CoreBot-fix-tests", worktree, branch: "fix/tests", open: `claude attach ${SHORT}`, startedAt: T0, ...extra });
+}
+
+describe("what the CLI prints", () => {
+  it("reads claude agents --json, keeping known fields and skipping what isn't a session", () => {
+    const list = parseAgents(JSON.stringify([...JSON.parse(fixture("agents.json")), "junk", null, 7, { foo: 1 }]));
+    assert.equal(list.length, 2);
+    const [bg, interactive] = list;
+    assert.deepEqual(
+      { id: bg.id, sessionId: bg.sessionId, kind: bg.kind, state: bg.state, pid: bg.pid },
+      { id: "5e550001", sessionId: "session-0001", kind: "background", state: "stopped", pid: null },
+    );
+    assert.equal(agentActivity(bg), "stopped");
+    assert.equal(interactive.kind, "interactive");
+    assert.throws(() => parseAgents("{}"), /list/);
+    // The states the live session showed: working, waiting on a permission prompt (blocked), idle.
+    assert.equal(agentActivity({ pid: 1, status: "busy", state: "working" }), "busy");
+    assert.equal(agentActivity({ pid: 1, status: "waiting", state: "blocked", waitingFor: "permission prompt" }), "waiting");
+    assert.equal(agentActivity({ pid: 1, status: "idle", state: "done" }), "idle");
+  });
+
+  it("reads the short id from claude --bg, and tells a copy and a trust refusal apart", () => {
+    assert.deepEqual(parseBackgrounded(fixture("bg-launch.txt")), { shortId: "5e550001", name: "CoreBot-probe-one", copied: false });
+    assert.deepEqual(parseBackgrounded(fixture("bg-resume.txt")), { shortId: "5e550001", name: "CoreBot-probe-one", copied: false });
+    assert.deepEqual(parseBackgrounded(fixture("bg-copy.txt")), { shortId: "c0a70001", name: null, copied: true });
+    assert.equal(isTrustRefusal(fixture("bg-untrusted.txt")), true);
+    assert.equal(isTrustRefusal(fixture("bg-launch.txt")), false);
+  });
+
+  it("drops the inherited CLAUDE* variables, but keeps the user's config folder", () => {
+    const env = claudeEnv({ PATH: "/usr/bin", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "x", claude_pid: "9", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd" });
+    assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd" });
+  });
+});
+
+describe("the session's transcript", () => {
+  it("follows the newest branch, across a compaction, with tool steps as titles only", async () => {
+    await inHome({}, ({ worktree }) => {
+      const { items, compactedAt } = readTranscript({ sessionId: CLAUDE_SESSION_UUID, cwd: worktree, steps: true });
+      const shown = items.map((i) => `${i.kind}:${i.text ?? i.title}`);
+      assert.deepEqual(shown, [
+        "user:Reply with exactly: PONG-1",
+        "assistant:PONG-1",
+        "user:Reply with exactly: PONG-2",
+        "assistant:PONG-2",
+        'user:Use the Bash tool to run exactly this command: node -e "console.log(41+1)" and then tell me the output.',
+        'step:Bash: node -e "console.log(41+1)"',
+        "assistant:The output is **42**.",
+        "user:Reply with exactly: TYPED-BY-USER",
+        "assistant:TYPED-BY-USER",
+        "step:Context compacted",
+        "user:Reply with exactly: BRANCH-A",
+        "assistant:No response requested.",
+        "user:Reply with exactly: BRANCH-B",
+        "assistant:BRANCH-B",
+      ]);
+      // The other writer's reply hangs off the same parent on a branch that is not the newest.
+      assert.ok(fixture("transcript.jsonl").includes('"text":"BRANCH-A"'));
+      assert.equal(items.some((i) => i.text === "BRANCH-A"), false);
+      // The tool's output (42) is never an item of its own; the compaction summary and the CLI's own lines aren't messages.
+      assert.equal(items.some((i) => /^42$|Compacted|continued from a previous/.test(i.text ?? "")), false);
+      assert.match(compactedAt, /^2026-10-29T09:07/);
+    });
+  });
+
+  it("skips lines it can't read, redacts secrets and reads only the file's tail", async () => {
+    await inHome({}, ({ home, worktree }) => {
+      const file = transcriptPath({ sessionId: CLAUDE_SESSION_UUID, cwd: worktree });
+      const lines = readFileSync(file, "utf8").trim().split("\n");
+      const last = JSON.parse(lines.filter((l) => l.includes('"type":"user"') && l.includes("BRANCH-B"))[0]);
+      const leaked = { ...last, uuid: "uuid-9001", parentUuid: JSON.parse(lines.filter((l) => l.includes('"text":"BRANCH-B"'))[0]).uuid, message: { role: "user", content: "use key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA now" } };
+      // A huge line before the session's lines, half cut by the tail read, and junk among them.
+      const padded = `${"x".repeat(TRANSCRIPT_TAIL_MAX)}\n${lines.join("\n")}\nnot json\n{"type":"brand-new-kind","uuid":"u"}\n${JSON.stringify(leaked)}\n`;
+      writeFileSync(file, padded);
+      const { items } = readTranscript({ sessionId: CLAUDE_SESSION_UUID, cwd: worktree });
+      const newest = items.at(-1);
+      assert.equal(newest.kind, "user");
+      assert.doesNotMatch(newest.text, /sk-ant-api03-A{10}/);
+      assert.ok(items.length > 5);
+      assert.ok(home);
+    });
+  });
+
+  it("is found by the session id only, never a path, and searched for when the folder name isn't the expected one", async () => {
+    await inHome({}, ({ worktree }) => {
+      assert.equal(transcriptPath({ sessionId: "../../etc/passwd", cwd: worktree }), null);
+      const found = transcriptPath({ sessionId: CLAUDE_SESSION_UUID, cwd: "/Users/me/somewhere/else" });
+      assert.ok(found?.endsWith(`${CLAUDE_SESSION_UUID}.jsonl`));
+      assert.equal(readTranscript({ sessionId: OTHER_CLAUDE_SESSION_UUID, cwd: worktree }), null);
+    });
+  });
+});
+
+describe("hooks installed for a session", () => {
+  it("run this grokbot-dispatcher's hook command for each event the watcher needs, without a shell", () => {
+    const settings = sessionSettings({ nodePath: "/usr/local/bin/node", binPath: "/Users/me/gd/bin/grokbot-dispatcher.mjs", home: "/Users/me/.grokbot-dispatcher" });
+    assert.deepEqual(settings.env, { GROKBOT_DISPATCHER_HOME: "/Users/me/.grokbot-dispatcher" });
+    assert.deepEqual(Object.keys(settings.hooks).sort(), ["PermissionRequest", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit"]);
+    for (const [event, kind] of Object.entries(HOOKS)) {
+      assert.ok(HOOK_EVENTS.includes(kind));
+      const [hook] = settings.hooks[event][0].hooks;
+      assert.equal(hook.type, "command");
+      assert.equal(hook.command, "/usr/local/bin/node");
+      assert.deepEqual(hook.args, ["/Users/me/gd/bin/grokbot-dispatcher.mjs", "hook", "--backend", "claude", "--event", kind]);
+    }
+    // Every Claude Code hook that reports one of those events in the recorded session is installed.
+    const fired = new Set(JSON.parse(fixture("hook-inputs.json")).map((h) => h.hook));
+    for (const event of ["UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"]) assert.ok(fired.has(event) && settings.hooks[event]);
+  });
+});
+
+describe("launch", () => {
+  it("starts a background session in the worktree, named after the bot and task, in a safe mode, and records it", async () => {
+    await inHome({}, async ({ worktree }) => {
+      const { calls, deps } = fakeCli();
+      const out = await launchSession(BOT, spec(worktree, { modelSelection: { model: "haiku", effort: "low" } }), deps);
+      assert.equal(calls.length, 1);
+      const { args, cwd } = calls[0];
+      assert.equal(cwd, worktree);
+      const flag = (name) => args[args.indexOf(name) + 1];
+      assert.equal(args[0], "--bg");
+      assert.equal(flag("--name"), "CoreBot-fix-tests");
+      assert.equal(flag("--model"), "haiku");
+      assert.equal(flag("--effort"), "low");
+      assert.equal(flag("--permission-mode"), "acceptEdits");
+      assert.ok(JSON.parse(flag("--settings")).hooks.Stop);
+      assert.deepEqual(args.slice(-2), ["--", "Fix the failing test"]);
+      assert.equal(args.some((a) => /dangerously|bypass|--session-id|--remote-control/.test(a)), false);
+      assert.equal(out.threadId, THREAD);
+      assert.deepEqual(out.session, { sessionId: CLAUDE_SESSION_UUID, id: SHORT, name: "CoreBot-fix-tests", open: `claude attach ${SHORT}`, list: "claude agents" });
+      const rec = findSession(THREAD);
+      assert.deepEqual([rec.bot, rec.backend, rec.sessionId, rec.worktree, rec.branch, rec.open, rec.state], [BOT, "claude", CLAUDE_SESSION_UUID, worktree, "fix/tests", `claude attach ${SHORT}`, "busy"]);
+      // The launch prompt is the bot's: its digest is in the sent log, so its hook event is never stepping in.
+      assert.ok(readSentLog(BOT).threads[THREAD].messages.includes(promptDigest("Fix the failing test")));
+      assert.equal(out.messageId, promptDigest("Fix the failing test"));
+    });
+  });
+
+  it("asks for approvals unless told to accept edits, adds Remote Control only when asked, never skips the prompts", async () => {
+    await inHome({}, async ({ worktree }) => {
+      const strict = fakeCli();
+      await launchSession(BOT, spec(worktree, { runtimeMode: "approval-required", remoteControl: true }), strict.deps);
+      const args = strict.calls[0].args;
+      assert.equal(args[args.indexOf("--permission-mode") + 1], "default");
+      assert.ok(args.indexOf("--remote-control") < args.indexOf("--"));
+      await assert.rejects(launchSession(BOT, spec(worktree, { runtimeMode: "full-access" }), fakeCli().deps), /never runs with runtime mode "full-access"/);
+      await assert.rejects(launchSession(BOT, spec(worktree, { attachments: [{ name: "a.png" }] }), fakeCli().deps), (e) => e.code === "unsupported-capability");
+    });
+  });
+
+  it("fails with what to run once when Claude Code was never allowed to work in the repository", async () => {
+    await inHome({}, async ({ worktree }) => {
+      await assert.rejects(launchSession(BOT, spec(worktree), fakeCli({ untrusted: true }).deps), (e) => {
+        assert.equal(e.code, "workspace-not-trusted");
+        assert.match(e.hint, /Run `claude` once in .* "Yes, I trust this folder"; trust covers the repository and all its worktrees/);
+        return true;
+      });
+      assert.equal(findSession(THREAD), null);
+    });
+  });
+
+  it("a local launch runs in the folder --project names, and refuses a branch switch", async () => {
+    await inHome({}, async ({ worktree }) => {
+      const { calls, deps } = fakeCli();
+      await launchSession(BOT, spec(worktree, { workspace: { type: "local" }, project: worktree }), deps);
+      assert.equal(calls[0].cwd, worktree);
+      await assert.rejects(launchSession(BOT, spec(worktree, { workspace: { type: "local", branch: "x" }, project: worktree }), fakeCli().deps), /takes no --branch/);
+      await assert.rejects(launchSession(BOT, spec(worktree, { workspace: { type: "local" } }), fakeCli().deps), /--local --project <folder>/);
+    });
+  });
+});
+
+describe("a follow-up", () => {
+  it("wakes a stopped session under its own id with no other flag, in its worktree", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "stopped" });
+      recordSentMessage(BOT, THREAD, promptDigest("Continue"));
+      const { calls, deps } = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null } });
+      const ids = [];
+      const out = await sendPrompt(BOT, THREAD, "Continue", { beforeDispatch: (id) => ids.push(id) }, deps);
+      assert.deepEqual(calls, [{ args: ["--resume", CLAUDE_SESSION_UUID, "--bg", "--", "Continue"], cwd: worktree }]);
+      // The second "Continue" the bot sends here: numbered, as the session will number it.
+      assert.deepEqual(ids, [`${promptDigest("Continue")}#2`]);
+      assert.deepEqual(out, { messageId: ids[0], resumed: true });
+    });
+  });
+
+  it("stops a live, idle session first (the documented way), then wakes it", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "idle" });
+      const { calls, deps } = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "done", status: "idle", pid: 4242 } });
+      const out = await sendPrompt(BOT, THREAD, "Next step", {}, deps);
+      assert.deepEqual(calls.map((c) => c.args.slice(0, 2)), [["stop", SHORT], ["--resume", CLAUDE_SESSION_UUID]]);
+      assert.equal(out.restarted, true);
+    });
+  });
+
+  it("is refused while a turn runs or the session waits on the user, and nothing reaches the session", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree);
+      for (const agent of [
+        { status: "busy", state: "working" },
+        { status: "waiting", state: "blocked", waitingFor: "permission prompt" },
+      ]) {
+        const { calls, deps } = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", pid: 4242, ...agent } });
+        const ids = [];
+        await assert.rejects(sendPrompt(BOT, THREAD, "More", { beforeDispatch: (id) => ids.push(id) }, deps), (e) => e.code === "session-busy");
+        assert.deepEqual([calls, ids], [[], []]);
+      }
+    });
+  });
+
+  it("stops and removes a copy the CLI started instead, and says nothing was sent", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "stopped" });
+      const { calls, deps } = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null }, copy: true });
+      await assert.rejects(sendPrompt(BOT, THREAD, "Next", {}, deps), /started a copy \(c0a70001\)/);
+      assert.deepEqual(calls.slice(1).map((c) => c.args), [["stop", "c0a70001"], ["rm", "c0a70001"]]);
+      assert.ok(CLAUDE_COPY_UUID.startsWith("c0a70001"));
+    });
+  });
+});
+
+describe("stop, wait and read", () => {
+  it("stop is claude stop on the short id; a stopped session is left as it is", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "idle" });
+      const live = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 } });
+      assert.deepEqual(await stopSession(THREAD, {}, live.deps), { stopped: true, sessionId: CLAUDE_SESSION_UUID });
+      assert.deepEqual(live.calls.map((c) => c.args), [["stop", SHORT]]);
+      const gone = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null } });
+      assert.equal((await stopSession(THREAD, { interrupt: true }, gone.deps)).stopped, false);
+      assert.deepEqual(gone.calls, []);
+    });
+  });
+
+  it("--wait returns once the turn is over, with its last message, or the approval it waits on", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "idle" });
+      const idle = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 } });
+      const turn = await waitForTurn(THREAD, { timeoutSec: 5 }, idle.deps);
+      assert.deepEqual([turn.state, turn.running, turn.lastAssistantMessage, turn.pendingApproval], ["idle", false, "BRANCH-B", null]);
+      const waiting = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "waiting", state: "blocked", waitingFor: "permission prompt", pid: 4242 } });
+      assert.equal((await waitForTurn(THREAD, { timeoutSec: 5 }, waiting.deps)).pendingApproval.type, "approval");
+    });
+  });
+
+  it("read shows the newest branch's messages since the last read, who wrote each, and what waits on the user", async () => {
+    await inHome({}, ({ worktree }) => {
+      const rec = recorded(worktree, { state: "waiting-approval" });
+      for (const text of ["Reply with exactly: PONG-1", "Reply with exactly: PONG-2"]) recordSentMessage(BOT, THREAD, promptDigest(text));
+      const agent = { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "waiting", state: "blocked", waitingFor: "permission prompt", pid: 4242 };
+      const first = buildSessionReadView(rec, agent, { sent: sentByThread(THREAD) });
+      const users = first.view.items.filter((i) => i.role === "user").map((i) => [i.text.replace("Reply with exactly: ", ""), i.from]);
+      assert.deepEqual(users.slice(0, 2), [["PONG-1", BOT], ["PONG-2", BOT]]);
+      assert.deepEqual(users.find(([t]) => t === "TYPED-BY-USER"), ["TYPED-BY-USER", "user"]);
+      assert.equal(first.view.state, "waiting");
+      assert.equal(first.view.waiting[0].type, "approval");
+      assert.equal(first.view.waiting[0].answerIn, `claude attach ${SHORT}`);
+      assert.equal(first.view.session.open, `claude attach ${SHORT}`);
+      const again = buildSessionReadView(rec, agent, { cursor: first.cursor, sent: sentByThread(THREAD) });
+      assert.deepEqual([again.view.mode, again.view.count], ["new", 0]);
+      const last = buildSessionReadView(rec, agent, { last: 1 });
+      assert.deepEqual(last.view.items, [{ role: "assistant", at: last.view.items[0].at, text: "BRANCH-B" }]);
+    });
+  });
+
+  it("read falls back to the last message the hooks reported when the transcript can't be read", async () => {
+    await inHome({ transcript: false }, ({ worktree }) => {
+      const rec = { ...recorded(worktree, { state: "idle" }), activity: { runStatus: "completed", messages: [{ runId: `${THREAD}:turn:1`, text: "All green.", at: T0 }] } };
+      const { view } = buildSessionReadView(rec, null, {});
+      assert.equal(view.fallback, true);
+      assert.deepEqual(view.items.map((i) => i.text), ["All green."]);
+      assert.equal(view.state, "completed");
+    });
+  });
+});
+
+describe("what claude agents shows that the hooks didn't", () => {
+  const rec = (extra) => ({ threadId: THREAD, bot: BOT, backend: "claude", sessionId: CLAUDE_SESSION_UUID, state: "busy", stateAt: T0, worktree: null, ...extra });
+  const later = Date.parse(T0) + 60_000;
+
+  it("ends a turn the user interrupted (no Stop hook) and a session whose process went away", () => {
+    const running = rec({ activity: { turn: 2, runStatus: "running", runStartedAt: T0 } });
+    assert.deepEqual(reconcileEvents([{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 1 }], { now: later, sessions: [running] }), [{ sessionId: CLAUDE_SESSION_UUID, event: "turn-ended" }]);
+    assert.deepEqual(reconcileEvents([], { now: later, sessions: [running] }), [{ sessionId: CLAUDE_SESSION_UUID, event: "session-ended" }]);
+    // A launch whose first prompt never got reported counts as one turn that ended.
+    assert.equal(reconcileEvents([{ sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 1 }], { now: later, sessions: [rec({})] })[0].event, "turn-ended");
+  });
+
+  it("leaves alone what agrees, what is already stopped, and what changed in the last 20 seconds", () => {
+    const busyAgent = [{ sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "busy", pid: 1 }];
+    assert.deepEqual(reconcileEvents(busyAgent, { now: later, sessions: [rec({ activity: { turn: 1, runStatus: "running" } })] }), []);
+    assert.deepEqual(reconcileEvents([], { now: later, sessions: [rec({ state: "stopped" })] }), []);
+    assert.deepEqual(reconcileEvents([], { now: Date.parse(T0) + 5_000, sessions: [rec({})] }), []);
+    const idleDone = rec({ state: "idle", activity: { turn: 3, runStatus: "completed" } });
+    assert.deepEqual(reconcileEvents([{ sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 1 }], { now: later, sessions: [idleDone] }), []);
+  });
+});
+
+describe("ids, models and worktrees", () => {
+  it("a thread id is claude-<session id>; a short id is the start of the session id", async () => {
+    await inHome({}, ({ worktree }) => {
+      assert.equal(ownsThreadId(THREAD), true);
+      assert.equal(ownsThreadId(`claude-${SHORT}`), false);
+      assert.equal(ownsThreadId("thread:project:a:b"), false);
+      recorded(worktree);
+      recordSession({ bot: "KitBot", backend: "claude", threadId: threadIdFor(OTHER_CLAUDE_SESSION_UUID), sessionId: OTHER_CLAUDE_SESSION_UUID });
+      assert.equal(resolveThreadId(SHORT, { bot: BOT }), THREAD);
+      assert.equal(resolveThreadId(`claude-${SHORT.toUpperCase()}`, { bot: BOT }), THREAD);
+      // "5e55" starts both: the bot's own session first.
+      assert.equal(resolveThreadId("5e55", { bot: BOT }), THREAD);
+      assert.throws(() => resolveThreadId("5e55", { bot: "GuideBot" }), (e) => e.code === "thread-id-ambiguous");
+      assert.throws(() => resolveThreadId("abc", { bot: BOT }), (e) => e.code === "no-thread-match");
+    });
+  });
+
+  it("models are Claude Code's aliases or ids; the model of a running session isn't changed from outside", async () => {
+    assert.deepEqual(validateModel({ model: "haiku", effort: "high" }).modelSelection, { instanceId: "claude", model: "haiku", effort: "high" });
+    assert.throws(() => validateModel({ model: "haiku", instanceId: "codex" }), /--instance must be left out/);
+    assert.throws(() => validateModel({ model: "a b" }), /not a Claude Code model/);
+    assert.throws(() => validateModel({ model: "haiku", effort: "ultra" }), /--effort/);
+    await assert.rejects(claudeBackend.models.set({}, {}), (e) => e.code === "unsupported-capability");
+    assert.equal(sessionName("CoreBot · Fix: the  flaky test!"), "CoreBot-fix-the-flaky-test");
+  });
+
+  it("a session that isn't settled holds its worktree; settling it frees it", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "idle" });
+      let busy = await resolveBusyWorktrees(BOT);
+      assert.equal(busy.heldPaths.size, 1);
+      assert.equal(busy.threadsChecked, true);
+      assert.deepEqual(await claudeBackend.organize.settle({}, THREAD), { settled: true });
+      busy = await resolveBusyWorktrees(BOT);
+      assert.equal(busy.heldPaths.size, 0);
+      assert.equal((await claudeBackend.threads.get({}, THREAD)).settled, true);
+      assert.deepEqual(await claudeBackend.organize.unsettle({}, THREAD), { settled: false });
+    });
+  });
+});
