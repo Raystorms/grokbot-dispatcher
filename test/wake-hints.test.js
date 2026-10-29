@@ -164,13 +164,14 @@ describe("wake hints: the result and request blocks", () => {
     assert.equal(sent({ status: "completed", result: r }).readReason, READ_REASONS.truncated);
   });
 
-  it("the hook command marks a cut message", async () => {
+  it("the hook command marks a cut message, also one redaction lengthened past the cap", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-hints-"));
     await withHome(home, () => {
       writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "Done." });
-      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "b".repeat(HOOK_MESSAGE_MAX + 50) });
+      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "word ".repeat(HOOK_MESSAGE_MAX / 4) });
+      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: `${"c ".repeat((HOOK_MESSAGE_MAX - 8) / 2)}token=x` });
       const events = claimHookEvents("claude").events;
-      assert.deepEqual(events.map((e) => e.messageTruncated ?? false), [false, true]);
+      assert.deepEqual(events.map((e) => e.messageTruncated ?? false), [false, true, true]);
     });
   });
 
@@ -181,10 +182,14 @@ describe("wake hints: the result and request blocks", () => {
     };
     const bot = approvalBlock({ projection, requestId: "req_1" });
     assert.equal(bot.needs, "bot");
+    assert.deepEqual(bot.decisions, ["accept", "acceptForSession", "decline", "cancel"], "as read lists them");
+    const offered = { ...projection, turnItems: [{ ...projection.turnItems[0], options: [{ decision: "accept" }, { decision: "decline" }] }] };
+    assert.deepEqual(approvalBlock({ projection: offered, requestId: "req_1" }).decisions, ["accept", "decline"]);
     assert.equal(bot.answerable, true);
     assert.equal("answerIn" in bot, false, "only for an approval the user answers");
     const user = approvalBlock({ projection, requestId: "req_1", answerable: false });
     assert.deepEqual([user.needs, user.answerable, user.answerIn], ["user", false, "claude attach 1a2b"]);
+    assert.equal("decisions" in user, false, "the bot gives none");
     const notResumable = { ...projection, runtimeRequests: [{ ...projection.runtimeRequests[0], responseCapability: { type: "not_resumable" } }] };
     assert.equal(approvalBlock({ projection: notResumable, requestId: "req_1" }).needs, "user");
     const long = { ...projection, turnItems: [{ type: "approval_request", requestId: "req_1", prompt: "x ".repeat(400) }] };
@@ -404,19 +409,16 @@ describe("approvals only the user can answer", () => {
     assert.deepEqual(t.posts.map((p) => [p.approval.needs, p.resend]), [["bot", undefined], ["bot", 1]]);
   });
 
-  it("a Claude Code session asked the same thing twice is one approval; a new ask after an answer is another", () => {
+  it("a Claude Code session's approvals each get their own id, even with the same text, and carry where to answer", () => {
     let rec = { threadId: "th_1", backend: "claude", state: "busy", open: "claude attach 1a2b", activity: { turn: 1, runStatus: "running", runStartedAt: T0 } };
-    const ask = (id, detail = "npm install left-pad") => (rec = applyHookEvent(rec, { id, event: "approval-requested", at: T1, approval: { kind: "command", detail } }));
+    const ask = (id, detail = "Edit src/app.js") => (rec = applyHookEvent(rec, { id, event: "approval-requested", at: T1, approval: { kind: "file-change", detail } }));
     ask("e1");
     const first = rec.activity.approval.id;
+    ask("e1");
+    assert.equal(rec.activity.approval.id, first, "one hook event applied twice is one request");
+    // Approved in the session, then the same file edited again before anything saw the turn go on: a new request.
     ask("e2");
-    assert.equal(rec.activity.approval.id, first, "the same pending request");
-    ask("e3", "rm -rf build");
-    assert.notEqual(rec.activity.approval.id, first, "a different request");
-    const second = rec.activity.approval.id;
-    rec = applyHookEvent(rec, { id: "e4", event: "approval-resolved", at: T1 });
-    ask("e5", "rm -rf build");
-    assert.notEqual(rec.activity.approval.id, second, "asked again after it was answered");
+    assert.notEqual(rec.activity.approval.id, first);
     assert.equal(sessionProjection(rec).runtimeRequests[0].answerIn, "claude attach 1a2b");
   });
 });
