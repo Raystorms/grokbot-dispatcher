@@ -254,6 +254,29 @@ describe("the Settled section when a write can't be made", () => {
   });
 });
 
+describe("the Settled section when its write fails after a thread came back", () => {
+  it("writes it on a later pass, so the file doesn't keep the thread as settled", async () => {
+    let fail = true;
+    const files = { settled: null };
+    const settled = { threads: { a: { bot: "CoreBot", settledAt: at(MIN), record: { bot: "CoreBot", key: "completed:run_a_1", status: "completed", at: T_DONE, outcome: "notified" } } } };
+    const s = setup({
+      settled,
+      onPersistSettled: (sec) => {
+        if (fail) return false;
+        files.settled = structuredClone(sec.threads);
+        return true;
+      },
+    });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.equal(s.state.threads.a.key, "completed:run_a_1", "back in the active state");
+    assert.equal(files.settled, null, "the section's file not written yet");
+    fail = false;
+    await s.pass();
+    assert.deepEqual(files.settled, {}, "written on a later pass with nothing else changing");
+  });
+});
+
 describe("a CLI session that is done", () => {
   const session = (o = {}) => ({
     threadId: "codex-th",
@@ -309,6 +332,25 @@ describe("the session registry", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("never drops the count of a text the bot sent, so a user's repeat of it is still told from the bot's", () => {
+    const digest = (n) => `sha256:${String(n).padStart(16, "b")}${"0".repeat(48)}`;
+    const key = (n) => digest(n).slice(7, 23);
+    let rec = { threadId: "th_1", bot: "CoreBot", backend: "codex", sessionId: "s_1", state: "idle", startedAt: T_DONE, stateAt: T_DONE };
+    // The bot sent text 0 (its sent log has `digest(0)`); then the user typed 600 other texts.
+    const botSent = () => new Set([key(0)]);
+    let i = 0;
+    const prompt = (n) => {
+      rec = applyHookEvent(rec, { id: `ev_${i++}`, event: "prompt-submitted", at: T_DONE, promptId: digest(n) }, { botSent });
+    };
+    prompt(0);
+    for (let n = 1; n <= SESSION_PROMPT_COUNTS_MAX + 100; n++) prompt(n);
+    assert.equal(rec.activity.promptCounts[key(0)], 1, "kept, although used longest ago");
+    assert.equal(Object.keys(rec.activity.promptCounts).length, SESSION_PROMPT_COUNTS_MAX);
+    // The user types text 0 now: `#2`, not the id of the bot's prompt.
+    prompt(0);
+    assert.equal(rec.activity.prompts.at(-1).id, `${digest(0)}#2`);
   });
 
   it("keeps the counts of the prompt texts used last, up to SESSION_PROMPT_COUNTS_MAX", () => {

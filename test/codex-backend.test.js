@@ -5,7 +5,7 @@
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
@@ -1417,6 +1417,41 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const reads = daemon.callsOf("thread/read").length;
         await run(timers, 5 * 60);
         assert.equal(daemon.callsOf("thread/read").length, reads, "never looked at again");
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a gone session is marked only once its end is in the inbox; a failed write is tried again", async () => {
+    if (process.platform === "win32") return;
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(25);
+        const threadId = seed(25, "busy");
+        writeHookEvent({ backend: "codex", event: "prompt-submitted", sessionId: session, prompt: "fix tests" });
+        ingestHookEvents("codex");
+        daemon.handlers["thread/read"] = ({ threadId: id }) => {
+          throw new Error(`thread not found: ${id}`);
+        };
+        // The hook inbox can't be written for now.
+        const inbox = hookInboxDir("codex");
+        mkdirSync(inbox, { recursive: true });
+        chmodSync(inbox, 0o500);
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        try {
+          stream.start();
+          await run(timers, 5);
+          assert.equal(findSession(threadId).goneAt, undefined, "not marked while its end couldn't be written");
+          assert.equal(findSession(threadId).activity.runStatus, "running");
+        } finally {
+          chmodSync(inbox, 0o700);
+        }
+        await run(timers, 35);
+        ingestHookEvents("codex");
+        const rec = findSession(threadId);
+        assert.ok(rec.goneAt);
+        assert.equal(rec.activity.runStatus, "interrupted");
         stream.stop();
       }),
     );
