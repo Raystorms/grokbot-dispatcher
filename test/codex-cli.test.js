@@ -100,8 +100,8 @@ describe("the codex backend through the CLI", () => {
     env = cliEnv(home, { GROKBOT_DISPATCHER_BACKEND: "codex", CODEX_HOME: daemon.home, GROKBOT_DISPATCHER_CODEX_BIN: path.join(root, "no-codex-here") });
   });
   after(async () => {
-    await daemon.close();
-    rmSync(root, { recursive: true, force: true });
+    await daemon?.close();
+    if (root) rmSync(root, { recursive: true, force: true });
   });
 
   it("launch refuses full access and a launch without a worktree, before it starts anything", async () => {

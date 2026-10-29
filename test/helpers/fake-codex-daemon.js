@@ -116,6 +116,15 @@ export async function startFakeDaemon({ handlers = {} } = {}) {
     sock.on("close", () => conns.delete(conn));
     sock.on("error", () => {});
   });
-  await new Promise((resolve) => server.listen(socketPath, resolve));
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, resolve);
+    });
+  } catch (e) {
+    // A sandbox that refuses Unix sockets (EPERM): nothing left behind.
+    rmSync(home, { recursive: true, force: true });
+    throw e;
+  }
   return daemon;
 }
