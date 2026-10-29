@@ -13,6 +13,7 @@ import { readNotifyState, readTrackedThreads, writeNotifyState } from "../lib/st
 import { notifyStatePath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { createLane, createLaneSet, ownThreads } from "../lib/watcher/lane.js";
+import { previousSeenAt, readLastWatcher, recordLastWatcher, seenByBackend } from "../lib/watcher/supervisor.js";
 import { run as runLaunch } from "../lib/cli/commands/launch.js";
 import { run as runFork } from "../lib/cli/commands/fork.js";
 import { run as runSettle } from "../lib/cli/commands/settle.js";
@@ -206,6 +207,15 @@ describe("thread ids route to the backend that owns them", () => {
     }
   });
 
+  it("a short id that may name a logged thread on a backend this build doesn't have is refused", async () => {
+    await withHome(makeHome({ CoreBot: [{ threadId: FAKE_FULL, backend: "fake" }, { threadId: `gone:${OTHER_THREAD_UUID}`, backend: "gone" }] }), async () => {
+      // The fake backend alone would match it, but the gone backend's thread can't be ruled out.
+      await assert.rejects(openThreadWorker(OTHER_THREAD_UUID.slice(0, 8), { bot: "CoreBot", name: "fake" }), (e) => e.code === "unknown-backend" && /give the full id/.test(e.message));
+      // The full id still reaches the fake backend.
+      assert.equal((await openThreadWorker(FAKE_FULL, { bot: "CoreBot", name: "fake" })).worker.backend, "fake");
+    });
+  });
+
   it("a record naming a backend this build doesn't have fails with unknown-backend", async () => {
     await withHome(makeHome({ CoreBot: [{ threadId: "gone_1", backend: "gone" }] }), async () => {
       await assert.rejects(openThreadWorker("gone_1", { bot: "CoreBot" }), (e) => e.code === "unknown-backend" && /"gone" backend/.test(e.message));
@@ -266,6 +276,11 @@ describe("threads --bot reads each thread's live state from its backend", () => 
         assert.equal(out.warnings.length, 1);
         assert.match(out.warnings[0], /"down" backend's threads could not be read/);
       });
+      // A bot with threads on another backend only: that backend's failure fails the command too.
+      await withHome(makeHome({ CoreBot: [{ threadId: "down_1", backend: "down" }] }), async () => {
+        process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
+        await assert.rejects(runThreads({ values: { bot: "CoreBot" } }), /down backend unreachable/);
+      });
       // A bot with threads on the selected backend only: its failure fails the command, as before.
       await withHome(makeHome({ CoreBot: [{ threadId: "down_1", backend: "down" }] }), async () => {
         process.env.GROKBOT_DISPATCHER_BACKEND = "down";
@@ -274,6 +289,31 @@ describe("threads --bot reads each thread's live state from its backend", () => 
     } finally {
       for (const remove of removers) remove();
     }
+  });
+});
+
+describe("a restarted watcher's lanes take only their own backend's last-seen times", () => {
+  const T1 = "2026-10-21T10:00:00.000Z";
+  const T2 = "2026-10-21T10:10:00.000Z";
+
+  it("a record that names no backend is t3's; one that does keeps it, and other lanes are under backends", () => {
+    const old = { pid: 1, lastPollAt: T2, backends: { fake: { lastPollAt: T1 } } };
+    assert.equal(previousSeenAt(seenByBackend(old, "t3")), T2);
+    assert.equal(previousSeenAt(seenByBackend(old, "fake")), T1);
+    // The fake backend was selected then: t3's times are not its.
+    const fakeSelected = { pid: 1, backend: "fake", lastPollAt: T1, backends: { t3: { lastPollAt: T2 } } };
+    assert.equal(previousSeenAt(seenByBackend(fakeSelected, "fake")), T1);
+    assert.equal(previousSeenAt(seenByBackend(fakeSelected, "t3")), T2);
+    assert.equal(seenByBackend(old, "beta"), null);
+    assert.equal(seenByBackend(null, "t3"), null);
+  });
+
+  it("watch.last.json keeps which backend its own fields are about", async () => {
+    const lastFile = path.join(mkdtempSync(path.join(tmpdir(), "gd-last-")), "watch.last.json");
+    recordLastWatcher({ pid: 7, backend: "fake", lastPollAt: T1, backends: { t3: { lastPollAt: T2, stream: "connected" } } }, { lastFile });
+    const last = readLastWatcher({ lastFile });
+    assert.equal(previousSeenAt(seenByBackend(last, "fake")), T1);
+    assert.equal(previousSeenAt(seenByBackend(last, "t3")), T2);
   });
 });
 
