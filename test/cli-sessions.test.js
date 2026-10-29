@@ -494,6 +494,48 @@ describe("a CLI session in the watcher", () => {
     });
   });
 
+  it("the user's turns while they have the session all land before a handback, so none comes out after it", async () => {
+    await withHome(newHome(), async () => {
+      launchSession(hook.url);
+      const { poll } = openLane(fake.backend);
+      cli.prompt(LAUNCH_PROMPT);
+      cli.turnEnded("Done.");
+      await poll();
+      await until(() => hook.posts.length === 1, "the first turn's end");
+      cli.prompt("let me try something");
+      await poll();
+      await until(() => hook.posts.length === 2, "the step-in wake");
+      // Two turns of the user's land in one drain while they have it.
+      cli.turnEnded("Tried.");
+      cli.prompt("and one more thing");
+      cli.turnEnded("Done too.");
+      ingestHookEvents(BACKEND);
+      assert.deepEqual([findSession(THREAD).activity.turn, findSession(THREAD).state], [3, "idle"], "all applied at once");
+      await runTakeover({ values: { bot: BOT, thread: THREAD }, flags: {}, positional: ["handback"] }, "handback");
+      await poll();
+      await poll();
+      assert.equal(readTakeovers().threads[THREAD], undefined, "not paused again");
+      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "user-stepped-in"]);
+    });
+  });
+
+  it("a repeat after many other prompts still gets its own id", async () => {
+    await withHome(newHome(), () => {
+      recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
+      recordSentMessage(BOT, THREAD, nextSentPromptId(BOT, THREAD, "continue"));
+      cli.prompt("continue");
+      for (let i = 0; i < 150; i++) cli.prompt(`other ${i}`);
+      while (ingestHookEvents(BACKEND).applied) {
+        /* drain it all */
+      }
+      cli.prompt("continue");
+      ingestHookEvents(BACKEND);
+      const prompts = findSession(THREAD).activity.prompts;
+      assert.equal(prompts.at(-1).id, `${promptDigest("continue")}#2`, "the user's repeat is not the bot's id");
+      assert.equal(nextSentPromptId(BOT, THREAD, "continue"), `${promptDigest("continue")}#3`);
+    });
+  });
+
   it("several turns ending between two looks each wake the bot", async () => {
     await withHome(newHome(), async () => {
       launchSession(hook.url);
