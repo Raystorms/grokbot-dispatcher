@@ -259,11 +259,11 @@ describe("the Codex read view", () => {
   it("tells the bot's messages from the user's by client id, and redacts secrets", () => {
     const bots = listed.flatMap((t) => t.items).find((i) => i.type === "userMessage" && /^gbd-/.test(i.clientId)).clientId;
     const turns = structuredClone(listed);
-    turns.at(-1).items.push({ type: "agentMessage", id: "msg_x", text: "token: ghp_abcdefghijklmnopqrstuvwxyz0123456789", phase: "final_answer" });
+    turns.at(-1).items.push({ type: "agentMessage", id: "msg_x", text: "password=Qw3rTy9UiOp2AsDfGh7JkL", phase: "final_answer" });
     const { view, cursor } = buildCodexReadView({ turns, rec, status: { state: "idle" }, sent: { messages: new Map([[bots, BOT]]) } });
     const users = view.items.filter((i) => i.role === "user");
     assert.ok(users.some((u) => u.from === BOT) && users.some((u) => u.from === "user"));
-    assert.doesNotMatch(JSON.stringify(view), /ghp_abcdef/);
+    assert.doesNotMatch(JSON.stringify(view), /Qw3rTy9UiOp2AsDfGh7JkL/);
     assert.equal(cursor.itemId, "msg_x");
     const again = buildCodexReadView({ turns, rec, status: {}, cursor, sent: { messages: new Map() } });
     assert.deepEqual(again.view.items, [], "nothing new since the position");
