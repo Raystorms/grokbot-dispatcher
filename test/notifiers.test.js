@@ -9,6 +9,7 @@ import { buildNotifyPayload, deriveNotifyState, wakeTitle } from "../lib/watcher
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
 import { toWake, WAKE_FORMAT_VERSION } from "../lib/wake/format.js";
+import { wakeHints, withHints } from "../lib/wake/hints.js";
 import { createWatcherCore, MAX_RESENDS, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
 import { runNotifyCommand } from "../lib/cli/commands/notify.js";
@@ -69,8 +70,8 @@ describe("wake format", () => {
     assert.equal(WAKE_FORMAT_VERSION, 1);
     const payload = { bot: "CoreBot", status: "completed" };
     const wake = toWake(payload);
-    assert.deepEqual(wake, { version: 1, payload });
-    assert.equal(wake.payload, payload, "the payload is not copied or changed");
+    assert.deepEqual(wake, { version: 1, payload: { ...payload, ...wakeHints(payload) } });
+    assert.deepEqual(payload, { bot: "CoreBot", status: "completed" }, "the caller's payload is not changed");
     assert.equal("version" in wake.payload, false);
   });
 });
@@ -84,7 +85,7 @@ describe("notifier contract", () => {
       assert.deepEqual(cfg.bots.Lead, { type: "fake-ok", target: "room-1" });
       const res = await deliverWake(cfg.bots.Lead, toWake({ status: "completed" }), noSleep);
       assert.deepEqual(res, { ok: true, status: 202, attempts: 1 });
-      assert.deepEqual(calls[0].wake, { version: 1, payload: { status: "completed" } });
+      assert.deepEqual(calls[0].wake, { version: 1, payload: { status: "completed", ...wakeHints({ status: "completed" }) } });
       assert.deepEqual(calls[0].config, { type: "fake-ok", target: "room-1" });
       assert.deepEqual(describeBotConfig("Lead", cfg.bots.Lead), { bot: "Lead", configured: true, target: "room-1" });
     } finally {
@@ -198,7 +199,8 @@ describe("default connector: grokbot", () => {
       usage: { at: "2026-10-21T07:01:00.000Z", self: null },
       resend: 2,
     };
-    const expectedBody = JSON.stringify(payload);
+    // The payload plus the hints every wake carries (lib/wake/hints.js).
+    const expectedBody = JSON.stringify(withHints(payload));
     const sends = [];
     const fetch = async (url, init) => (sends.push({ url, init }), { ok: true, status: 200 });
     // The watcher's path (a wake through the registry) and the old entry point give the same request.
@@ -212,7 +214,7 @@ describe("default connector: grokbot", () => {
       assert.ok(init.signal instanceof AbortSignal);
       assert.deepEqual(Object.keys(init).sort(), ["body", "headers", "method", "signal"]);
     }
-    assert.deepEqual(Object.keys(JSON.parse(sends[0].init.body)), ["bot", "threadId", "title", "projectId", "status", "reason", "at", "usage", "resend"]);
+    assert.deepEqual(Object.keys(JSON.parse(sends[0].init.body)), ["bot", "threadId", "title", "projectId", "status", "reason", "at", "usage", "resend", "readNeeded", "readReason", "next"]);
   });
 
   it("keeps the old retry rules: 408/429/5xx and network errors retried, other HTTP errors permanent", async () => {

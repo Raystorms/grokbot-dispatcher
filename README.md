@@ -60,10 +60,10 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Wake-ups through the watcher and webhooks**
 - The watcher posts to the bot's Grok Bot webhook routine when a thread completes, fails, is interrupted, asks a question, waits on an approval, hits a usage limit, or sits idle and unsettled for a day.
-- Each wake carries a short result (last message, PR links, branch, diff size) and the usage left on each account, so the bot often doesn't need to `read`.
+- Each wake carries the turn's result (its final message, PR links, branch, diff size), the questions or approval waiting, and the usage left on each account. `readNeeded` says whether the bot still has to `read` the thread (and why), and `next` hints at what to do (`pr-ready: review and merge`, `question: answer`, …).
 - A completed wake waits while work the turn waits on is still out (a delegated task, a background command the agent waits on, a pull-request watch for up to 10 minutes) or its background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
 - When you type into a bot's thread yourself, the bot is told once and its notifications pause until you hand the thread back.
-- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <id> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).
+- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself, a compaction the bot asked for, and a usage-limit stop or low-usage pause that resumes by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <id> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).
 - Unread questions and approvals are re-sent, and a restarted watcher catches up on what it missed.
 
 **Usage limits**
@@ -168,7 +168,8 @@ A few minutes later the watcher wakes the bot's routine:
   "bot": "<bot-id>", "threadId": "…", "title": "CoreBot · Review PR 42",
   "status": "completed", "reason": "completed",
   "result": { "lastMessage": { "text": "Two issues found: …" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
-  "usage": { "…": "usage left per account" }
+  "usage": { "…": "usage left per account" },
+  "readNeeded": false, "next": "pr-ready: review and merge"
 }
 ```
 
