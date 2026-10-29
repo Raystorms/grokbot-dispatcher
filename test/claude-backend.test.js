@@ -219,7 +219,8 @@ describe("the session's transcript", () => {
 describe("hooks installed for a session", () => {
   it("run this grokbot-dispatcher's hook command for each event the watcher needs, without a shell", () => {
     const settings = sessionSettings({ nodePath: "/usr/local/bin/node", binPath: "/Users/me/gd/bin/grokbot-dispatcher.mjs", home: "/Users/me/.grokbot-dispatcher" });
-    assert.deepEqual(settings.env, { GROKBOT_DISPATCHER_HOME: "/Users/me/.grokbot-dispatcher" });
+    // The data folder for the hooks, and the mark `merge` refuses to run under (a thread never merges its own PR).
+    assert.deepEqual(settings.env, { GROKBOT_DISPATCHER_HOME: "/Users/me/.grokbot-dispatcher", GROKBOT_DISPATCHER_THREAD: "claude" });
     assert.deepEqual(Object.keys(settings.hooks).sort(), ["PermissionRequest", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit"]);
     for (const [event, kind] of Object.entries(HOOKS)) {
       assert.ok(HOOK_EVENTS.includes(kind));

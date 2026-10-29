@@ -164,11 +164,17 @@ describe("buildWakeResult", () => {
 
   it("cuts by characters and bytes without splitting a surrogate pair", () => {
     assert.deepEqual(cutText("short"), { text: "short", truncated: false });
-    const emoji = "😀".repeat(5000); // 10000 UTF-16 units, 20000 bytes
+    // One letter, then pairs: the character cap falls inside a pair.
+    const emoji = `a${"😀".repeat(RESULT_TEXT_MAX / 2)}`;
     const c = cutText(emoji);
     assert.equal(c.truncated, true);
     assert.ok(Buffer.byteLength(c.text) <= RESULT_TEXT_MAX_BYTES);
     assert.ok(!/[\uD800-\uDBFF]$/.test(c.text));
+    // Past the byte guard (4 bytes a pair) with a cap that allows the characters.
+    const bytes = cutText("😀".repeat(RESULT_TEXT_MAX_BYTES / 4 + 10), Infinity);
+    assert.equal(bytes.truncated, true);
+    assert.ok(Buffer.byteLength(bytes.text) <= RESULT_TEXT_MAX_BYTES);
+    assert.ok(!/[\uD800-\uDBFF]$/.test(bytes.text));
   });
 
   it("PR links: thousands of distinct ones cost no more than the cap, order kept", () => {

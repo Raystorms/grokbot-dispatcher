@@ -9,7 +9,7 @@ import { createWatcherCore, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watc
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 import { toWake } from "../lib/wake/format.js";
 import { nextHint, READ_REASONS, wakeHints, withHints } from "../lib/wake/hints.js";
-import { approvalBlock, buildWakeResult, isCompactionRun, questionBlock } from "../lib/wake/result.js";
+import { approvalBlock, buildWakeResult, isCompactionRun, QUESTION_MAX, questionBlock } from "../lib/wake/result.js";
 import { applyHookEvent, sessionProjection } from "../lib/sessions/session-feed.js";
 import { claimHookEvents, HOOK_MESSAGE_MAX, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { CLAUDE_SESSION_UUID } from "./fixtures.js";
@@ -238,7 +238,7 @@ describe("wake hints: the result and request blocks", () => {
     assert.equal(block.questions[0].question.includes("abcdefghijklmnopqrstuvwxyz0123456789"), false, "no secret in the wake");
     assert.equal(block.partial, undefined);
     assert.deepEqual(questionBlock({ projection: null, requestId: "q1" }), { questions: [], partial: true });
-    const many = { ...projection, turnItems: [{ ...projection.turnItems[0], questions: Array.from({ length: 7 }, (_, i) => ({ question: `Q${i}?` })) }] };
+    const many = { ...projection, turnItems: [{ ...projection.turnItems[0], questions: Array.from({ length: QUESTION_MAX + 2 }, (_, i) => ({ question: `Q${i}?` })) }] };
     assert.equal(questionBlock({ projection: many, requestId: "q1" }).truncated, true);
   });
 
