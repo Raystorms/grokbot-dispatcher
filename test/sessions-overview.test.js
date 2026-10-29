@@ -275,6 +275,32 @@ describe("listSessionOverview", () => {
     }
   });
 
+  it("masks anything secret-shaped in the open command, worktree path or branch (titles are never redacted, see docs/standards.md)", async () => {
+    const home = seedHome({
+      bots: { CoreBot: BOT_ENTRY },
+      logs: { CoreBot: [{ threadId: "fake-1", backend: "fakecli", title: "token=example-secret in the title stays as is" }] },
+    });
+    const remove = registerBackend(
+      fakeBackend("fakecli", {
+        snapshot: { threads: [{ id: "fake-1", status: "idle", worktreePath: "/tmp/token=example-secret/project", branch: "feature/key=example-secret" }], archivedThreads: [] },
+        threads: [{ id: "fake-1", open: "fakecli attach --token=example-secret" }],
+      }),
+    );
+    try {
+      await withHome(home, async () => {
+        const { rows } = await listSessionOverview({});
+        const row = rows[0];
+        assert.equal(row.title, "token=example-secret in the title stays as is");
+        assert.ok(!row.open.includes("example-secret"), row.open);
+        assert.ok(!row.worktreePath.includes("example-secret"), row.worktreePath);
+        assert.ok(!row.branch.includes("example-secret"), row.branch);
+      });
+    } finally {
+      remove();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("sorts newest last activity first", async () => {
     const home = seedHome({
       bots: { CoreBot: BOT_ENTRY },
