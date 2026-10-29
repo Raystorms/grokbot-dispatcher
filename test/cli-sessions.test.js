@@ -12,14 +12,12 @@ import { fileURLToPath } from "node:url";
 import { CAPABILITIES, openWorker, registerBackend } from "../lib/backend/index.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
-import { appendThreadRecord } from "../lib/state/thread-log.js";
 import { recordSentMessage } from "../lib/state/sent-log.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { findSession, listSessions, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { claimHookEvents, HOOK_DRAIN_MAX, HOOK_EVENT_MAX_BYTES, HOOK_INBOX_MAX_FILES, promptDigest, UNMATCHED_EVENT_KEEP_MS, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { createSessionStream, ingestHookEvents, nextSentPromptId, sessionEvents, sessionRunOrdinal } from "../lib/sessions/session-feed.js";
 import { createLane } from "../lib/watcher/lane.js";
-import { readTrackedThreads } from "../lib/state/notify-state-store.js";
 import { assertBotMaySendInto } from "../lib/cli/thread-access.js";
 import { run as runSend } from "../lib/cli/commands/send.js";
 import { run as runCompact } from "../lib/cli/commands/compact.js";
@@ -27,6 +25,7 @@ import { run as runTakeover } from "../lib/cli/commands/takeover.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { fakeTimers } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -121,7 +120,7 @@ function newHome() {
 /** A bot that launched one CLI session (thread log, sent log with its launch prompt, registry), wakes to `url`. */
 function launchSession(url) {
   writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
-  appendThreadRecord(BOT, { threadId: THREAD, backend: BACKEND, title: "fix tests", createdAt: T0 });
+  upsertThread({ bot: BOT,  threadId: THREAD, backend: BACKEND, title: "fix tests", createdAt: T0 });
   recordSentMessage(BOT, THREAD, promptDigest(LAUNCH_PROMPT));
   recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, name: "CoreBot-fix-tests", worktree: "/Users/me/wt/fix", branch: "fix/tests", startedAt: T0 });
 }
@@ -134,7 +133,7 @@ function openLane(backend) {
     primary: false,
     status: {},
     report: () => {},
-    readTracked: () => readTrackedThreads(),
+    readTracked: () => trackedThreads(),
     lateStart: true,
     startedAt: T0,
     previousSeenAt: null,

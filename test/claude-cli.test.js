@@ -25,9 +25,8 @@ import { ingestHookEvents } from "../lib/sessions/session-feed.js";
 import { promptDigest } from "../lib/sessions/hook-events.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { recordSentMessage } from "../lib/state/sent-log.js";
-import { appendThreadRecord } from "../lib/state/thread-log.js";
-import { readTrackedThreads } from "../lib/state/notify-state-store.js";
 import { createLane } from "../lib/watcher/lane.js";
+import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -69,7 +68,7 @@ function openLane() {
     primary: false,
     status: {},
     report: () => {},
-    readTracked: () => readTrackedThreads(),
+    readTracked: () => trackedThreads(),
     lateStart: true,
     startedAt: T0,
     previousSeenAt: null,
@@ -103,7 +102,7 @@ describe("a Claude Code session's hooks in the watcher", () => {
     mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
     await withHome(home, async () => {
       writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url: hook.url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
-      appendThreadRecord(BOT, { threadId: THREAD, backend: "claude", title: "CoreBot · probe", createdAt: T0 });
+      upsertThread({ bot: BOT,  threadId: THREAD, backend: "claude", title: "CoreBot · probe", createdAt: T0 });
       recordSession({ bot: BOT, backend: "claude", threadId: THREAD, sessionId: CLAUDE_SESSION_UUID, name: "CoreBot-probe-one", worktree: "/Users/me/work/app-wt-CoreBot-1", branch: "feat/one", open: `claude attach ${SHORT}`, startedAt: T0 });
       // The three prompts the bot sent (launch, then two follow-ups); the fourth was typed in the attached session.
       for (const input of hookInputs().filter((h) => h.hook === "UserPromptSubmit").slice(0, 3)) recordSentMessage(BOT, THREAD, promptDigest(input.input.prompt));
@@ -141,7 +140,7 @@ describe("a turn that ends on an API error", () => {
     mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
     await withHome(home, async () => {
       writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url: hook.url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
-      appendThreadRecord(BOT, { threadId: THREAD, backend: "claude", title: "CoreBot · probe", createdAt: T0 });
+      upsertThread({ bot: BOT,  threadId: THREAD, backend: "claude", title: "CoreBot · probe", createdAt: T0 });
       recordSession({ bot: BOT, backend: "claude", threadId: THREAD, sessionId: CLAUDE_SESSION_UUID, name: "CoreBot-probe-one", startedAt: T0 });
       recordSentMessage(BOT, THREAD, promptDigest("Fix the build"));
       const { poll } = openLane();

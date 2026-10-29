@@ -1,18 +1,22 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   isThreadBlockingWorktreeReuse,
   resolveBusyWorktreePaths,
   worktreeHoldVerdict,
 } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
+/** The bot's threads (the bot is the file name's `<bot>.threads.json` part) into the thread store in the file's folder. */
 function writeThreadLog(file, threads) {
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, JSON.stringify({ threads }, null, 2));
+  const dir = join(file, "..");
+  mkdirSync(dir, { recursive: true });
+  const bot = basename(file).slice(0, -".threads.json".length);
+  for (const rec of threads) upsertThread({ ...rec, bot }, { dir });
 }
 
 describe("worktree busy resolution", () => {
@@ -25,7 +29,7 @@ describe("worktree busy resolution", () => {
     ]);
     const { heldPaths, threadsChecked, pathReasons } = await resolveBusyWorktreePaths("grok", {
       token: "tok",
-      threadLogFile: logFile,
+      dir,
       claimsFile: join(dir, "grok.worktree-claims.json"),
       // Neither is in T3's shell: the T3 one was deleted (frees its worktree), the other is not T3's at all.
       getShellSnapshot: async () => ({ threads: [], archivedThreads: [] }),
@@ -74,7 +78,7 @@ describe("worktree busy resolution", () => {
 
     const { busyPaths, t3Reachable } = await resolveBusyWorktreePaths("appbot", {
       token: "tok",
-      threadLogFile: logFile,
+      dir,
       claimsFile: join(dir, "appbot.worktree-claims.json"),
       getShellSnapshot: async () => ({
         threads: [{ id: "th_old", status: "completed", settledAt: "2026-10-01T00:00:00.000Z", settledOverride: "settled" }],
@@ -104,7 +108,7 @@ describe("worktree busy resolution", () => {
 
     const { busyPaths } = await resolveBusyWorktreePaths("grok", {
       token: "tok",
-      threadLogFile: logFile,
+      dir,
       claimsFile: join(dir, "grok.worktree-claims.json"),
       getShellSnapshot: async () => ({
         threads: [{ id: "th_live", status: "active" }],
@@ -138,7 +142,7 @@ describe("worktree busy resolution", () => {
 
     const { busyPaths, t3Reachable, warning } = await resolveBusyWorktreePaths("grok", {
       token: "tok",
-      threadLogFile: logFile,
+      dir,
       claimsFile: join(dir, "grok.worktree-claims.json"),
       getShellSnapshot: async () => {
         throw new Error("network down");
@@ -178,7 +182,7 @@ describe("worktree busy resolution", () => {
     const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const { busyPaths, pathReasons } = await resolveBusyWorktreePaths("grok", {
       token: "tok",
-      threadLogFile: join(dir, "grok.threads.json"),
+      dir,
       claimsFile: join(dir, "grok.worktree-claims.json"),
       shell: {
         threads: [
@@ -198,7 +202,7 @@ describe("worktree busy resolution", () => {
     writeThreadLog(logFile, [{ threadId: "gone", worktreePath: "C:\\dev\\repo-wt-grok-1" }]);
     const { busyPaths } = await resolveBusyWorktreePaths("grok", {
       token: "tok",
-      threadLogFile: logFile,
+      dir,
       claimsFile: join(dir, "grok.worktree-claims.json"),
       shell: { threads: [], archivedThreads: [] },
     });
@@ -212,7 +216,7 @@ describe("worktree busy resolution", () => {
     await assert.rejects(
       resolveBusyWorktreePaths("CoreBot", {
         token: "tok",
-        threadLogFile: join(dir, "CoreBot.threads.json"),
+        dir,
         claimsFile: join(dir, "CoreBot.worktree-claims.json"),
         getShellSnapshot: async () => { throw authErr; },
       }),
@@ -224,7 +228,7 @@ describe("worktree busy resolution", () => {
     const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const { t3Reachable, warning } = await resolveBusyWorktreePaths("CoreBot", {
       token: "tok",
-      threadLogFile: join(dir, "CoreBot.threads.json"),
+      dir,
       claimsFile: join(dir, "CoreBot.worktree-claims.json"),
       getShellSnapshot: async () => { throw new Error("connection refused"); },
     });

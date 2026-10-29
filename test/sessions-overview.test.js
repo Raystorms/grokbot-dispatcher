@@ -13,6 +13,7 @@ import { updateTakeover } from "../lib/state/takeover-store.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 import { setBotName } from "../lib/state/bots.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 /**
  * A backend whose `events.snapshot` and `threads.list` return what's given; `fail` throws from `connect`,
@@ -44,13 +45,13 @@ function fakeBackend(name, { snapshot = { threads: [], archivedThreads: [] }, th
   };
 }
 
-/** A temp home with notify.json's bots and each bot's thread log, under the test's isolated HOME. */
+/** A temp home with notify.json's bots and each bot's threads in the thread store, under the test's isolated HOME. */
 function seedHome({ bots = {}, logs = {} } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), "gd-sessions-overview-"));
   const dir = path.join(home, ".grokbot-dispatcher");
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots }));
-  for (const [bot, records] of Object.entries(logs)) writeFileSync(path.join(dir, `${bot}.threads.json`), JSON.stringify({ threads: records }));
+  for (const [bot, records] of Object.entries(logs)) for (const rec of records) upsertThread({ ...rec, bot }, { dir });
   return home;
 }
 

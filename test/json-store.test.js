@@ -7,13 +7,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readJsonSafe, updateJsonFile, withFileLock, writeAtomic, writeJsonAtomic } from "../lib/json-store.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
-import { readNotifyState, readTrackedThreads } from "../lib/state/notify-state-store.js";
+import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { readTakeovers } from "../lib/state/takeover-store.js";
 import { readActiveWorktreeClaims } from "../lib/state/worktree-claims.js";
 import { readWorktreeOptions } from "../lib/state/worktree-options.js";
 import { readSentLog } from "../lib/state/sent-log.js";
-import { readThreadLog } from "../lib/state/thread-log.js";
 import { readReadState } from "../lib/state/read-state-store.js";
+import { botThreads } from "../lib/state/thread-store.js";
 
 const LIB = (name) => pathToFileURL(path.join(import.meta.dirname, "..", "lib", name)).href;
 
@@ -28,24 +28,24 @@ function runNode(code, args) {
 }
 
 describe("json store", () => {
-  it("parallel grokbot-dispatcher processes lose no sent-log, thread-log or read-state record", { timeout: 60_000 }, async () => {
+  it("parallel grokbot-dispatcher processes lose no sent-log, thread-store or read-state record", { timeout: 60_000 }, async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const files = {
       sentLogFile: path.join(dir, "TestBot.sent.json"),
-      threadLogFile: path.join(dir, "TestBot.threads.json"),
+      dir,
       readStateFile: path.join(dir, "TestBot.read.json"),
     };
     const WRITERS = 16;
     const PER = 8;
     const code = `
       const { recordSentMessage } = await import(${JSON.stringify(LIB("state/sent-log.js"))});
-      const { appendThreadRecord } = await import(${JSON.stringify(LIB("state/thread-log.js"))});
+      const { upsertThread } = await import(${JSON.stringify(LIB("state/thread-store.js"))});
       const { saveReadCursor } = await import(${JSON.stringify(LIB("state/read-state-store.js"))});
       const [w, per, files] = [Number(process.argv[1]), Number(process.argv[2]), JSON.parse(process.argv[3])];
       for (let i = 0; i < per; i++) {
         const thread = "t" + (i % 2);
         recordSentMessage("TestBot", thread, "m-" + w + "-" + i, files);
-        appendThreadRecord("TestBot", { threadId: "th-" + w + "-" + i, title: "x" }, files);
+        upsertThread({ bot: "TestBot", threadId: "th-" + w + "-" + i, title: "x" }, files);
         saveReadCursor("TestBot", "r-" + w + "-" + i, { itemId: "i", position: i }, files);
       }`;
     await Promise.all(Array.from({ length: WRITERS }, (_, w) => runNode(code, [String(w), String(PER), JSON.stringify(files)])));
@@ -54,7 +54,7 @@ describe("json store", () => {
     const messages = [...(sent.t0?.messages ?? []), ...(sent.t1?.messages ?? [])];
     assert.equal(messages.length, WRITERS * PER, "every sent record kept");
     assert.equal(new Set(messages).size, WRITERS * PER);
-    assert.equal(readThreadLog("TestBot", files).length, WRITERS * PER, "every thread record kept");
+    assert.equal(botThreads("TestBot", files).length, WRITERS * PER, "every thread record kept");
     assert.equal(Object.keys(readReadState("TestBot", files).readAt).length, WRITERS * PER, "every read kept");
     assert.deepEqual(readdirSync(dir).filter((n) => /\.(lock|tmp)$/.test(n)), [], "no lock or temp files left");
   });
@@ -178,7 +178,6 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     const now = Date.parse("2026-01-01T00:00:00Z");
     const readers = {
       sentLog: [() => readSentLog("TestBot", { sentLogFile: file }), { threads: {} }],
-      threadLog: [() => readThreadLog("TestBot", { threadLogFile: file }), []],
       takeovers: [() => readTakeovers({ takeoverFile: file }), { threads: {} }],
       claims: [() => readActiveWorktreeClaims("TestBot", now, { claimsFile: file }), []],
       worktreeOptions: [() => readWorktreeOptions("TestBot", { worktreeOptionsFile: file }), {}],
@@ -210,9 +209,6 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     const at = "2026-01-01T00:00:00.000Z";
     writeJsonAtomic(file("sent.json"), { threads: { th_1: { messages: ["m1"] } } });
     assert.deepEqual(readSentLog("TestBot", { sentLogFile: file("sent.json") }), { threads: { th_1: { messages: ["m1"] } } });
-    writeJsonAtomic(file("threads.json"), { threads: [{ threadId: "th_1", title: "t", createdAt: at }] });
-    // A record written before records named their backend is the default backend's (t3).
-    assert.deepEqual(readThreadLog("TestBot", { threadLogFile: file("threads.json") }), [{ threadId: "th_1", title: "t", createdAt: at, backend: "t3" }]);
     writeJsonAtomic(file("takeover.json"), { threads: { th_1: { state: "paused" } } });
     assert.deepEqual(readTakeovers({ takeoverFile: file("takeover.json") }), { threads: { th_1: { state: "paused" } } });
     writeJsonAtomic(file("claims.json"), { claims: [{ path: "/w/a", claimedAt: at }] });
@@ -240,17 +236,5 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     assert.equal(state.createdAt, createdAt);
     assert.deepEqual(state.threads, { th_1: { status: "done" } });
     assert.deepEqual(state.finalWatch, ["th_1"]);
-  });
-
-  it("readTrackedThreads skips a damaged thread log and keeps the others", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, "CoreBot.threads.json"), "{oops", "utf8");
-    writeFileSync(path.join(dir, "GuideBot.threads.json"), "null", "utf8");
-    writeJsonAtomic(path.join(dir, "KitBot.threads.json"), { threads: [{ threadId: "th_1" }, { threadId: "th_2", pauseAt: 10 }] });
-    assert.deepEqual(readTrackedThreads({ botsDir: dir }), [
-      { bot: "KitBot", threadId: "th_1", backend: "t3" },
-      { bot: "KitBot", threadId: "th_2", backend: "t3", pauseAt: 10 },
-    ]);
   });
 });

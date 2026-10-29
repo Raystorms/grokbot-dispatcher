@@ -238,6 +238,6 @@ grokbot-dispatcher bot list
 grokbot-dispatcher bot migrate --name <old name> --id <bot-id>
 ```
 
-`bot list` shows the old names still to move (`legacy`). `bot migrate` stops the watcher for a moment, keeps a backup of every file it changes, moves the name's files, webhook entry, wake settings, sessions and pending wakes to the ID, keeps the name as your display name, and never prints the key. Your threads keep working. Run again, it changes nothing; if the ID already has data of its own it refuses and changes nothing (show the user its `hint`).
+`bot list` shows the old names still to move (`legacy`). `bot migrate` stops the watcher for a moment, keeps a backup of every file it changes, moves the name's files, threads, webhook entry, wake settings, sessions and pending wakes to the ID, keeps the name as your display name, and never prints the key. Your threads keep working. Run again, it changes nothing; if the ID already has data of its own it refuses and changes nothing (show the user its `hint`).
 
 Other bots on the same computer reuse this clone: each does step 3's sign-in (T3's `auth`; nothing extra for Claude Code or Codex), saves the skill (step 4), and does steps 5 to 7 for itself.

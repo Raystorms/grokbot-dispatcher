@@ -6,7 +6,7 @@ import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { applyHookEvent, sessionShellThread, SESSION_PROMPT_COUNTS_MAX } from "../lib/sessions/session-feed.js";
 import { findSession, markSessionArchived, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
-import { readSettledThreads, writeSettledThreads } from "../lib/state/settled-store.js";
+import { listThreads, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { threadCounts } from "../lib/watcher/supervisor.js";
 import { withHome } from "./cli-env.js";
 
@@ -219,6 +219,27 @@ describe("the Settled section when a write can't be made", () => {
     assert.deepEqual({ state: writes.state, settled: s.writes.settled }, before, "a successor's files are left alone");
     assert.ok(s.settled.threads.a, "still in the section");
     assert.equal(s.state.threads.a, undefined);
+  });
+
+  it("after a failed write the section is written again on the next pass, even when the thread was unsettled meanwhile (Codex review)", async () => {
+    let fail = true;
+    const s = setup({ onPersistSettled: () => !fail });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.equal(s.settled.threads.a, undefined);
+    const tries = s.writes.settled;
+    // Unsettled before the next pass: nothing moves, but the write that may have landed in part is made again, so the
+    // store follows what the watcher keeps (the thread Active).
+    fail = false;
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.ok(s.writes.settled > tries, "written again");
+    assert.equal(s.settled.threads.a, undefined);
+    const after = s.writes.settled;
+    await s.pass();
+    assert.equal(s.writes.settled, after, "and only until one lands");
   });
 
   it("a thread whose move into the section wasn't written stays active, with its record, and moves on a later pass", async () => {
@@ -437,16 +458,10 @@ describe("watch --status", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-settled-"));
     try {
       await withHome(home, () => {
-        writeSettledThreads({ threads: { th_2: { bot: "CoreBot", settledAt: T_DONE } } });
-        writeSettledThreads({ threads: { "codex-1": { bot: "CoreBot", settledAt: T_DONE }, "codex-gone": { bot: "CoreBot", settledAt: T_DONE } } }, { backend: "codex" });
-        const tracked = [
-          { bot: "CoreBot", threadId: "th_1", backend: "t3" },
-          { bot: "CoreBot", threadId: "th_2", backend: "t3" },
-          { bot: "CoreBot", threadId: "codex-1", backend: "codex" },
-          { bot: "CoreBot", threadId: "codex-2", backend: "codex" },
-        ];
-        assert.deepEqual(threadCounts({ readTracked: () => tracked }), { t3: { active: 1, settled: 1 }, codex: { active: 1, settled: 1 } });
-        assert.deepEqual(Object.keys(readSettledThreads({ backend: "codex" }).threads).sort(), ["codex-1", "codex-gone"]);
+        for (const [threadId, backend] of [["th_1", "t3"], ["th_2", "t3"], ["codex-1", "codex"], ["codex-2", "codex"]]) upsertThread({ bot: "CoreBot", threadId, backend });
+        assert.equal(settleThreads([{ threadId: "th_2", settledAt: T_DONE }, { threadId: "codex-1", settledAt: T_DONE }, { threadId: "codex-gone" }]), 2);
+        assert.deepEqual(threadCounts(), { t3: { active: 1, settled: 1 }, codex: { active: 1, settled: 1 } });
+        assert.deepEqual(listThreads({ backend: "codex", state: "settled" }).map((r) => r.threadId), ["codex-1"]);
       });
     } finally {
       rmSync(home, { recursive: true, force: true });

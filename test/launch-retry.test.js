@@ -21,9 +21,9 @@ import { planBotWorktree } from "../lib/worktree/plan.js";
 import { normalizePathNative, pathsEqual } from "../lib/worktree/paths.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
-import { readThreadLog } from "../lib/state/thread-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, BOT_TAG } from "./fixtures.js";
+import { botThreads, upsertThread } from "../lib/state/thread-store.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
@@ -419,7 +419,7 @@ describe("what holds a worktree", () => {
     return {
       token: "tok",
       claimsFile,
-      threadLogFile: path.join(dir, "threads.json"),
+      dir,
       getShellSnapshot: async () => ({ threads }),
     };
   }
@@ -448,7 +448,7 @@ describe("what holds a worktree", () => {
 
   it("without T3, every path this bot logged a thread on is held", async () => {
     const deps = setup([]);
-    writeFileSync(deps.threadLogFile, JSON.stringify({ threads: [{ threadId: "th_1", worktreePath: WT2 }] }));
+    upsertThread({ bot: "CoreBot", threadId: "th_1", worktreePath: WT2 }, deps);
     deps.getShellSnapshot = async () => {
       throw new Error("down");
     };
@@ -701,7 +701,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       // What was done to the branch: a new one at origin/main.
       const main = git(repo, "rev-parse", "origin/main");
       assert.deepEqual(out.json.checkout, { branch: "feature/x", base: "origin/main", baseSha: main, headSha: main, fastForwarded: false });
-      const records = readThreadLog(BOT_ID, { threadLogFile: path.join(home, ".grokbot-dispatcher", `${BOT_ID}.threads.json`) });
+      const records = botThreads(BOT_ID, { dir: path.join(home, ".grokbot-dispatcher") });
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
       server.close();
