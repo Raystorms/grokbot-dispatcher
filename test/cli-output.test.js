@@ -65,6 +65,7 @@ describe("failure codes", () => {
       "not-installed",
       "not-limited",
       "session-busy",
+      "session-in-use",
       "session-taken-over",
       "unknown-backend",
       "unsupported-capability",

@@ -49,7 +49,7 @@ function fakeBackend(name, groups, { connect } = {}) {
 describe("backend contract", () => {
   it("groups the worker side into named capabilities, each a fixed list of methods", () => {
     assert.deepEqual(Object.keys(CAPABILITIES), [
-      "auth", "health", "projects", "threads", "turns", "messages", "requests", "control",
+      "auth", "health", "projects", "threads", "turns", "messages", "requests", "control", "handoff",
       "models", "organize", "limits", "usage", "runs", "worktrees", "events",
     ]);
     for (const methods of Object.values(CAPABILITIES)) {
@@ -158,11 +158,13 @@ describe("backend selection", () => {
 });
 
 describe("the default t3 backend", () => {
-  it("supports every capability group, whole", () => {
+  it("supports every capability group, whole, except handoff (T3 holds nothing open for the user to take over)", () => {
     assert.equal(assertBackend(t3Backend), t3Backend);
-    assert.deepEqual(supportedCapabilities(t3Backend), Object.keys(CAPABILITIES));
+    const groups = Object.keys(CAPABILITIES).filter((g) => g !== "handoff");
+    assert.deepEqual(supportedCapabilities(t3Backend), groups);
     const worker = openWorker({ env: {} });
-    for (const group of Object.keys(CAPABILITIES)) assert.equal(worker.supports(group), true, group);
+    for (const group of groups) assert.equal(worker.supports(group), true, group);
+    assert.equal(worker.supports("handoff"), false);
   });
 
   it("translates a T3 shell thread into the neutral summary", () => {
