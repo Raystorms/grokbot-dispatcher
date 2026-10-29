@@ -250,7 +250,7 @@ describe("bot migrate", () => {
         withWatcherStopped: (fn) => withWatcherStopped((info) => (seen.push(info), fn(info)), { tryTakeSpawnLock: () => true, releaseSpawnLock: () => seen.push("released") }),
       });
       assert.equal(out.ok, true);
-      assert.deepEqual(seen, [{ watcherStopped: false }, "released"]);
+      assert.deepEqual(seen.map((x) => (typeof x === "object" ? { watcherStopped: x.watcherStopped, keepAlive: typeof x.keepAlive } : x)), [{ watcherStopped: false, keepAlive: "function" }, "released"]);
       assert.throws(() => withWatcherStopped(() => assert.fail("ran"), { tryTakeSpawnLock: () => false }), (e) => e.code === "watcher-starting");
     });
   });
@@ -278,6 +278,50 @@ describe("bot migrate", () => {
       assert.ok(!left.some((f) => f.startsWith("notify.json")), `no copy of notify.json left: ${left}`);
       assert.ok(existsSync(path.join(dir, "CoreBot.threads.json")), "nothing moved");
       assert.equal(findBotConfig(readNotifyConfig(), BOT_ID), null);
+    });
+  });
+
+  it("an ID file made after the plan stops the run before anything moves, the webhook included", async () => {
+    const { home, dir } = legacyHome();
+    await withHome(home, () => {
+      // The ID's thread log appears once the watcher is stopped, after the first plan (a command racing the migration).
+      const appear = (fn) => withWatcherStopped((info) => {
+        writeFileSync(path.join(dir, `${BOT_ID}.read.json`), JSON.stringify({ threads: {}, readAt: {} }));
+        return fn(info);
+      }, { tryTakeSpawnLock: () => true, releaseSpawnLock: () => {}, watchDirs: [] });
+      assert.throws(() => migrateBot({ name: "CoreBot", id: BOT_ID }, { withWatcherStopped: appear }), (e) => e.code === "bot-migrate-conflict");
+      assert.ok(existsSync(path.join(dir, "CoreBot.threads.json")), "no file moved");
+      assert.ok(findBotConfig(readNotifyConfig(), "CoreBot"), "the webhook stayed with the files");
+    });
+  });
+
+  it("stops a dry-run watcher in its own folder too", async () => {
+    const { home, dir } = legacyHome();
+    await withHome(home, () => {
+      const dry = path.join(dir, "watch-dry-run");
+      // A live process (this one's parent) with a fresh heartbeat, as a running dry-run watcher's record.
+      writeFileSync(path.join(dry, "watch.pid.json"), JSON.stringify({ pid: process.ppid, heartbeatAt: new Date().toISOString(), stopCheckMs: 250 }));
+      const killed = [];
+      let alive = true;
+      const out = withWatcherStopped((info) => info.watcherStopped, {
+        tryTakeSpawnLock: () => true,
+        releaseSpawnLock: () => {},
+        watchDirs: [dir, dry],
+        stopWaitMs: 0,
+        // isPidAlive probes with signal 0; any other signal is the stop.
+        kill: (pid, sig) => {
+          if (sig === 0) {
+            if (!alive) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+            return true;
+          }
+          killed.push(pid);
+          alive = false;
+          return true;
+        },
+      });
+      assert.equal(out, true);
+      assert.deepEqual(killed, [process.ppid]);
+      assert.ok(!existsSync(path.join(dry, "watch.pid.json")), "its record is gone");
     });
   });
 

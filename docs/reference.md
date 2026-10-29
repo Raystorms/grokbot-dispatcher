@@ -69,14 +69,14 @@ Every bot by ID, `{ id, name, webhook, threads }` (its display name or `null`, w
 
 The one-time move of a bot set up by name (before agent IDs) to its ID. Until it runs, the watcher still wakes that bot from its name-keyed data, but the bot's commands fail with `bot-id-invalid`. It:
 
-- stops the watcher, and holds off a restart while it runs (the next thread command starts it again);
+- stops the watcher (and a `watch --dry-run` one), and holds off a restart while it runs (the next thread command starts it again);
 - copies every file it will change to `~/.grokbot-dispatcher/migrate-backup/<time>-<name>/` (user-only; `notify.json`'s copy as private as the file), named in the output's `backup`;
 - moves `<name>.threads.json`, `.sent`, `.read`, `.worktrees` and `.worktree-claims` (the name matched case-insensitively) to `<id>.…`, as they are;
 - moves the name's `notify.json` entries (the webhook with its key and header, the wake policy, the pause threshold) to the ID;
 - sets every `"bot": "<name>"` in `cli-sessions.json`, `takeover.json`, `auto-resume.json` and the watcher's state files (`notify-state*.json`, the dry run's too) to the ID;
 - keeps the name in `bots.json` as the bot's display name (unless it has one already) and worktree tag.
 
-The output lists what moved (`moved`: file names; `notify`: the sections; `updated`: shared files and how many fields), `watcherStopped` and `backup`, never a URL or key. Threads keep working on every backend (T3, claude, codex): their records, sent logs, sessions and pending wakes move with the bot. **Safe to run again:** once done it finds nothing left and answers `alreadyMigrated: true`, and a run cut short picks up where it stopped. **Never overwrites:** if the ID already has a file or `notify.json` entry the move would replace, or was already migrated from another name, nothing is changed and it fails with `code: "bot-migrate-conflict"` and a `hint` listing the conflicts. A name nothing is kept under fails too, so a typo can't tag the ID.
+The output lists what moved (`moved`: file names; `notify`: the sections; `updated`: shared files and how many fields), `watcherStopped` and `backup`, never a URL or key. Threads keep working on every backend (T3, claude, codex): their records, sent logs, sessions and pending wakes move with the bot. **Safe to run again:** once done it finds nothing left and answers `alreadyMigrated: true`, and a run cut short picks up where it stopped. **Never overwrites:** if the ID already has a file or `notify.json` entry the move would replace (also one made while it runs: every file's lock is held while it checks and moves), or was already migrated from another name, nothing is changed and it fails with `code: "bot-migrate-conflict"` and a `hint` listing the conflicts. A name nothing is kept under fails too, so a typo can't tag the ID.
 
 ```powershell
 .\grokbot-dispatcher.ps1 bot list
