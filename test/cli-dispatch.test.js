@@ -25,27 +25,28 @@ function cli(args) {
 const USAGE_ERRORS = {
   project: 'project requires subcommand "add"',
   thread: "thread requires <id>",
-  read: "read requires a thread id and --bot <name>",
+  read: "read requires a thread id and --bot <id>",
   launch: "launch requires --bot --project --instance --model --title",
-  send: "send requires --bot <name> and --thread <id>",
-  compact: "compact requires --bot <name> and --thread <id>",
-  interrupt: "interrupt requires --bot <name> and --thread <id>",
-  stop: "stop requires --bot <name> and --thread <id>",
-  answer: "answer requires --bot <name> and --thread <id>",
-  approve: "approve requires --bot <name> and --thread <id>",
-  model: "model requires --bot <name> and --thread <id>",
-  settle: "settle requires --bot <name> and --thread <id>",
-  unsettle: "unsettle requires --bot <name> and --thread <id>",
-  archive: "archive requires --bot <name> and --thread <id>",
-  unarchive: "unarchive requires --bot <name> and --thread <id>",
-  rename: "rename requires --bot <name> and --thread <id>",
-  fork: "fork requires --bot <name> and --thread <id>",
-  "auto-resume": "auto-resume requires --bot <name> and --thread <id>",
-  takeover: "takeover requires --bot <name> and --thread <id>",
-  handback: "handback requires --bot <name> and --thread <id>",
-  worktree: "worktree requires --bot <name> and --repo-path <path>",
+  send: "send requires --bot <id> and --thread <id>",
+  compact: "compact requires --bot <id> and --thread <id>",
+  interrupt: "interrupt requires --bot <id> and --thread <id>",
+  stop: "stop requires --bot <id> and --thread <id>",
+  answer: "answer requires --bot <id> and --thread <id>",
+  approve: "approve requires --bot <id> and --thread <id>",
+  model: "model requires --bot <id> and --thread <id>",
+  settle: "settle requires --bot <id> and --thread <id>",
+  unsettle: "unsettle requires --bot <id> and --thread <id>",
+  archive: "archive requires --bot <id> and --thread <id>",
+  unarchive: "unarchive requires --bot <id> and --thread <id>",
+  rename: "rename requires --bot <id> and --thread <id>",
+  fork: "fork requires --bot <id> and --thread <id>",
+  "auto-resume": "auto-resume requires --bot <id> and --thread <id>",
+  takeover: "takeover requires --bot <id> and --thread <id>",
+  handback: "handback requires --bot <id> and --thread <id>",
+  worktree: "worktree requires --bot <id> and --repo-path <path>",
   notify: "notify requires subcommand",
   setup: 'setup requires subcommand "ui"',
+  bot: 'bot needs "list" or "migrate"',
 };
 
 describe("CLI dispatch", () => {
@@ -76,6 +77,17 @@ describe("CLI dispatch", () => {
       assert.equal(r.json.ok, false, cmd);
       assert.ok(r.json.error.startsWith(error), `${cmd}: ${r.json.error}`);
     }
+  });
+
+  it("--bot takes an agent ID: an old bot name fails with bot-id-invalid and how to migrate, before the command runs", async () => {
+    for (const args of [["launch", "--bot", "CoreBot"], ["read", "th_1", "--bot", "CoreBot"], ["notify", "set", "--bot", "CoreBot"]]) {
+      const r = await cli(args);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.equal(r.json.code, "bot-id-invalid");
+      assert.match(r.json.hint, /bot migrate --name <old name> --id <agent id>/);
+    }
+    const named = await cli(["threads", "--bot-name", "CoreBot"]);
+    assert.match(named.json.error, /--bot-name needs --bot <id>/);
   });
 
   it("a command that succeeds prints its result once", async () => {

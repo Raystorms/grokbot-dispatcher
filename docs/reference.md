@@ -6,10 +6,11 @@ The full command reference, wake format and notes on how each part was checked a
 
 - [Install details](#install-details)
 - [Rules for bots](#rules-for-bots)
+- [Bots: agent ID and display name](#bots-agent-id-and-display-name), [`bot migrate`](#bot-migrate---name-old-name---id-agent-id)
 - [Commands](#commands)
 - [`watch`: wake bots when their threads settle](#watch---status----stop---dry-run--wake-bots-when-their-threads-settle)
-- [`notify set`](#notify-set---bot-name---header-name)
-- [`setup ui`: local setup page](#setup-ui---bot-name---open---timeout-min-local-setup-page)
+- [`notify set`](#notify-set---bot-id---header-name)
+- [`setup ui`: local setup page](#setup-ui---bot-id---open---timeout-min-local-setup-page)
 - [Notifier connectors](#notifier-connectors)
 - [Worker backends](#worker-backends)
 - [`hook`](#hook---backend-name---event-kind---session-id---kind-kind---outcome-outcome) and [CLI sessions](#cli-sessions)
@@ -52,13 +53,43 @@ git pull
 
 **Never kill Node processes by image name** (for example `taskkill /IM node.exe`, `Stop-Process -Name node` or `pkill node`). The thread watcher is a Node process shared by every bot, and killing it means every bot misses its wakes. Stop the watcher only with `watch --stop` (the next thread command starts it again), and stop any other process only by its pid.
 
+## Bots: agent ID and display name
+
+Every command that acts for a bot takes `--bot <id>`: the bot's **Grok Bot agent ID**, a UUID (36 characters, `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, any case; kept lower-case). Each Grok Bot has one fixed agent ID that never changes when the bot is renamed, and every bot can read its own. **The ID is not a secret**: it names the bot's files and shows in commands, wakes and logs; the webhook key is what stays private. A `--bot` that isn't an agent ID (a bot's old name, say) fails before the command runs, with `code: "bot-id-invalid"` and a `hint` naming [`bot migrate`](#bot-migrate---name-old-name---id-agent-id).
+
+**Display name.** The bot's name is kept once, in `~/.grokbot-dispatcher/bots.json` (not secret), and is only shown: in front of its thread titles (`CoreBot · Fix tests`), as `botName` in `threads --bot`, `sessions` and `notify list`, and on the [setup page](#setup-ui---bot-id---open---timeout-min-local-setup-page). `--bot-name <name>` (1-64 characters, no line breaks, no `·`), with `--bot` on any command, keeps it; `launch` and `fork` need one and fail with `bot-name-missing` until the bot has given it once. **A rename is the same flag with the new name.** That is the one way to set or change it: the bot always knows its ID and its current name, so it passes both on `launch` with no separate step, and a bot renamed in Grok just passes its new name next time. Nothing else moves: its files, webhook, wake settings and threads stay under its ID. Threads already started keep their titles (`rename` on one puts the new name in front). A bad name fails with `bot-name-invalid` before the command runs.
+
+**Everything is keyed by the ID.** The bot's own files are `<id>.threads.json`, `<id>.sent.json`, `<id>.read.json`, `<id>.worktrees.json` and `<id>.worktree-claims.json`. Its `notify.json` entries (`bots`, `wake`, `pauseAt`) are keyed by ID, and so are the `bot` fields of `cli-sessions.json`, `takeover.json`, `auto-resume.json`, the watcher's state, the wake payload and `read`'s `from`. Its worktrees are named `<repo>-wt-<tag>-<n>`: `<tag>` is the first 8 characters of the ID, or, for a bot moved with `bot migrate`, its old name, so the worktrees it already has stay its own. A rename never moves them.
+
+### `bot list`
+
+Every bot by ID, `{ id, name, webhook, threads }` (its display name or `null`, whether `notify.json` has its webhook, how many threads it has logged), and `legacy`: the old names data is still kept under, each one for `bot migrate`. Never prints a URL or key.
+
+### `bot migrate --name <old name> --id <agent id>`
+
+The one-time move of a bot set up by name (before agent IDs) to its ID. Until it runs, the watcher still wakes that bot from its name-keyed data, but the bot's commands fail with `bot-id-invalid`. It:
+
+- stops the watcher, and holds off a restart while it runs (the next thread command starts it again);
+- copies every file it will change to `~/.grokbot-dispatcher/migrate-backup/<time>-<name>/` (user-only; `notify.json`'s copy as private as the file), named in the output's `backup`;
+- moves `<name>.threads.json`, `.sent`, `.read`, `.worktrees` and `.worktree-claims` (the name matched case-insensitively) to `<id>.…`, as they are;
+- moves the name's `notify.json` entries (the webhook with its key and header, the wake policy, the pause threshold) to the ID;
+- sets every `"bot": "<name>"` in `cli-sessions.json`, `takeover.json`, `auto-resume.json` and the watcher's state files (`notify-state*.json`, the dry run's too) to the ID;
+- keeps the name in `bots.json` as the bot's display name (unless it has one already) and worktree tag.
+
+The output lists what moved (`moved`: file names; `notify`: the sections; `updated`: shared files and how many fields), `watcherStopped` and `backup`, never a URL or key. Threads keep working on every backend (T3, claude, codex): their records, sent logs, sessions and pending wakes move with the bot. **Safe to run again:** once done it finds nothing left and answers `alreadyMigrated: true`, and a run cut short picks up where it stopped. **Never overwrites:** if the ID already has a file or `notify.json` entry the move would replace, or was already migrated from another name, nothing is changed and it fails with `code: "bot-migrate-conflict"` and a `hint` listing the conflicts. A name nothing is kept under fails too, so a typo can't tag the ID.
+
+```powershell
+.\grokbot-dispatcher.ps1 bot list
+.\grokbot-dispatcher.ps1 bot migrate --name CoreBot --id <agent id>
+```
+
 ## Commands
 
 All commands print one JSON object. On failure, `ok` is false and `error` describes the problem. Session tokens, `Bearer` values and keys are redacted; ids, instance names and error tags stay readable. A command T3 rejects reads `T3 rejected <command>: <ErrorTag>: <message>`. If T3 refuses the shared T3 API key (HTTP 401/403; it expired or was revoked), the command first gets a new key itself (see [Key renewal](#key-renewal)) and tries once more. If that fails, `code` is `auth-renew-failed` and `error` says what T3 said and why no new key came; if T3 refuses the new key too, `code` is `auth-required`. Either way the fix is `grokbot-dispatcher auth --renew`. Some failures also carry a `hint` with what to do instead, and `worktreePath` when they are about one worktree (the codes of `worktree` and `launch`: `bad-base`, `worktree-branch-checked-out`, `worktree-branch-busy`, `worktree-branch-mismatch`, `worktree-dirty`, `worktree-not-fast-forward`). A command that would send into a [CLI session](#cli-sessions) the user has fails with `code: "session-taken-over"`; `hook` fails with `bad-hook-event` or `hook-inbox-full`. On the [Claude Code backend](#claude-code-backend), a follow-up into a session that is running a turn or waiting on the user fails with `session-busy`, a launch into a folder Claude Code was never allowed to work in with `workspace-not-trusted` (its `hint` says what to run once), and a missing `claude` binary with `not-installed`. The [`codex` backend](#the-codex-backend) adds `codex-unsupported-platform` (Windows), `codex-not-installed`, `codex-unreachable` (the daemon can't be reached or started), `codex-rejected` (the daemon refused a request), `codex-timeout`, and `session-in-use`: the thread is open in another app (the ChatGPT app, or a `codex` run outside the daemon), which holds it while it is open there, so nothing was sent ([In the ChatGPT app](#in-the-chatgpt-app)).
 
-Several grokbot-dispatcher commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.grokbot-dispatcher/` (`<bot>.threads.json`, `<bot>.sent.json`, `<bot>.read.json`, `<bot>.worktree-claims.json`, `<bot>.worktrees.json`) and the files shared by all bots (`notify.json`, `takeover.json`, `auto-resume.json`, `cli-sessions.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
+Several grokbot-dispatcher commands for the same bot can run at once (a bot often runs them in parallel). The per-bot files in `~/.grokbot-dispatcher/` (`<id>.threads.json`, `<id>.sent.json`, `<id>.read.json`, `<id>.worktree-claims.json`, `<id>.worktrees.json`) and the files shared by all bots (`notify.json`, `takeover.json`, `auto-resume.json`, `cli-sessions.json`) are each updated under a lock file (`<file>.lock`) and written to a temp file that is renamed over the old one, so no record is lost and nothing reads a half-written file. A file that is not valid JSON is left alone and the command fails with its path, rather than being overwritten empty.
 
-### `auth [--bot <name>] [--renew]`
+### `auth [--bot <id>] [--renew]`
 
 Make sure the one T3 API key all bots share exists: `~/.grokbot-dispatcher/t3-shared.token`, user-only ACL (`icacls` on Windows, `chmod 600` elsewhere). Reuses it if it holds a key that passes `GET /api/orchestration/shell`; else mints one (via `t3@latest auth session issue --base-dir ~/.t3 --json --label grokbot-dispatcher`, run without a shell through npm's `npx-cli.js` so that paths with spaces work). The minted key is verified before it is stored. The key is never printed. The output has `tokenPath`, `created`, `skipped` and `expiresAt` (when the key in use expires, ISO; `null` when neither T3 nor the key says), and `warnings` when it finished a renewal that was cut short (see *Crash-safe* below). Bots are told apart by `--bot`, not by the key; `--bot` here is optional. Set `GROKBOT_DISPATCHER_T3_CLI` to a JS file path to run that instead of npx (useful for installs without npx or for tests).
 
@@ -93,24 +124,24 @@ List T3 projects from `GET /api/orchestration/shell`.
 
 Uses the shared T3 API key (`~/.grokbot-dispatcher/t3-shared.token`).
 
-### `project add --bot <name> --path <absolute folder> [--title <text>]`
+### `project add --bot <id> --path <absolute folder> [--title <text>]`
 
 Register a folder as a T3 project. Sends the same `project.create` mutation as T3's own `t3 project add` (`projects.mutate` over the `/ws` RPC). Title defaults to the folder name. Refuses a relative path, a missing path, or a file. If an active project already has that workspace root (case-insensitive, `\` and `/` treated alike), returns it with `existing: true` instead of creating a duplicate.
 
 ```powershell
-.\grokbot-dispatcher.ps1 project add --bot GuideBot --path D:\Projects\ExampleApp
+.\grokbot-dispatcher.ps1 project add --bot <bot-id> --path D:\Projects\ExampleApp
 # {"ok":true,"existing":false,"project":{"id":"…","title":"ExampleApp","workspaceRoot":"D:\\Projects\\ExampleApp"}}
 ```
 
-### `threads [--bot <name>]`
+### `threads [--bot <id>]`
 
 Without `--bot`: all threads from the shell snapshot.
 
-With `--bot`: merges your local thread log (`~/.grokbot-dispatcher/<bot>.threads.json`) with live status from the shell, plus `settled` and `archived` for each thread. Each record shows its `backend` (a record written before records named it shows `t3`); a thread on another backend gets its live status from that backend, and one that can't be read leaves its threads `unknown` with a line in `warnings`.
+With `--bot`: merges your local thread log (`~/.grokbot-dispatcher/<id>.threads.json`) with live status from the shell, plus `settled` and `archived` for each thread. Each record shows its `backend` (a record written before records named it shows `t3`); a thread on another backend gets its live status from that backend, and one that can't be read leaves its threads `unknown` with a line in `warnings`.
 
 ```powershell
 .\grokbot-dispatcher.ps1 threads
-.\grokbot-dispatcher.ps1 threads --bot GuideBot
+.\grokbot-dispatcher.ps1 threads --bot <bot-id>
 ```
 
 ### `thread <id>`
@@ -118,26 +149,26 @@ With `--bot`: merges your local thread log (`~/.grokbot-dispatcher/<bot>.threads
 `GET /api/orchestration/threads/<id>`: the full snapshot, often 170 KB to 800 KB. Use `read` unless you really need it.
 
 ```powershell
-.\grokbot-dispatcher.ps1 thread th_abc123 --bot GuideBot
+.\grokbot-dispatcher.ps1 thread th_abc123 --bot <bot-id>
 ```
 
-### `sessions [--bot <name>] [--backend <name>] [--json]`
+### `sessions [--bot <id>] [--backend <name>] [--json]`
 
-One list of every bot-run thread or session across every backend this install has ([`lib/sessions/overview.js`](../lib/sessions/overview.js)): without `--bot`, every bot `notify.json` has a webhook for (as the setup page's status view lists them); with it, just that bot's logged threads, whatever backend each runs on. `--backend` keeps only that backend's. Each row: `bot`, `backend`, `threadId`, `title`, `status` (`running`, `waiting` — an approval or question is pending —, `idle`, `taken-over` — the user has it, [takeover](#when-the-user-steps-in-takeover--handback---bot-name---thread-id---any-thread) or step-in —, or `unknown` when the backend couldn't be read), `lastActivityAt`, `worktreePath`, `branch`, and `open`: the exact command that opens it live with the tool that runs it (claude: `claude attach <id>`; codex: `cd <worktree> && codex resume --remote unix:// <id>`; T3 has no CLI "open" of its own, so `open` is `null` — find the thread by its title in T3 Code). A row also has `appLink` when the backend's desktop app has a link that opens the thread (codex: `codex://threads/<id>`, which opens it in the ChatGPT app; only an app's own `scheme://` link is passed on, never a web or script one). A backend that can't be read leaves its threads' status `unknown` (and, separately, `open` unavailable if only the open-command read failed, or status unavailable if only the live-status read failed: the two never block each other), named in `warnings`. `title` is shown as every command shows a thread's title: never redacted (see [`docs/standards.md`](standards.md)). `open`, `worktreePath` and `branch` pass through `redactSecrets` before they're shown (they're the dispatcher's or the user's own choice of command, path and branch, not free text from a turn, but this is a page with a copy button, so anything that happens to look like a stray secret in one of them is still masked). `--json` is accepted (every command already prints one JSON object; it has no other effect). The same list, with copy buttons for `open` and an "Open in app" link for `appLink`, is the setup page's Sessions section (see [`setup ui`](#setup-ui---bot-name---open---timeout-min-local-setup-page)).
+One list of every bot-run thread or session across every backend this install has ([`lib/sessions/overview.js`](../lib/sessions/overview.js)): without `--bot`, every bot `notify.json` has a webhook for (as the setup page's status view lists them); with it, just that bot's logged threads, whatever backend each runs on. `--backend` keeps only that backend's. Each row: `bot`, `backend`, `threadId`, `title`, `status` (`running`, `waiting` — an approval or question is pending —, `idle`, `taken-over` — the user has it, [takeover](#when-the-user-steps-in-takeover--handback---bot-id---thread-id---any-thread) or step-in —, or `unknown` when the backend couldn't be read), `lastActivityAt`, `worktreePath`, `branch`, and `open`: the exact command that opens it live with the tool that runs it (claude: `claude attach <id>`; codex: `cd <worktree> && codex resume --remote unix:// <id>`; T3 has no CLI "open" of its own, so `open` is `null` — find the thread by its title in T3 Code). A row also has `appLink` when the backend's desktop app has a link that opens the thread (codex: `codex://threads/<id>`, which opens it in the ChatGPT app; only an app's own `scheme://` link is passed on, never a web or script one). A backend that can't be read leaves its threads' status `unknown` (and, separately, `open` unavailable if only the open-command read failed, or status unavailable if only the live-status read failed: the two never block each other), named in `warnings`. `title` is shown as every command shows a thread's title: never redacted (see [`docs/standards.md`](standards.md)). `open`, `worktreePath` and `branch` pass through `redactSecrets` before they're shown (they're the dispatcher's or the user's own choice of command, path and branch, not free text from a turn, but this is a page with a copy button, so anything that happens to look like a stray secret in one of them is still masked). `--json` is accepted (every command already prints one JSON object; it has no other effect). The same list, with copy buttons for `open` and an "Open in app" link for `appLink`, is the setup page's Sessions section (see [`setup ui`](#setup-ui---bot-id---open---timeout-min-local-setup-page)).
 
 ```powershell
 .\grokbot-dispatcher.ps1 sessions
-.\grokbot-dispatcher.ps1 sessions --bot GuideBot --backend claude
+.\grokbot-dispatcher.ps1 sessions --bot <bot-id> --backend claude
 ```
 
-### `read <id> --bot <name> [--last <n> | --all] [--steps]`
+### `read <id> --bot <id> [--last <n> | --all] [--steps]`
 
 A small view of a thread. By default it returns only the **user and assistant messages since this bot last read the thread**, plus:
 
 - `state` (the run: `running`, `completed`, `failed`, …, or `idle`), `settled`, `archived`, `model`, `instance`, `worktreePath`;
 - `waiting`: anything the thread is waiting on. A question lists its `requestId`, each question's `id`, `header`, `question` and option labels. An approval lists its `requestId`, `kind` (`command`, `file-change`, …), a short `detail`, the `decisions` it accepts, and a risk hint: `risk` (`low`, `normal` or `high`) and `riskReasons` (see [Risk hint on approvals](#risk-hint-on-approvals));
 - `awaiting` (only when it applies): `plan-ready` when the thread proposed a plan that waits for review (T3's active proposed plan), or `asked-you` when the run is over, nothing is waiting, and the last assistant reply ends with a question (then `question` is that last line, at most 200 characters). A user message after the reply clears it;
-- `limit` (only when the latest run stopped on the account's usage limit): `resetAt` (when the limit resets, from T3's error; `null` if unknown) and `autoResume` (T3 resumes the thread then; on by default, see [`auto-resume`](#auto-resume---bot-name---thread-id---off---any-thread));
+- `limit` (only when the latest run stopped on the account's usage limit): `resetAt` (when the limit resets, from T3's error; `null` if unknown) and `autoResume` (T3 resumes the thread then; on by default, see [`auto-resume`](#auto-resume---bot-id---thread-id---off---any-thread));
 - `pause` (only while a [low-usage pause](#low-usage-pause---pause-at) is under way): `phase` (`asked`, `compacting`, `paused`), `pauseAt`, `percentLeft` (when it was asked), `askedAt`, `resetAt`, and once `paused` also `resumeAt` and `compacted`.
 
 Options:
@@ -146,25 +177,25 @@ Options:
 - `--all`: every message.
 - `--steps`: also include tool steps (commands, tool calls, file edits, searches, subagents) as **one-line titles only**, never their output.
 
-**Who wrote each user message:** every user message has `from`: the bot's name when a bot sent it through grokbot-dispatcher (the watcher's low-usage pause messages count as the bot's), `user` when someone typed it in the T3 app (or anything else that isn't grokbot-dispatcher), `t3` for T3's own "Continue where you left off." after a usage limit resets, or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so grokbot-dispatcher records the id of every message it sends: the launch prompt (grokbot-dispatcher picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.grokbot-dispatcher/<bot>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's name. Messages sent before this existed show as `user`.
+**Who wrote each user message:** every user message has `from`: the bot's agent ID when a bot sent it through grokbot-dispatcher (the watcher's low-usage pause messages count as the bot's), `user` when someone typed it in the T3 app (or anything else that isn't grokbot-dispatcher), `t3` for T3's own "Continue where you left off." after a usage limit resets, or T3's own label (e.g. `system`) for messages T3 created. T3 itself can't tell these apart (both are `createdBy: "user"`), so grokbot-dispatcher records the id of every message it sends: the launch prompt (grokbot-dispatcher picks its id, the optional `initialMessage.messageId` T3's own UI also uses), `send` and `compact`. Records are kept in `~/.grokbot-dispatcher/<id>.sent.json`; every bot's file is checked, so a message from another bot shows that bot's ID. Messages sent before this existed show as `user`.
 
 **Answered while the bot was away:** `answered` lists questions and approvals that stopped waiting since this bot's last read (at most 5, newest first): `type`, `requestId`, `status` (`answered`, `cancelled`, `expired`), `resolvedAt`, `by` (the bot that answered through grokbot-dispatcher, otherwise `user`), and the `decision` or `answers`. When nothing is waiting any more, `note` says so in one line, e.g. `Nothing is waiting: the question was already answered by user at 2026-10-21T09:13:35Z.` A bot woken by a `question-pending` or `approval-pending` notify should `read` first and only answer if `waiting` still lists the request.
 
 Reasoning, tool output and internal items are never included. Long user messages (often the bot's own prompt) are cut to 600 characters and marked `truncated`; assistant text is kept whole. A message still being written is shown with `streaming: true` and shown again, finished, on the next read.
 
-The read position is stored per bot and per thread on this machine in `~/.grokbot-dispatcher/<bot>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end and notes the time, which stops the watcher re-sending a wake for that thread. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
+The read position is stored per bot and per thread on this machine in `~/.grokbot-dispatcher/<id>.read.json`. Every `read` (including `--last` and `--all`) moves it to the end and notes the time, which stops the watcher re-sending a wake for that thread. Reading changes nothing in T3, so `read` works on **any** thread, including ones you started yourself; it needs no `--any-thread`.
 
 ```powershell
-.\grokbot-dispatcher.ps1 read th_abc --bot GuideBot            # what's new
-.\grokbot-dispatcher.ps1 read th_abc --bot GuideBot --last 1   # just the latest reply
-.\grokbot-dispatcher.ps1 read th_abc --bot GuideBot --steps    # with tool step titles
+.\grokbot-dispatcher.ps1 read th_abc --bot <bot-id>            # what's new
+.\grokbot-dispatcher.ps1 read th_abc --bot <bot-id> --last 1   # just the latest reply
+.\grokbot-dispatcher.ps1 read th_abc --bot <bot-id> --steps    # with tool step titles
 ```
 
 On a real thread, the full snapshot was 317 KB and a first `read` 18.8 KB; `--last 1` was 2.7 KB, and a read with nothing new is about 350 bytes.
 
-### `worktree --bot <name> --repo-path <path> [--branch <name>] [--base <ref>] [--skip-lfs] [--explain]`
+### `worktree --bot <id> --repo-path <path> [--branch <name>] [--base <ref>] [--skip-lfs] [--explain]`
 
-Find or create this bot’s worktree `<repo>-wt-<bot>-<n>` next to the repo. `git fetch origin --prune` runs once, first.
+Find or create this bot’s worktree `<repo>-wt-<tag>-<n>` next to the repo (`<tag>`: the first 8 characters of the bot's ID, or its old name for a bot moved with [`bot migrate`](#bot-migrate---name-old-name---id-agent-id)). `git fetch origin --prune` runs once, first.
 
 **The policy:** nothing is ever reset, rebased, discarded or force-cleaned (no `reset`, `clean`, `branch -D` or `worktree remove`). A branch only moves by fast-forward (`git merge --ff-only`), and only in a clean tree. Anything else is refused with a `code` and a `hint`, and the output always says what was done.
 
@@ -196,12 +227,12 @@ A branch that has commits the base lacks while the base also moved on (diverged)
 
 `--explain`: list this bot's worktrees with `reusable` and the reason, without changing anything (except `git fetch`). When the fetch fails (offline), it answers from the refs of the last fetch with a `warning`; preparing a worktree fails instead.
 
-**`--skip-lfs`:** the worktree is checked out with `GIT_LFS_SKIP_SMUDGE=1`, so Git LFS files stay as small pointer files and nothing is downloaded (for reading a big Unity repo). The worktree is remembered as skip-LFS in `~/.grokbot-dispatcher/<bot>.worktrees.json` and stays that way on reuse: a normal request never reuses a skip-LFS worktree (it would be missing files), and a `--skip-lfs` request prefers skip-LFS worktrees, then takes a normal one (which is skip-LFS from then on). Git commands the agent runs itself later (`git pull`, `git checkout`) are not covered.
+**`--skip-lfs`:** the worktree is checked out with `GIT_LFS_SKIP_SMUDGE=1`, so Git LFS files stay as small pointer files and nothing is downloaded (for reading a big Unity repo). The worktree is remembered as skip-LFS in `~/.grokbot-dispatcher/<id>.worktrees.json` and stays that way on reuse: a normal request never reuses a skip-LFS worktree (it would be missing files), and a `--skip-lfs` request prefers skip-LFS worktrees, then takes a normal one (which is skip-LFS from then on). Git commands the agent runs itself later (`git pull`, `git checkout`) are not covered.
 
 ```powershell
-.\grokbot-dispatcher.ps1 worktree --bot GuideBot --repo-path C:\dev\myapp --branch feature\pr-42
-.\grokbot-dispatcher.ps1 worktree --bot GuideBot --repo-path C:\dev\myapp --branch fix/hotfix --base origin/release
-.\grokbot-dispatcher.ps1 worktree --bot GuideBot --repo-path D:\Projects\MyGame --branch read/levels --skip-lfs
+.\grokbot-dispatcher.ps1 worktree --bot <bot-id> --repo-path C:\dev\myapp --branch feature\pr-42
+.\grokbot-dispatcher.ps1 worktree --bot <bot-id> --repo-path C:\dev\myapp --branch fix/hotfix --base origin/release
+.\grokbot-dispatcher.ps1 worktree --bot <bot-id> --repo-path D:\Projects\MyGame --branch read/levels --skip-lfs
 ```
 
 ### `launch`
@@ -228,27 +259,27 @@ Creates a thread via WebSocket RPC `orchestration.launchThread` (same shape as T
 
 **Slow git steps:** git runs synchronously, so a long `git worktree add` (about 20 s on a big Unity repo) blocks grokbot-dispatcher, and T3 closes the idle keep-alive connection meanwhile. The shell and thread GETs and the websocket-ticket POST are therefore retried once when the connection was reset or closed before any response; HTTP error statuses are not retried.
 
-**Title:** the bot's name is put in front, e.g. `--title "Fix noisy auth token"` becomes `CoreBot · Fix noisy auth token`, so the sidebar shows which bot started a thread. A title that already starts with the bot's name is not prefixed twice.
+**Title:** the bot's display name is put in front, e.g. `--title "Fix noisy auth token"` becomes `CoreBot · Fix noisy auth token`, so the sidebar shows which bot started a thread. A title that already starts with that name is not prefixed twice. The name is the one kept in `bots.json` ([Bots](#bots-agent-id-and-display-name)), never the ID: a bot with none fails with `bot-name-missing` until it passes `--bot-name <name>` (once; e.g. on its first launch).
 
 **Runtime:** always sends `runtimeMode` (default **`auto`**). `full-access` is refused unless `--allow-full-access`.
 
 **Validation:** `instanceId` / `model` / `--effort` checked against `~/.t3/userdata/model-manifest.json` and `~/.t3/caches/<instanceId>.json`.
 
 ```powershell
-.\grokbot-dispatcher.ps1 launch --bot GuideBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
+.\grokbot-dispatcher.ps1 launch --bot <bot-id> --bot-name GuideBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
   --effort high --title "PR 42" --prompt "I want a review of PR #42." --local --branch feature/pr-42
 
-.\grokbot-dispatcher.ps1 launch --bot GuideBot --project myapp --instance codex --model gpt-6.1-sol `
+.\grokbot-dispatcher.ps1 launch --bot <bot-id> --bot-name GuideBot --project myapp --instance codex --model gpt-6.1-sol `
   --title "Implement feature" --prompt-file C:\temp\prompt.txt --worktree --repo-path C:\dev\myapp
 ```
 
-Appends a record to `~/.grokbot-dispatcher/<bot>.threads.json` (id, the backend that runs it, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.grokbot-dispatcher/<bot>.sent.json` (see `read`). If that local record can't be written after T3 created the thread, the error still carries `threadId` (and `created: true`), so don't launch again; the watcher won't track that thread.
+Appends a record to `~/.grokbot-dispatcher/<id>.threads.json` (id, the backend that runs it, project, model, branch, worktree path, date), and the launch prompt's message id to `~/.grokbot-dispatcher/<id>.sent.json` (see `read`). If that local record can't be written after T3 created the thread, the error still carries `threadId` (and `created: true`), so don't launch again; the watcher won't track that thread.
 
 **Optional:** `--wait` polls `GET /api/orchestration/threads/<id>` until the first turn finishes **or stops to ask a question or for an approval**, then includes a `turn` object (`state`, `lastRunStatus`, `lastAssistantMessage`, `pendingApproval`). `pendingApproval` has `type: "question"` or `"approval"`; answer it with `answer` or `approve`. `lastRunStatus` says how the last run ended (`state` is `idle` for a failed run too) and `lastRunId` which run that was. `--timeout <sec>` defaults to 600.
 
-While a `--wait` runs, the watcher holds the thread's wakes for that bot, and it doesn't wake the bot for what the result already showed (that run's end, or the pending question or approval). It does wake it for anything that happens after. The wait is noted in `<bot>.sent.json`; the note expires on its own if the command is killed.
+While a `--wait` runs, the watcher holds the thread's wakes for that bot, and it doesn't wake the bot for what the result already showed (that run's end, or the pending question or approval). It does wake it for anything that happens after. The wait is noted in `<id>.sent.json`; the note expires on its own if the command is killed.
 
-### `compact --bot <name> --thread <id> [--any-thread] [--wait] [--timeout <sec>]`
+### `compact --bot <id> --thread <id> [--any-thread] [--wait] [--timeout <sec>]`
 
 Same path as the T3 web app **Compact context** button: WebSocket `orchestration.dispatchCommand` with `message.dispatch`, text exactly `/compact`, no attachments, `dispatchMode: start_immediately`. On the server (`RunExecutionService.ts` ~line 1452 @ `81493efb`), that maintenance message is routed to `session.compactThread` (not a normal user prompt).
 
@@ -266,10 +297,10 @@ Same path as the T3 web app **Compact context** button: WebSocket `orchestration
 | **Other drivers** | **Only if** the adapter implements `compactThread`; otherwise the server error above. | Do **not** use `send` while a turn is running (`CommandPolicy` queues `/compact`). |
 
 ```powershell
-.\grokbot-dispatcher.ps1 compact --bot GuideBot --thread th_abc --wait --timeout 120
+.\grokbot-dispatcher.ps1 compact --bot <bot-id> --thread th_abc --wait --timeout 120
 ```
 
-### `send --bot <name> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path>]... [--wait] [--timeout <sec>] [--any-thread]`
+### `send --bot <id> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path>]... [--wait] [--timeout <sec>] [--any-thread]`
 
 Sends a follow-up user message on an existing thread via WebSocket RPC `orchestration.dispatchCommand` with a `message.dispatch` command (same contract as T3’s client runtime `startThreadTurn`).
 
@@ -300,12 +331,12 @@ Sends a follow-up user message on an existing thread via WebSocket RPC `orchestr
 
 `--attach <path>` (repeatable) sends files with the message; see [Attachments](#attachments---attach-path).
 
-By default, `--thread` must appear in `~/.grokbot-dispatcher/<bot>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
+By default, `--thread` must appear in `~/.grokbot-dispatcher/<id>.threads.json` (threads this bot launched). Pass `--any-thread` to target any thread your token can access.
 
-**Short thread ids.** Every command that takes a thread id (`--thread <id>`, or the id as the first argument of `read` and `thread`) also accepts the start of the thread's own id, the part after the last `:` (for example `f00dcafe` for `thread:project:…:f00dcafe-1234-…`), at least 4 characters, any case. It is looked up in the bot's own `<bot>.threads.json` first, then among T3's threads (archived included), and fails with the candidates listed if it matches more than one thread, or if none matches. The own-thread guard then checks the full id. The command goes to the backend that runs the thread (see [Worker backends](#worker-backends)), whichever one `GROKBOT_DISPATCHER_BACKEND` selects.
+**Short thread ids.** Every command that takes a thread id (`--thread <id>`, or the id as the first argument of `read` and `thread`) also accepts the start of the thread's own id, the part after the last `:` (for example `f00dcafe` for `thread:project:…:f00dcafe-1234-…`), at least 4 characters, any case. It is looked up in the bot's own `<id>.threads.json` first, then among T3's threads (archived included), and fails with the candidates listed if it matches more than one thread, or if none matches. The own-thread guard then checks the full id. The command goes to the backend that runs the thread (see [Worker backends](#worker-backends)), whichever one `GROKBOT_DISPATCHER_BACKEND` selects.
 
 ```powershell
-.\grokbot-dispatcher.ps1 send --bot GuideBot --thread th_abc --prompt "Continue with tests." --wait --timeout 300
+.\grokbot-dispatcher.ps1 send --bot <bot-id> --thread th_abc --prompt "Continue with tests." --wait --timeout 300
 ```
 
 ### Attachments: `--attach <path>`
@@ -313,7 +344,7 @@ By default, `--thread` must appear in `~/.grokbot-dispatcher/<bot>.threads.json`
 `launch` and `send` take `--attach <path>` (repeat it for several files) and give the turn real attachments, the same way you drop a file into a thread in T3's app. They show on that message as attachments and the agent can read them.
 
 ```powershell
-.\grokbot-dispatcher.ps1 send --bot GuideBot --thread th_abc --prompt "Compare these." `
+.\grokbot-dispatcher.ps1 send --bot <bot-id> --thread th_abc --prompt "Compare these." `
   --attach C:\temp\before.png --attach C:\temp\after.png --attach C:\temp\report.csv
 ```
 
@@ -329,29 +360,29 @@ Types and limits are T3's own: PNG, JPEG, GIF and WebP go as **images** (up to 1
 
 `--attach` works with `launch` and `send` only; other commands refuse it.
 
-### `interrupt --bot <name> --thread <id> [--any-thread]`
+### `interrupt --bot <id> --thread <id> [--any-thread]`
 
 Stops the **active turn** and leaves the thread usable for a later follow-up. Dispatches `run.interrupt` with `holdQueue: true` (same as T3’s UI keybinding `thread.stop` / `interruptThreadTurn`).
 
 ```powershell
-.\grokbot-dispatcher.ps1 interrupt --bot GuideBot --thread th_abc
+.\grokbot-dispatcher.ps1 interrupt --bot <bot-id> --thread th_abc
 ```
 
-### `stop --bot <name> --thread <id> [--any-thread]`
+### `stop --bot <id> --thread <id> [--any-thread]`
 
 Stops the thread’s **provider session(s)** by dispatching `provider-session.detach` for each session on the thread (T3 client runtime `stopThreadSession`). This tears down the provider process backing the thread; it does **not** send the internal `thread.stop` server command.
 
 **Interrupt vs stop:** `interrupt` cancels the current run but keeps the provider session attached so you can `send` again. `stop` detaches provider sessions (`reason: "client-requested"`), which ends the provider-side session; start a new turn afterward only after T3 reconnects or you launch/send again as appropriate.
 
 ```powershell
-.\grokbot-dispatcher.ps1 stop --bot GuideBot --thread th_abc
+.\grokbot-dispatcher.ps1 stop --bot <bot-id> --thread th_abc
 ```
 
 ### Managing a bot's threads
 
-The commands below send the same orchestration command as T3's own UI (checked against the bundled T3 client and server, v0.1.0). Like `send`, they act only on the bot's own threads (`~/.grokbot-dispatcher/<bot>.threads.json`) unless `--any-thread` is passed. The thread can be given as `--thread <id>` or as the first argument.
+The commands below send the same orchestration command as T3's own UI (checked against the bundled T3 client and server, v0.1.0). Like `send`, they act only on the bot's own threads (`~/.grokbot-dispatcher/<id>.threads.json`) unless `--any-thread` is passed. The thread can be given as `--thread <id>` or as the first argument.
 
-#### `answer --bot <name> --thread <id> (--answer <text> | --answers <json>) [--request <id>] [--any-thread]`
+#### `answer --bot <id> --thread <id> (--answer <text> | --answers <json>) [--request <id>] [--any-thread]`
 
 Answer a thread that is **asking a question** (a form from the agent, e.g. Claude's AskUserQuestion). Sends `runtime-request.respond` with `answers`, built the way the UI's answer form builds it: question id → the chosen option's value (or label), or your own text when the question allows it; an array for multi-select. Every question must be answered.
 
@@ -364,47 +395,47 @@ Answer a thread that is **asking a question** (a form from the agent, e.g. Claud
 **Already answered:** the thread is read again right before sending. If the question is no longer pending (you answered it in the app, or T3 cancelled it), nothing is sent and the command fails with `"code":"already-answered"` and a message such as `Already answered: the question was already answered at …`. If the send itself is rejected because it was answered at that very moment, the result is the same. Passing the `--request` id from `read` makes sure the bot answers the question it actually saw. `approve` works the same way.
 
 ```powershell
-.\grokbot-dispatcher.ps1 answer --bot GuideBot --thread th_abc --answer Blue
+.\grokbot-dispatcher.ps1 answer --bot <bot-id> --thread th_abc --answer Blue
 ```
 
-#### `approve --bot <name> --thread <id> --decision <decision> [--request <id>] [--any-thread]`
+#### `approve --bot <id> --thread <id> --decision <decision> [--request <id>] [--any-thread]`
 
 Reply to a **permission or approval request** (`command`, `file-read`, `file-change`, `permission`, `mcp-elicitation`). A separate command on purpose, so answering a question can never approve something. `--decision` is required: `accept`, `acceptForSession`, `acceptAlways`, `decline` or `cancel`; when the request lists its choices, only those are accepted. Sends `runtime-request.respond` with `decision`. Fails if the thread is waiting on a question instead.
 
 ```powershell
-.\grokbot-dispatcher.ps1 approve --bot GuideBot --thread th_abc --decision accept
-.\grokbot-dispatcher.ps1 approve --bot GuideBot --thread th_abc --decision decline
+.\grokbot-dispatcher.ps1 approve --bot <bot-id> --thread th_abc --decision accept
+.\grokbot-dispatcher.ps1 approve --bot <bot-id> --thread th_abc --decision decline
 ```
 
-#### `model --bot <name> --thread <id> --model <id> [--instance <id>] [--effort <id>] [--any-thread]`
+#### `model --bot <id> --thread <id> --model <id> [--instance <id>] [--effort <id>] [--any-thread]`
 
 Switch the thread's model for the next turn. Same validation as `launch` (model manifest + provider cache). `--instance` defaults to the thread's current provider instance. **Only between turns:** refused while a turn is running or the thread is waiting on a question or approval. Sends `thread.model-selection.set` (T3's UI sends this for a same- or cross-instance switch, because the server reports `serverResolvedCommandContext`).
 
 ```powershell
-.\grokbot-dispatcher.ps1 model --bot GuideBot --thread th_abc --model claude-sonnet-5-5 --effort medium
+.\grokbot-dispatcher.ps1 model --bot <bot-id> --thread th_abc --model claude-sonnet-5-5 --effort medium
 ```
 
-#### `settle` / `unsettle --bot <name> --thread <id> [--any-thread]`
+#### `settle` / `unsettle --bot <id> --thread <id> [--any-thread]`
 
 Settle a thread, as T3 does when a thread's PR merges. Use it for review and question threads that never get a PR. `thread.settle` (`{ type, commandId, threadId }`) and `thread.unsettle` (`reason: "user"`). A settled thread releases its worktree for reuse and is no longer tracked by the watcher. Sending a new message to a settled thread unsettles it (T3 does that itself).
 
-#### `archive` / `unarchive --bot <name> --thread <id> [--any-thread]`
+#### `archive` / `unarchive --bot <id> --thread <id> [--any-thread]`
 
 `thread.archive` / `thread.unarchive`. An archived thread also releases its worktree.
 
-#### `rename --bot <name> --thread <id> --title <text> [--any-thread]`
+#### `rename --bot <id> --thread <id> --title <text> [--any-thread]`
 
-`thread.metadata.update` with only `title`. On the bot's own threads the `<bot> · ` prefix is kept (added if missing, never doubled); a thread renamed with `--any-thread` that the bot did not start gets the title as given.
+`thread.metadata.update` with only `title`. On the bot's own threads the `<display name> · ` prefix is kept (its current name, so a renamed bot's threads take the new one) (added if missing, never doubled); a thread renamed with `--any-thread` that the bot did not start gets the title as given.
 
-#### `fork --bot <name> --thread <id> [--title <text>] [--from-run <runId>] [--any-thread]`
+#### `fork --bot <id> --thread <id> [--title <text>] [--from-run <runId>] [--any-thread]`
 
-Fork the thread from its latest finished run (or `--from-run <runId>`), as the UI's "Fork from this response" does: `thread.fork` with `sourcePoint: { type: "run", runId }` and a new thread id. The title defaults to `<title> fork`, with the bot's name in front. The new thread is added to the bot's thread log, so the bot can use it like its own.
+Fork the thread from its latest finished run (or `--from-run <runId>`), as the UI's "Fork from this response" does: `thread.fork` with `sourcePoint: { type: "run", runId }` and a new thread id. The title defaults to `<title> fork`, with the bot's display name in front (`bot-name-missing` when it has none). The new thread is added to the bot's thread log, so the bot can use it like its own.
 
 Known T3 limitation (seen live on this machine with Claude Haiku 4.5, Haiku 5.5 and Sonnet 5.5): the fork is created with the source history, but its first follow-up turn fails with "Claude Agent SDK query failed" because T3's Claude adapter cannot run the native `session.fork`. T3's own fork tool fails the same way, so this is not caused by grokbot-dispatcher.
 
 Deliberately not included: undo, checkpoint rollback, delete, pin and snooze.
 
-#### `auto-resume --bot <name> --thread <id> [--off] [--any-thread]`
+#### `auto-resume --bot <id> --thread <id> [--off] [--any-thread]`
 
 **On by default.** When a bot's thread stops on the account's usage limit, the watcher arms T3's own limit recovery for it before the `limit` wake goes out: `thread.metadata.update` with `limitRecovery: { runId, resetAt, autoResume: true }` for the failed run and T3's reset time, the same as the "resume when the limit resets" choice in T3's app. The wake then says `autoResume: true` and `resumeAt` (when). At the reset T3 sends "Continue where you left off." to the thread (shown in `read` as `from: "t3"`; never taken for the user stepping in). The bot needs to run nothing and keep no schedule of its own.
 
@@ -413,20 +444,20 @@ The watcher arms each limit stop once (a later limit stop is a new run, armed ag
 `auto-resume --off` opts the thread out: kept in `~/.grokbot-dispatcher/auto-resume.json` (by thread id), so the watcher never arms it, on this limit stop or any later one, and if the thread is stopped right now its armed resume is turned off. `auto-resume` without `--off` opts the thread back in and, if it is stopped on a limit now, arms it at once.
 
 ```powershell
-.\grokbot-dispatcher.ps1 auto-resume --bot GuideBot --thread th_abc --off
+.\grokbot-dispatcher.ps1 auto-resume --bot <bot-id> --thread th_abc --off
 # {"ok":true,"threadId":"…","by":"t3","optOut":true,"runId":"run:…:ordinal:4","resetAt":"2026-10-27T13:00:00.000Z","autoResume":false,"sequence":…}
-.\grokbot-dispatcher.ps1 auto-resume --bot GuideBot --thread th_abc
+.\grokbot-dispatcher.ps1 auto-resume --bot <bot-id> --thread th_abc
 # {"ok":true,"threadId":"…","by":"t3","optOut":false,"runId":"run:…:ordinal:4","resetAt":"2026-10-27T13:00:00.000Z","autoResume":true,"sequence":…}
 ```
 
 A thread not stopped on a usage limit right now only has its choice recorded: `{"ok":true,"threadId":"…","autoResume":…,"optOut":…,"limited":false}`. Without `--off`, a limit stop T3 has no reset time for fails with `code: "no-reset-time"` (send a follow-up once the limit has reset). A thread in a low-usage pause is resumed by the watcher; `auto-resume` then reports `"by": "watcher"` with the pause and changes nothing (`--off` does not cancel the pause's own resume).
 
-#### When the user steps in: `takeover` / `handback --bot <name> --thread <id> [--any-thread]`
+#### When the user steps in: `takeover` / `handback --bot <id> --thread <id> [--any-thread]`
 
 If the user types a free-form message in a bot's thread while nothing is waiting on an answer, the watcher wakes that bot **once** with `status: "user-stepped-in"` and pauses that bot's notifications for the thread:
 
 ```json
-{"bot":"CoreBot","threadId":"…","title":"…","projectId":"…","status":"user-stepped-in","at":"…","user":"Alex","text":"Alex stepped in"}
+{"bot":"<bot id>","threadId":"…","title":"…","projectId":"…","status":"user-stepped-in","at":"…","user":"Alex","text":"Alex stepped in"}
 ```
 
 The bot should then ask the user whether they are taking over, and act on the reply:
@@ -436,19 +467,19 @@ The bot should then ask the user whether they are taking over, and act on the re
 
 What counts as stepping in:
 
-- A message a bot sent through grokbot-dispatcher is never stepping in. grokbot-dispatcher records each message id before it sends it (`<bot>.sent.json`).
+- A message a bot sent through grokbot-dispatcher is never stepping in. grokbot-dispatcher records each message id before it sends it (`<id>.sent.json`).
 - Answering a question or approval in the app sends no message. A message typed while a question or approval is waiting answers it (T3 cancels the request and steers the message into the run), so it isn't stepping in either. The watcher notifies the next state as normal.
 - Messages T3 or an agent wrote (`createdBy` other than `user`, or created by T3's server, such as its "Continue where you left off." after a usage limit) are never stepping in.
 - While paused or taken over, more user turns (and their completions) wake nobody; their states are recorded as seen. The pause is kept in `~/.grokbot-dispatcher/takeover.json` (the watcher and the CLI take a lock file around each update), so it survives a watcher restart. A wake that could not be delivered is retried every 5 minutes, also after a restart, until it gets through.
 - A state reached after the `handback` (e.g. a run that completed just after it) is notified as usual; only what happened before it is skipped.
-- A bot with no `<bot>.sent.json` yet (a grokbot-dispatcher older than this) records nothing it sends, so its messages can't be told from the user's: stepping in is not detected for its threads until it uses this version.
+- A bot with no `<id>.sent.json` yet (a grokbot-dispatcher older than this) records nothing it sends, so its messages can't be told from the user's: stepping in is not detected for its threads until it uses this version.
 - In a [CLI session](#cli-sessions) (the user attached to it in a terminal, or opened it in the CLI's app), a prompt is stepping in when the bot's sent log doesn't have it: the bot's prompts are recorded by a digest of their text before they are sent, and the session's `prompt-submitted` hook reports the same digest. The n-th prompt of the same text in a session is numbered (`<digest>#<n>`), as the bot's are, so the user typing words the bot sent before is still stepping in. While the user has a CLI session (stepped in or taken over), the bot sends nothing into it: `send`, `compact`, `interrupt`, `stop`, `answer` and `approve` fail with `code: "session-taken-over"` (`--any-thread` doesn't change that), and the watcher sends nothing either. `takeover` and `handback` work as for a T3 thread, add a `session` block (`threadId`, `bot`, `backend`, `sessionId`, `name`, `worktree`, `branch`, `open`, `startedAt`, `state`, `stateAt`), and handing back sends nothing into the session. A backend that knows which client sent a prompt says so: on [`codex`](#the-codex-backend), a prompt whose client id is not one the bot sent (the user's `codex resume --remote`, or the ChatGPT app) is stepping in whatever its text. A backend that keeps a thread open (its `handoff` group; codex) also lets go of it on `takeover`, so the user can continue it in the backend's own app: the output adds `release` (`released`; `pending: true` when a turn is running, and it is let go of once that turn ends; `reason` and `note` when it is kept; `appLink`, the link that opens it in the app; `error` when letting go failed, the takeover standing anyway). See [In the ChatGPT app](#in-the-chatgpt-app). A T3 thread is never a CLI session, so none of this changes T3's threads.
 
 `notify user --name <name>` sets the name in `"<name> stepped in"` (default "The user").
 
 ### `watch [--status | --stop] [--dry-run]` — wake bots when their threads settle
 
-A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.grokbot-dispatcher/<bot>.threads.json`):
+A background watcher that POSTs a short note to a bot's Grok Bot routine webhook when a thread **that bot launched** (any thread in `~/.grokbot-dispatcher/<id>.threads.json`):
 
 - finishes a turn (`completed`),
 - finished a turn but is still waiting on a delegated task or a background command it waits on, with no activity for the stall window (`stalled`, see below),
@@ -459,7 +490,7 @@ A background watcher that POSTs a short note to a bot's Grok Bot routine webhook
 - stops on a pending approval (`approval-pending`),
 - asks a question (`question-pending`),
 - or has been idle and unsettled for more than a day (`idle-unsettled`, sent once per idle spell). Settle it, archive it or follow up.
-- It also sends `user-stepped-in` once when the user types in the thread themselves, then holds that thread's notifications until `handback` (see [When the user steps in](#when-the-user-steps-in-takeover--handback---bot-name---thread-id---any-thread)).
+- It also sends `user-stepped-in` once when the user types in the thread themselves, then holds that thread's notifications until `handback` (see [When the user steps in](#when-the-user-steps-in-takeover--handback---bot-id---thread-id---any-thread)).
 - And, about no thread, `auth-failing` to every bot when the shared T3 API key can't be renewed or T3 refuses it (see [`auth-failing`](#auth-failing-wake)).
 
 **A busy thread is never woken.** A run end wakes the bot only while it is the thread's state (and, under the default [wake policy](#wake-policy-per-bot), only once it has settled). While a run is still going behind a newer latest run (T3 queued a follow-up, such as a delegated task's result, and cancelled it before it started because the running turn took the result itself), nothing is sent for that cancel: the running turn's own end is the wake (see *Queued follow-ups* below). A follow-up cancelled or interrupted before it ever started is never a wake of its own either (log: `skip-unstarted`). When the run before it is already decided, that run's record stands for it too (`covers` in `notify-state.json`), so the earlier wake is still re-sent while unread (as far as the bot's `resend` setting re-sends it). When the end of a run before it that started is still to go out, it is recorded as `"outcome": "unstarted"`. While a run before it is still being looked up and isn't known to have started, nothing is decided yet. Only when nothing told the bot that the turn before it ended is it still sent, as the one sign of that. It is also sent (once, with `"unstarted": true`) when a message was written in the thread after that turn ended: the cancelled run was then most likely the bot's own follow-up, queued and cancelled before it started, and the bot would otherwise wait for a reply that never comes (a rare extra wake beats a thread left waiting). A run that failed before it started, or was cancelled after it started, wakes as usual, and so do questions and approvals in the running turn. Right before each POST the watcher looks again: a run end (or `stalled`) the thread has moved past since it was planned (a queued run started about a second after the turn ended, or it shows a newer state; a follow-up only queued, not yet started, doesn't count) is dropped (log: `skip-moved-on`, or `skip-stalled-moved-on` for a stall), and the next state's wake stands for it (it is listed in that wake's `foldedEnds`). A run end looked up behind a newer run and a final wake are not dropped this way.
@@ -511,11 +542,11 @@ Set the window with `GROKBOT_DISPATCHER_WORKTREE_STALL_MINUTES` (env) or `"workt
 
 <a id="auth-failing-wake"></a>**`auth-failing`.** Not about a thread: sent to every bot in `notify.json` when the shared T3 API key is in trouble, with `threadId`, `title` and `projectId` `null` and an `auth` block: `problem` (`renew-failed`: renewing the key failed, the old one works until `expiresAt`; `refused`: T3 refuses the key, so no other wake can go out), `error` (what failed, redacted as wake text), `expiresAt` (ISO or `null`) and `fix` (`grokbot-dispatcher auth --renew`). Tell the user: the fix usually needs them (npx or the network missing, T3 not running). It is sent when the problem starts or changes, and again at most every 12 hours while it lasts; never re-sent as unread. The watcher logs `auth-problem`, `auth-renew-failed`, `auth-wake-sent` / `auth-wake-failed`, and `auth-recovered` when the problem is over; a renewal logs `auth-renewed`, and each of its warnings (a revoke that failed, a renewal cut short and finished) `auth-renew-warning`.
 
-**Payload.** Ids, status and reason, plus a `result` block on the wakes marked above, so the bot needn't run `read` first. This is **wake format version 1** ([`lib/wake/format.js`](../lib/wake/format.js) lists every field). The version is carried next to the payload inside grokbot-dispatcher, not in it, so the body a routine receives has no `version` field. Fields are only ever added to version 1; renaming or removing one is a new version, which each [connector](#notifier-connectors) must say it reads.
+**Payload.** Ids, status and reason, plus a `result` block on the wakes marked above, so the bot needn't run `read` first. This is **wake format version 1** ([`lib/wake/format.js`](../lib/wake/format.js) lists every field). `bot` is the bot's agent ID (a bot set up before IDs got its old name there until it was [migrated](#bot-migrate---name-old-name---id-agent-id)). The version is carried next to the payload inside grokbot-dispatcher, not in it, so the body a routine receives has no `version` field. Fields are only ever added to version 1; renaming or removing one is a new version, which each [connector](#notifier-connectors) must say it reads.
 
 ```json
 {
-  "bot": "CoreBot", "threadId": "…", "title": "…", "projectId": "…",
+  "bot": "<bot id>", "threadId": "…", "title": "…", "projectId": "…",
   "status": "stalled", "reason": "stalled", "at": "2026-10-21T08:20:00.000Z",
   "idleSec": 1200, "idleSince": "2026-10-21T08:00:00.000Z",
   "pendingTasks": [{ "kind": "subagent", "description": "Codex review: …" }],
@@ -536,7 +567,7 @@ Set the window with `GROKBOT_DISPATCHER_WORKTREE_STALL_MINUTES` (env) or `"workt
 - `foldedEnds`: run ends since the thread's last wake that woke nobody on their own (see [Wake policy](#wake-policy-per-bot)), oldest end first: `[{ "status": "completed", "runId": "run:…:ordinal:3", "at": "…" }]`, with `"unstarted": true` on a cancelled or interrupted run that never started. Left out when there are none. A re-send carries the same list.
 - `unstarted: true`: a `cancelled` or `interrupted` wake for a run that never started (it did nothing, so there is no work of its own to look at).
 - `jobs`: on a `completed` that waited for background jobs, and on `job-running`. One entry per job (a process and what it started), at most 5 (`jobsMore` counts the rest): `pid`, `name`, `cmd` (redacted like the result text, plus everything from the first secret-looking flag such as `--password`, `--token` or `-ApiKey` to the end of the command line, wherever it sits, quoted or not; cut to 300 characters), `startedAt`, `runSec`, `running`, `exitCode` (the job's own exit code, `null` when it couldn't be watched), `endedAt`, `processes` (how many processes the job had, its shells included), `shellPid` (when the job runs in a shell it started: that shell's pid; `pid` is then the job's first real command), and while running `cpuSec`, `cpuActive` (CPU time grew over the last `sampleSec`). `jobsHeldSec`: how long the wake has been held.
-- `resetAt`, `autoResume`, `resumeAt`: `limit` only. A run that stopped on the account's usage limit (T3 marks it `failed` with `lastErrorClass: "usage_limit"` and `usageLimitResetAt`) wakes as `limit` instead of `failed`, with `resetAt` (when the limit resets, ISO, `null` if T3 has none), `autoResume` (whether T3 will resume it then; the watcher arms that by default before the wake goes out, see [`auto-resume`](#auto-resume---bot-name---thread-id---off---any-thread)) and `resumeAt` (when it resumes: `resetAt` when `autoResume`, else `null`). `result.error` has T3's limit message. It is still recorded under the run's `failed` key, so a `--wait` that returned the failure covers it. The same goes for a limit stop the watcher only learns of from the thread projection (a queued follow-up became the latest run first); T3 resumes nothing for that one unless it was armed already, since the follow-up carries on.
+- `resetAt`, `autoResume`, `resumeAt`: `limit` only. A run that stopped on the account's usage limit (T3 marks it `failed` with `lastErrorClass: "usage_limit"` and `usageLimitResetAt`) wakes as `limit` instead of `failed`, with `resetAt` (when the limit resets, ISO, `null` if T3 has none), `autoResume` (whether T3 will resume it then; the watcher arms that by default before the wake goes out, see [`auto-resume`](#auto-resume---bot-id---thread-id---off---any-thread)) and `resumeAt` (when it resumes: `resetAt` when `autoResume`, else `null`). `result.error` has T3's limit message. It is still recorded under the run's `failed` key, so a `--wait` that returned the failure covers it. The same goes for a limit stop the watcher only learns of from the thread projection (a queued follow-up became the latest run first); T3 resumes nothing for that one unless it was armed already, since the follow-up carries on.
 - `awaiting`: on `completed` (and `idle-unsettled`) wakes when it applies: `plan-ready` (the thread proposed a plan for review, T3's `hasActionableProposedPlan`) or `asked-you` (nothing pending, and the last assistant reply ends with a question). `status` stays `completed`.
 - `approval`: on `approval-pending` wakes: `kind`, `detail` (what is being approved, redacted like the result text, one line, at most 300 characters), and the [risk hint](#risk-hint-on-approvals) `risk` and `riskReasons`. Read from the thread projection with the same bounded lookup as a result block; if it can't be read, only `kind` and a hint from it, with `partial: true`.
 - `resetAt`, `resumeAt`, `pauseAt`, `percentLeft`, `compacted`: `paused-low-usage` only (see [Low-usage pause](#low-usage-pause---pause-at)).
@@ -591,7 +622,7 @@ A re-sent wake (see **Unread wakes are re-sent** below) carries the same fields,
 
 #### Wake policy (per bot)
 
-How eagerly a bot is woken is set per bot in `notify.json`, as `"wake": { "<bot>": { "wakePolicy": …, "settleSeconds": …, "resend": … } }` (`notify wake`, see [notify](#notify-set---bot-name---header-name)). Each field is optional; a bot without an entry gets `act`.
+How eagerly a bot is woken is set per bot in `notify.json`, as `"wake": { "<bot id>": { "wakePolicy": …, "settleSeconds": …, "resend": … } }` (`notify wake`, see [notify](#notify-set---bot-id---header-name)). Each field is optional; a bot without an entry gets `act`.
 
 - `"wakePolicy": "act"` (the default): wake only when the bot has something to act on. A run end (and `stalled`) goes out only once the thread has stayed in it for `settleSeconds` (default **45**), counted from the run's end, so a restart waits out only what is left and an end learned of late goes out at once (log: `hold-settle`). If the agent carries on by itself meanwhile (a delegated task's result, a background command or a pull-request update starts the next run), that end is not sent (log: `skip-moved-on` with `settling: true`) and is listed in the next wake instead. A follow-up only queued, not yet started, doesn't count: the end still goes out once the window has passed, unless the follow-up is queued behind background work the thread waits on (see *A `completed` wake waits for background work* above), when the end is listed in the next wake instead. A waiting end is kept in `notify-state.json` (`settling`) until it is recorded, so a restart or a failed delivery doesn't lose it. The same goes for an earlier run's end found behind a newer run (see *Queued follow-ups* below) once that newer run has started (`skip-moved-on` with `hidden: true`, recorded as `"outcome": "folded"`); one whose newer run hasn't started waits out the window like any other, and a `limit` stop found this way goes out at once. Questions, approvals, `limit`, `paused-low-usage`, `user-stepped-in`, `job-running`, `idle-unsettled`, `final` and unwoken wakes never wait. Only questions and approvals are re-sent while unread (`"resend": "input-only"`). A real finish so reaches the bot up to `settleSeconds` later.
 - `"wakePolicy": "all"`: the behaviour before wake policies. Every run end goes out at once (`settleSeconds` 0) and every unread wake is re-sent (`"resend": "all"`).
@@ -612,7 +643,7 @@ To turn it off, put `{"tray": false}` in `~/.grokbot-dispatcher/settings.json` (
 
 #### Low-usage pause: `--pause-at`
 
-Opt-in per thread (`launch --pause-at <percent>`) or per bot (`notify pause-at --bot <name> --percent <n>`, the default for its threads launched without `--pause-at`; `--pause-at off` opts a thread out). While such a thread runs, the watcher checks the usage left on the thread's own provider instance (the same numbers as the `usage` block, at most every 30 s). When a current window drops below the threshold:
+Opt-in per thread (`launch --pause-at <percent>`) or per bot (`notify pause-at --bot <id> --percent <n>`, the default for its threads launched without `--pause-at`; `--pause-at off` opts a thread out). While such a thread runs, the watcher checks the usage left on the thread's own provider instance (the same numbers as the `usage` block, at most every 30 s). When a current window drops below the threshold:
 
 1. It sends the thread **one** short message: finish the step you are on, commit your work or note what is left, then stop. Steered into the running turn when the provider can do that without cutting off a running tool (Codex), else queued behind the turn (Claude: T3 reports that its steering interrupts the running tool, so the message waits for the turn's end and the thread then wraps up in a short turn of its own). A provider that can do neither isn't asked; the pause then starts when its turn ends. Only one per pause: it is recorded before it is sent (in `notify-state.json`, and in the bot's sent log so it is never taken for the user stepping in), and a retry reuses the same command id, which T3 applies once. Nothing is asked while a question or approval waits (a message would answer it), also on a retry; it is asked once that is resolved. Right before each message (the ask, the compaction, the resume) the watcher checks again that the pause still stands, that the user hasn't stepped in and that no new user message is still being sorted out (else it waits 10 s and looks again), and before the resume that nothing happened in the thread since the pause.
 2. It **never** interrupts or stops the thread. It waits for the turn to end, however long that takes. Questions and approvals in the meantime wake the bot as usual.
@@ -621,7 +652,7 @@ Opt-in per thread (`launch --pause-at <percent>`) or per bot (`notify pause-at -
 
 ```json
 {
-  "bot": "CoreBot", "threadId": "…", "title": "…", "projectId": "…",
+  "bot": "<bot id>", "threadId": "…", "title": "…", "projectId": "…",
   "status": "paused-low-usage", "reason": "paused-low-usage", "at": "2026-10-27T09:42:10.000Z",
   "resetAt": "2026-10-27T13:00:00.000Z", "resumeAt": "2026-10-27T13:01:00.000Z",
   "pauseAt": 15, "percentLeft": 12, "compacted": true,
@@ -630,7 +661,7 @@ Opt-in per thread (`launch --pause-at <percent>`) or per bot (`notify pause-at -
 }
 ```
 
-   `resetAt`: when the low windows reset (the latest of them; `null` if one has no reset time). `resumeAt`: `resetAt` plus one minute. `percentLeft`: the usage left when it was asked; `pauseAt`: the threshold. `compacted`: `true`, `false` (the provider can't compact, or the compaction failed) or `"unknown"` (it hadn't ended after 5 minutes; the watcher then waits for it to end before the resume, and its end wakes nobody). A compaction that itself hits the usage limit ends the pause: the bot gets a `limit` wake instead (resumed at the reset by [`auto-resume`](#auto-resume---bot-name---thread-id---off---any-thread), on by default). A question or approval that comes up meanwhile wakes the bot at once, as usual; the pause wake follows once it is answered. A compaction that fails otherwise gets the pause wake (`compacted: false`) and then its own `failed` wake; the resume still happens. `result` is the paused turn's, so `lastMessage` is what the thread said it finished and left. Re-sent like any unread wake (under `"resend": "all"`; see [Wake policy](#wake-policy-per-bot)).
+   `resetAt`: when the low windows reset (the latest of them; `null` if one has no reset time). `resumeAt`: `resetAt` plus one minute. `percentLeft`: the usage left when it was asked; `pauseAt`: the threshold. `compacted`: `true`, `false` (the provider can't compact, or the compaction failed) or `"unknown"` (it hadn't ended after 5 minutes; the watcher then waits for it to end before the resume, and its end wakes nobody). A compaction that itself hits the usage limit ends the pause: the bot gets a `limit` wake instead (resumed at the reset by [`auto-resume`](#auto-resume---bot-id---thread-id---off---any-thread), on by default). A question or approval that comes up meanwhile wakes the bot at once, as usual; the pause wake follows once it is answered. A compaction that fails otherwise gets the pause wake (`compacted: false`) and then its own `failed` wake; the resume still happens. `result` is the paused turn's, so `lastMessage` is what the thread said it finished and left. Re-sent like any unread wake (under `"resend": "all"`; see [Wake policy](#wake-policy-per-bot)).
 5. At `resumeAt` the watcher sends "Continue where you left off. (The usage limit has reset.)" to the thread (recorded in the bot's sent log). With no reset time known, it resumes once the usage shows the account at or above the threshold again. The bot needs no schedule of its own.
 
 What stops a pause: the user stepping in (`user-stepped-in`, `takeover`): nothing more is sent, compacted or resumed. The thread settled, archived or deleted. A turn that ends other than `completed`: its own wake goes out as usual (a usage limit as `limit`). A follow-up (from the bot or the user) while paused cancels the resume; its end wakes the bot as usual. All threads on one account may pause together. The pause is kept in `notify-state.json` (`pauses`), so a restart carries on; `read` shows it as `pause`. `watch --dry-run` logs `pause-dry-run` and sends nothing to T3. Log lines: `pause-low-usage`, `pause-asked`, `pause-compacting`, `pause-ready`, `pause-resumed`, `pause-dropped` (with the reason).
@@ -662,37 +693,37 @@ All three print the same status object (`ok`, `running`, `pid`, …); only the o
 
 **Delivery:** through the bot's [connector](#notifier-connectors) (`grokbot` unless its config names another). Up to 4 attempts (2 s / 5 s / 15 s back-off) on network errors, timeouts, 408/429/5xx. A transient failure is retried on the next poll, up to 3 rounds, then logged as `notify-gave-up`; a 4xx rejection (e.g. 401) is logged and not resent. One delivery per thread at a time, so an approval and the completion that follows arrive in order. A state reached during a delivery is sent after it, unless the thread has moved past it by then (see *A busy thread is never woken*).
 
-**Unread wakes are re-sent.** If the bot hasn't run `read` on the thread since a wake was sent (counted from when the webhook call started) (for example because its link to this machine was down), the same payload is sent again with `"resend": <n>` added: 30 minutes after the wake, then every hour, at most 6 times. Which wakes, the bot's `resend` setting says ([Wake policy](#wake-policy-per-bot)): by default (`"input-only"`) only `question-pending` and `approval-pending`, since someone is blocked on them and a bot that acts through T3's own tools never runs `read`; `"all"` every wake but `user-stepped-in`; `"off"` none. Re-sending stops as soon as the bot reads the thread, a message is written in the thread after the wake (the bot's own message is a sign it has it), the thread is settled, it is paused or taken over, or it reaches a new state (which is notified as usual and starts its own count). `read` records when the bot last read each thread in `<bot>.read.json`. `user-stepped-in` wakes are not re-sent: the thread stays paused, which already stops them.
+**Unread wakes are re-sent.** If the bot hasn't run `read` on the thread since a wake was sent (counted from when the webhook call started) (for example because its link to this machine was down), the same payload is sent again with `"resend": <n>` added: 30 minutes after the wake, then every hour, at most 6 times. Which wakes, the bot's `resend` setting says ([Wake policy](#wake-policy-per-bot)): by default (`"input-only"`) only `question-pending` and `approval-pending`, since someone is blocked on them and a bot that acts through T3's own tools never runs `read`; `"all"` every wake but `user-stepped-in`; `"off"` none. Re-sending stops as soon as the bot reads the thread, a message is written in the thread after the wake (the bot's own message is a sign it has it), the thread is settled, it is paused or taken over, or it reaches a new state (which is notified as usual and starts its own count). `read` records when the bot last read each thread in `<id>.read.json`. `user-stepped-in` wakes are not re-sent: the thread stays paused, which already stops them.
 
 **One wake per state.** A watcher sends at most one wake per thread, run and status while it runs. If a thread comes back to a state it has already been woken for (for example a run's end again after a question on it was answered without a new run), the watcher records it as `duplicate` and logs `duplicate-wake-blocked` instead of sending it again. It is still re-sent as above while the bot has not read the thread since that wake first went out, and its re-sends keep counting from where that wake's had got to, so it still goes out at most 6 more times in all. The check covers each thread's last 32 wakes (the oldest are forgotten first, long after their run). Only a re-send (`"resend": <n>`, above) or a `final` wake repeats one. A `job-running` wake counts per cap length, and a `limit` wake is not the same as a plain `failed` one for the same run.
 
 **Log:** `~/.grokbot-dispatcher/watch.log` (rotates at 1 MB, keeping the last five as `watch.log.1` (newest) to `watch.log.5`; bot, thread id, status, HTTP code only — no URLs, keys or turn text; error text is redacted. The exception is a dry run's `notify-dry-run` line, which carries the wake's payload: the thread's title and a `job-running` wake's job command lines, see `watch --dry-run` above).
 
-### `notify set --bot <name> [--header <name>]`
+### `notify set --bot <id> [--header <name>]`
 
-Save a bot's routine webhook to `~/.grokbot-dispatcher/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). Paste what the panel copies: either the whole line (`Authorization: Bearer <key>`) or just the value (`Bearer <key>`). If the pasted text starts with the header name and a colon (matched case-insensitively against the header in use), that prefix is dropped; the rest is sent verbatim as the header value, so keep any scheme such as `Bearer `. Configs saved with the full line are fixed up when loaded. `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key. `notify set --gui --bot <name>` opens the [local setup page](#setup-ui---bot-name---open---timeout-min-local-setup-page) instead of the prompt (same as `setup ui --bot <name>`).
+Save a bot's routine webhook to `~/.grokbot-dispatcher/notify.json` (outside the repo, user-only ACL). Paste the **Webhook URL**, then the **Authorization header** value from the routine panel at the prompts (the key is hidden while typing). Paste what the panel copies: either the whole line (`Authorization: Bearer <key>`) or just the value (`Bearer <key>`). If the pasted text starts with the header name and a colon (matched case-insensitively against the header in use), that prefix is dropped; the rest is sent verbatim as the header value, so keep any scheme such as `Bearer `. Configs saved with the full line are fixed up when loaded. `--header` overrides the header name. URL and key are never accepted as CLI arguments. Piped input also works: first line URL, second line key. `notify set --gui --bot <id>` opens the [local setup page](#setup-ui---bot-id---open---timeout-min-local-setup-page) instead of the prompt (same as `setup ui --bot <id>`).
 
 ```powershell
-.\grokbot-dispatcher.ps1 notify set --bot CoreBot
+.\grokbot-dispatcher.ps1 notify set --bot <bot-id>
 ```
 
-- `notify list` — configured bots (URL host and header name only), the user name, the `pauseAt` defaults and the `wake` settings.
+- `notify list` — configured bots by ID with their display name (`name`; URL host and header name only), the user name, the `pauseAt` defaults and the `wake` settings.
 - `notify user --name <name>` — the name used in "<name> stepped in".
-- `notify pause-at --bot <name> (--percent <1-99> | --off)` — the bot's default [low-usage pause](#low-usage-pause---pause-at) threshold, kept as `"pauseAt": { "<bot>": <n> }` in `notify.json`. It applies to the bot's threads launched without `--pause-at` (also ones already running). `notify list` shows the defaults.
-- `notify wake --bot <name> [--policy <act|all>] [--settle <seconds>] [--resend <input-only|all|off>] [--reset]` — the bot's [wake policy](#wake-policy-per-bot), kept as `"wake": { "<bot>": { "wakePolicy", "settleSeconds", "resend" } }` in `notify.json`. Fields not given are kept; `--reset` drops the bot's entry first (back to the `act` defaults). Prints the stored entry (`wake`, `null` when none) and the settings in force (`effective`). Applies on the watcher's next pass. `notify list` shows every bot's entry.
-- `notify remove --bot <name>`
-- `notify test --bot <name> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state, `result` and `usage` blocks included (same stall window as the watcher); `--dry-run` prints it without sending, otherwise POSTs it once.
+- `notify pause-at --bot <id> (--percent <1-99> | --off)` — the bot's default [low-usage pause](#low-usage-pause---pause-at) threshold, kept as `"pauseAt": { "<bot id>": <n> }` in `notify.json`. It applies to the bot's threads launched without `--pause-at` (also ones already running). `notify list` shows the defaults.
+- `notify wake --bot <id> [--policy <act|all>] [--settle <seconds>] [--resend <input-only|all|off>] [--reset]` — the bot's [wake policy](#wake-policy-per-bot), kept as `"wake": { "<bot id>": { "wakePolicy", "settleSeconds", "resend" } }` in `notify.json`. Fields not given are kept; `--reset` drops the bot's entry first (back to the `act` defaults). Prints the stored entry (`wake`, `null` when none) and the settings in force (`effective`). Applies on the watcher's next pass. `notify list` shows every bot's entry.
+- `notify remove --bot <id>`
+- `notify test --bot <id> [--thread <id>] [--dry-run]` — build the payload for the bot's newest logged thread (or `--thread`) from live T3 state, `result` and `usage` blocks included (same stall window as the watcher); `--dry-run` prints it without sending, otherwise POSTs it once.
 
-### `setup ui [--bot <name>] [--open] [--timeout <min>]`: local setup page
+### `setup ui [--bot <id>] [--open] [--timeout <min>]`: local setup page
 
 A bot can't read its own webhook URL or key, and the user shouldn't paste the key into chat. `setup ui` starts a small page on this computer instead and returns at once with a one-time link for the bot to pass on:
 
 ```powershell
-.\grokbot-dispatcher.ps1 setup ui --bot CoreBot
-# {"ok":true,"url":"http://127.0.0.1:53817/s/<64 hex>","expiresAt":"…","pid":4242,"bot":"CoreBot","fallback":"grokbot-dispatcher notify set --bot CoreBot","opened":false}
+.\grokbot-dispatcher.ps1 setup ui --bot <bot-id>
+# {"ok":true,"url":"http://127.0.0.1:53817/s/<64 hex>","expiresAt":"…","pid":4242,"bot":"<bot-id>","fallback":"grokbot-dispatcher notify set --bot <bot-id>","opened":false}
 ```
 
-The user opens the link, pastes the **Webhook URL** and the **Authorization header** (whole line or value, as for `notify set`) and presses Save. The page then shows the webhook's host and "key set ✓", never the key, and saves through the same locked, atomic write as `notify set` (the file secured before it is renamed into place). Without `--bot` the page asks for the bot's name (letters, digits, `.`, `_`, `-`). The header is `--header`, else the one the bot already uses, else `Authorization`. `expiresAt` is when the link stops working; `fallback` is the terminal command to offer if the page can't be used (another machine, no browser).
+The user opens the link, pastes the **Webhook URL** and the **Authorization header** (whole line or value, as for `notify set`) and presses Save. The page then shows the webhook's host and "key set ✓", never the key, and saves through the same locked, atomic write as `notify set` (the file secured before it is renamed into place). The link carries no bot name: with `--bot <id>` the page is for that bot (shown by its display name, with its ID), and asks for its display name, filled with the one kept; without `--bot` it asks for the bot's agent ID (checked: a UUID) and name. A save keeps the name in `bots.json` (so it renames the bot too) and the webhook under the ID; one for a bot that has no name yet needs one typed. The header is `--header`, else the one the bot already uses, else `Authorization`. `expiresAt` is when the link stops working; `fallback` is the terminal command to offer if the page can't be used (another machine, no browser).
 
 - **Server.** A hidden process (`setup ui --run`, started like `watch --run`) listening on `127.0.0.1` only, on a free port: never `localhost`, `::`, `0.0.0.0` or the LAN. It makes the link's token itself and hands `{port, token}` back to `setup ui` over its stdout pipe, so the token is never in a command line or the environment. `~/.grokbot-dispatcher/setup-ui.json` records `{pid, port, mode, startedAt, expiresAt}` (`expiresAt`: the server's latest end), never the link. Starting a new page stops the old one (one `setup ui` or `setup ui --stop` runs at a time, under `setup-ui.json.lock`); `setup ui --stop` stops it. Before killing the recorded pid, both check that the server's port still answers `GET /ping` with that pid and start time, so a pid reused by another program after the server died is never killed (a server too busy to answer, say while a save waits for `notify.json`'s lock, is asked again for up to 20 s).
 - **Browser.** Opened only with `--open` (Windows `explorer.exe`, macOS `open`, Linux `xdg-open`), and never over SSH (`SSH_CONNECTION` set) or on Linux without `DISPLAY`/`WAYLAND_DISPLAY`; the output says `"opened"` and, when skipped, `"openSkipped"`.
@@ -701,7 +732,7 @@ The user opens the link, pastes the **Webhook URL** and the **Authorization head
 - **Lifetime.** The server stops about 3 s after a successful save, after 2 minutes without a request from the page (counted once the link is used; before that, the link's 10 minutes), after 30 minutes in all (`--timeout <min>`, 1-120), or after 20 requests with a bad link or no session.
 - **Send test.** The **Send test** button sends one synthetic wake through the connector using the URL, key and header currently in the form, without saving. The payload has `status: "test"` and a short message identifying it as a setup-page test; the thread and project ids are clearly fake placeholders. The result is shown inline: success shows the HTTP status, a 401/403 says the key was rejected, a timeout says the URL didn't answer in 10 s, and a network error says the URL couldn't be reached. The key never appears in any result or log. Tests are rate-limited to one per 3 s per session, and a test does not reset the server's idle timer or interfere with the 3 s close after a save.
 - **Status mode.** When started without `--bot` (or from the tray's "Open status / setup…"), the page shows a status view instead of the setup form. The status view shows the watcher state (running, pid, tracked threads, last error), whether the backend is reachable (its `health.ping`, with a 3 s timeout each poll; shown as `T3: reachable` for T3), and each configured bot's connector type and URL host (never the key). Each bot row has a **Set up** button that switches inline to the setup form for that bot — no new link. To set up a bot that has no webhook yet, type its name in the field at the bottom and click **Set up**. A greyed-out "Backend: T3 Code, Claude Code and Codex are supported." section appears at the bottom; there is no backend setting yet (which one a bot uses is `GROKBOT_DISPATCHER_BACKEND`, not something this page configures). The page polls `GET /api/status` every 10 s, which resets the 2-minute idle timer so the server stays up while the page is open; the 30-minute absolute limit still applies. The key never appears in any status response or log.
-- **Sessions.** A read-only list below the bots, the same rows as [`sessions`](#sessions---bot-name---backend-name---json) (bot, backend, title, status, last activity), each with a **Copy** button for its `open` command (never shown as a link: the user runs it themselves) and, where the row has an `appLink` (codex), an **Open in app** link. Comes from `GET /api/status`'s `sessions` array, so it refreshes with the same 10 s poll; empty, it says so instead of showing nothing.
+- **Sessions.** A read-only list below the bots, the same rows as [`sessions`](#sessions---bot-id---backend-name---json) (bot, backend, title, status, last activity), each with a **Copy** button for its `open` command (never shown as a link: the user runs it themselves) and, where the row has an `appLink` (codex), an **Open in app** link. Comes from `GET /api/status`'s `sessions` array, so it refreshes with the same 10 s poll; empty, it says so instead of showing nothing.
 - **Remote Control.** A checkbox, "Show Claude Code sessions at claude.ai/code", reflecting `settings.json`'s `claude.remoteControl` (off by default; `GET /api/status`'s `claudeRemoteControl`). Flipping it `POST`s `{ "on": <bool> }` to `/api/remote-control` (status mode only; session, Origin and CSRF checked as `/api/save` is) and [`setClaudeRemoteControl`](../lib/state/settings.js) writes the setting; it takes effect on the *next* `launch` on the claude backend (a running session's Remote Control can't be turned on from outside — `/remote-control` in the session does that). The checkbox has no effect on another backend, and says so.
 - **No key anywhere else.** The key is never written to stdout, stderr, `watch.log` or `setup-ui.json`, and every error is redacted. `watch.log` gets `setup-ui-started`, `setup-ui-session`, `setup-ui-saved` (bot and host), `setup-ui-tested`, `setup-ui-refused` and `setup-ui-closed` (with the reason).
 
@@ -715,7 +746,7 @@ The contract ([`lib/notifiers/index.js`](../lib/notifiers/index.js)): a connecto
 
 A backend is what runs the threads. The commands and the watcher reach it only through a worker: a backend bound to the bot's session. The built-in backends are `t3` (T3 Code, the default) `claude` ([Claude Code's background sessions](#claude-code-backend)) and [`codex`](#the-codex-backend) (Codex threads on the user's own Codex app-server daemon); `GROKBOT_DISPATCHER_BACKEND` selects another by name (unset or blank: `t3`), so no bot needs any config. An unknown name fails every command with `code: "unknown-backend"`.
 
-**Each thread keeps its backend.** `launch` and `fork` write the backend into the thread's record in `<bot>.threads.json` (`"backend": "t3"`); a record written before that has none and is read as `t3`'s, so existing thread logs need no change. A command about a thread (`send`, `read`, `thread`, `stop`, `settle`, …) goes to the backend that runs it, not to the selected one:
+**Each thread keeps its backend.** `launch` and `fork` write the backend into the thread's record in `<id>.threads.json` (`"backend": "t3"`); a record written before that has none and is read as `t3`'s, so existing thread logs need no change. A command about a thread (`send`, `read`, `thread`, `stop`, `settle`, …) goes to the backend that runs it, not to the selected one:
 
 1. a thread in the bot's log: the backend its record names (a backend this install doesn't have fails with `code: "unknown-backend"`);
 2. a full id no bot logged: the backend that takes it for one of its own (`threads.owns`; t3: any id holding a `:`; codex: `codex-<uuid>`);
@@ -763,7 +794,7 @@ What every CLI backend (one whose threads are sessions of a coding CLI the user 
 
 - **The session registry** (`~/.grokbot-dispatcher/cli-sessions.json`, [`lib/state/session-registry.js`](../lib/state/session-registry.js)): each session a bot started, with its `threadId` (the id the bot's commands take), `bot`, `backend`, `sessionId` (the CLI's own id, the one its hooks report), `name`, `worktree`, `branch`, `open` (the CLI's own command that opens the session, e.g. `claude attach 5e550001`), `startedAt` and last known `state`: `busy`, `idle`, `waiting-approval` or `stopped`, with `stateAt`; `settledAt` / `archivedAt` once the bot settled or archived the thread (the watcher then stops tracking it, as for a T3 thread). One session is one thread. A stopped session is dropped 30 days after it stopped. A backend may keep its own bookkeeping in a record under its name (codex: `codex`).
 - **Hook wake intake** ([`lib/sessions/hook-events.js`](../lib/sessions/hook-events.js)): the session's hooks run `hook`, which writes one small file per event (at most 8 KiB, 500 waiting per backend). The backend's watcher lane drains its inbox every second (its event stream), under the registry's lock, so two watchers apply events in order; a file is renamed to `.claim-<name>` when taken and deleted once its event is applied, and a claim a watcher that died left is taken again in its place (each session keeps the ids of the events it applied, so none counts twice). One drain takes a session only as far as its first event that wakes the bot (a turn's end, an approval); the rest wait for the next second, so the watcher sees every such state, however fast the session moves on (not while the user has the session: nothing wakes the bot then, so all of it is applied at once and nothing comes out after a handback). A file that is too big, not a regular file (a link is never followed), not JSON, or not a known event of a session the registry has for that backend is deleted; an event for a session not recorded yet is kept 2 minutes (a CLI's first hooks can fire before its launch has recorded it). Nothing in a file is ever used as a path, and its free text was redacted when it was written and is again when it is read.
-- **The session feed** ([`lib/sessions/session-feed.js`](../lib/sessions/session-feed.js)): the backend's `events.snapshot`, `stream`, `projection` and `pendingWork`, built from the registry. Each session shows to the wake engine as a T3 thread: a turn is a run (`<threadId>:turn:<n>`), started by the first prompt or approval while none runs and ended by `turn-ended` (`completed`, with its last message as the wake's `result`; an event file's `outcome` may make it `interrupted` or `failed`) or by `session-ended` mid-turn (`interrupted`), and the projection keeps the last 20 turns, so a turn that ended unseen behind the next one still wakes the bot; a pending approval is an `approval-pending` wake (`<threadId>:approval:<n>`, with its kind, detail and risk hint), pending until a prompt, the turn's end or `approval-resolved`; a prompt not in the bot's sent log is [the user stepping in](#when-the-user-steps-in-takeover--handback---bot-name---thread-id---any-thread).
+- **The session feed** ([`lib/sessions/session-feed.js`](../lib/sessions/session-feed.js)): the backend's `events.snapshot`, `stream`, `projection` and `pendingWork`, built from the registry. Each session shows to the wake engine as a T3 thread: a turn is a run (`<threadId>:turn:<n>`), started by the first prompt or approval while none runs and ended by `turn-ended` (`completed`, with its last message as the wake's `result`; an event file's `outcome` may make it `interrupted` or `failed`) or by `session-ended` mid-turn (`interrupted`), and the projection keeps the last 20 turns, so a turn that ended unseen behind the next one still wakes the bot; a pending approval is an `approval-pending` wake (`<threadId>:approval:<n>`, with its kind, detail and risk hint), pending until a prompt, the turn's end or `approval-resolved`; a prompt not in the bot's sent log is [the user stepping in](#when-the-user-steps-in-takeover--handback---bot-id---thread-id---any-thread).
 - **Step-in and takeover**: as above, and the bot never sends into a session the user has.
 
 ### Claude Code backend
@@ -775,16 +806,16 @@ What every CLI backend (one whose threads are sessions of a coding CLI the user 
 **`launch`** needs no `--project` or `--instance`. It runs, in the worktree (`--worktree --repo-path <repo>` prepares one as for T3; `--worktree --worktree-path <path> --branch <name>` takes yours) or with `--local` in the folder `--project` names (no `--branch` then):
 
 ```text
-claude --bg --name <bot>-<task> --model <model> [--effort <level>] --permission-mode <mode>
+claude --bg --name <name>-<task> --model <model> [--effort <level>] --permission-mode <mode>
        --settings <hooks> [--remote-control] -- <prompt>
 ```
 
-- `--name` is the title as `<bot>-<slug>` (`CoreBot · Fix tests` → `CoreBot-fix-tests`), so `claude agents` shows which bot runs it.
+- `--name` is the title as `<name>-<slug>` (`CoreBot · Fix tests` → `CoreBot-fix-tests`, the bot's display name), so `claude agents` shows which bot runs it.
 - `--model` is a Claude Code alias (`haiku`, `sonnet`, `opus`, `fable`) or a full model id; `--effort` is `low`, `medium`, `high`, `xhigh` or `max`; `--instance` must be left out (or be `claude`).
 - The permission mode comes from `--runtime`: `auto` (the default) and `auto-accept-edits` are `acceptEdits` (file edits in the worktree are accepted, commands and everything else ask), `approval-required` is `default` (everything asks). `full-access` is refused, `--allow-full-access` or not: a bot's session never runs in a mode that skips the prompts.
 - `--settings` adds, for this session only, hooks that run this grokbot-dispatcher's `hook` command (`UserPromptSubmit` → `prompt-submitted` with the prompt, `PermissionRequest` → `approval-requested`, `Stop` and `StopFailure` → `turn-ended` with the last message, `StopFailure`'s with `--outcome failed` so an API error wakes the bot as `failed`, `SessionEnd` → `session-ended`), as `node <bin/grokbot-dispatcher.mjs> hook --backend claude --event <kind>` without a shell, and the data folder (`GROKBOT_DISPATCHER_HOME`) in its `env`. The user's own settings files are not touched; Claude Code saves these with the session, so a resumed session keeps them.
 - The `CLAUDE*` variables inherited from a Claude Code session the bot itself runs in are dropped before `claude` is started, except the user's own configuration: `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_GIT_BASH_PATH`.
-- `--remote-control` also connects the session to Remote Control, so it shows in the Claude apps and at claude.ai/code (a claude.ai login; Claude Code asks once for consent). **Only with it:** the Claude desktop app and claude.ai/code don't list a CLI session otherwise (tested live on macOS: with Remote Control the bot's session showed in both and could be watched there; without it, it showed in neither), so `claude agents` / `claude attach` are the way to it then. Off by default: a launch that doesn't pass `--remote-control` itself gets it only when the **Remote Control opt-in** is on — `settings.json`'s `claude.remoteControl` ([`lib/state/settings.js`](../lib/state/settings.js), `claudeRemoteControlEnabled`/`setClaudeRemoteControl`), turned on with the [setup page](#setup-ui---bot-name---open---timeout-min-local-setup-page)'s checkbox (there is no CLI command for it). **Verified on this Mac (Claude Code 2.1.312):** `claude --help` lists `--remote-control [name]` as a real flag (`--bg` takes it, as the existing tests already cover); `claude --bg --remote-control` in a fresh, untrusted folder reaches the same `workspace-not-trusted` failure a plain `claude --bg` does, before anything starts, so the flag doesn't change or bypass that gate. Actually registering a session at claude.ai (the link, the one-time consent) was not exercised here, since that reaches the user's real claude.ai account and can't be undone by deleting a local test session; a Remote Control session started by hand can be archived at claude.ai/code afterwards.
+- `--remote-control` also connects the session to Remote Control, so it shows in the Claude apps and at claude.ai/code (a claude.ai login; Claude Code asks once for consent). **Only with it:** the Claude desktop app and claude.ai/code don't list a CLI session otherwise (tested live on macOS: with Remote Control the bot's session showed in both and could be watched there; without it, it showed in neither), so `claude agents` / `claude attach` are the way to it then. Off by default: a launch that doesn't pass `--remote-control` itself gets it only when the **Remote Control opt-in** is on — `settings.json`'s `claude.remoteControl` ([`lib/state/settings.js`](../lib/state/settings.js), `claudeRemoteControlEnabled`/`setClaudeRemoteControl`), turned on with the [setup page](#setup-ui---bot-id---open---timeout-min-local-setup-page)'s checkbox (there is no CLI command for it). **Verified on this Mac (Claude Code 2.1.312):** `claude --help` lists `--remote-control [name]` as a real flag (`--bg` takes it, as the existing tests already cover); `claude --bg --remote-control` in a fresh, untrusted folder reaches the same `workspace-not-trusted` failure a plain `claude --bg` does, before anything starts, so the flag doesn't change or bypass that gate. Actually registering a session at claude.ai (the link, the one-time consent) was not exercised here, since that reaches the user's real claude.ai account and can't be undone by deleting a local test session; a Remote Control session started by hand can be archived at claude.ai/code afterwards.
 - `--attach` is refused: name the files in the prompt instead.
 
 The output adds `session`: `sessionId` (the full id `--resume` takes), `id` (the short id `claude agents` shows), `name`, `open` (`claude attach <id>`, the command that opens it) and `list` (`claude agents`). The thread id is `claude-<session id>`; any command also takes the session id's first 4 or more characters (the short id works). The session's record in the [session registry](#cli-sessions) keeps `open` too.
@@ -819,7 +850,7 @@ Codex threads on the user's own **Codex app-server daemon** (`codex app-server d
 
 **Needs:** the Codex CLI (`codex` on `PATH`, or `GROKBOT_DISPATCHER_CODEX_BIN` naming the binary; run without a shell), signed in (`codex login`; `auth` checks it with `account/read` and fails with `auth-required` when it isn't), and macOS or Linux: the daemon's socket is a Unix domain socket, which Node can't open on Windows, so there every command that talks to the daemon fails at once with `code: "codex-unsupported-platform"`. The daemon is started when it isn't running (`codex app-server daemon start`, by any command and by the watcher while it has a Codex session to follow; never just for a wake's usage or the setup page's ping). `CODEX_HOME` is honoured as the `codex` CLI honours it: the socket is `<CODEX_HOME>/app-server-control/app-server-control.sock` (default `~/.codex`).
 
-**Launch:** `launch --bot <name> --model <id> --title <text> (--prompt <text> | --prompt-file <path>) --worktree (--repo-path <repo> | --worktree-path <path> --branch <name>) [--effort <id>] [--wait]`. No `--project` or `--instance` (`--instance` other than `codex` is ignored with a warning); `--local` fails (a thread runs in a worktree), and so does `--runtime full-access` even with `--allow-full-access`. The model and effort are checked against the daemon's catalog (`model/list`). It sends `thread/start` with the worktree as `cwd`, the model, approval policy `on-request` and the `workspace-write` sandbox (set per thread and per turn: a client's own config doesn't reach the daemon), names the thread after the title (`thread/name/set`, so Codex's own lists show it), records the session, and starts the first turn. The thread id is `codex-<Codex thread id>`; a short id is the start of the Codex id. The output's `session.open` (also in `threads --bot`, `read` and the registry) is the command the user runs to watch it live: `cd <worktree> && codex resume --remote unix:// <Codex thread id>`.
+**Launch:** `launch --bot <id> --model <id> --title <text> (--prompt <text> | --prompt-file <path>) --worktree (--repo-path <repo> | --worktree-path <path> --branch <name>) [--effort <id>] [--wait]`. No `--project` or `--instance` (`--instance` other than `codex` is ignored with a warning); `--local` fails (a thread runs in a worktree), and so does `--runtime full-access` even with `--allow-full-access`. The model and effort are checked against the daemon's catalog (`model/list`). It sends `thread/start` with the worktree as `cwd`, the model, approval policy `on-request` and the `workspace-write` sandbox (set per thread and per turn: a client's own config doesn't reach the daemon), names the thread after the title (`thread/name/set`, so Codex's own lists show it), records the session, and starts the first turn. The thread id is `codex-<Codex thread id>`; a short id is the start of the Codex id. The output's `session.open` (also in `threads --bot`, `read` and the registry) is the command the user runs to watch it live: `cd <worktree> && codex resume --remote unix:// <Codex thread id>`.
 
 **Safe defaults:** every turn the bot starts carries the `workspace-write` sandbox with no network and approvals `on-request`; never `danger-full-access` or approval `never`. Anything outside the sandbox asks for approval, and the bot gets the usual `approval-pending` wake. **Commits ask for approval.** Codex keeps a writable root's `.git` read-only, and for a linked worktree also the git folder its `.git` file points at (`.git/worktrees/<name>`), so `git commit` in the sandbox fails and the agent asks to run it outside: the bot gets the usual `approval-pending` wake (detail: the command) and the user approves it in the session, or the bot does with `approve`. No git folder is made writable for the agent: a writable `.git/worktrees/<name>` lets it rewrite that worktree's `commondir` or `config.worktree`, which git trusts the next time it runs there outside the sandbox (the watcher's own `git status` included), so it could pick a command git then runs (`core.fsmonitor`, a hooks path).
 
@@ -851,22 +882,22 @@ Where the code lives, for anyone changing it. The rules it is held to are in [st
 | Path | What it holds |
 |------|---------------|
 | `bin/grokbot-dispatcher.mjs` | The entry point: parse the arguments, run the command, print one JSON object (`printJson`, `fail`). |
-| [`lib/cli/`](../lib/cli/) | `parse-args.js` (argv), `help.js` (`commandHelp()`), `output.js` (`printJson`, `fail`, `KNOWN_ERROR_CODES`), `helpers.js`, `flag-values.js` and `thread-access.js` (the `--any-thread` check, and `assertBotMaySendInto`: nothing goes into a CLI session the user has). |
-| [`lib/cli/commands/`](../lib/cli/commands/) | One module per command or command group (`send.js`, `launch.js`, `watch.js`, `notify.js`, `setup.js`, `worktree.js`, `auto-resume.js`, `takeover.js`, …), wired up in `index.js`. |
+| [`lib/cli/`](../lib/cli/) | `parse-args.js` (argv), `help.js` (`commandHelp()`), `output.js` (`printJson`, `fail`, `KNOWN_ERROR_CODES`), `bot-flags.js` (`--bot` checked as an agent ID, `--bot-name` kept, for every command), `helpers.js`, `flag-values.js` and `thread-access.js` (the `--any-thread` check, and `assertBotMaySendInto`: nothing goes into a CLI session the user has). |
+| [`lib/cli/commands/`](../lib/cli/commands/) | One module per command or command group (`send.js`, `launch.js`, `watch.js`, `notify.js`, `setup.js`, `worktree.js`, `auto-resume.js`, `takeover.js`, `bot.js` (`bot list`, `bot migrate`), …), wired up in `index.js`. |
 | [`lib/backend/`](../lib/backend/) | `index.js`: the backend contract, the capability groups, `openWorker` and `openThreadWorker` (a thread id to the worker of its backend; see [Worker backends](#worker-backends)); `default.js`: the default backend's name and `recordBackend` (a thread record's backend, `t3` for one that names none). |
 | [`lib/backend/codex/`](../lib/backend/codex/) | The [`codex` backend](#the-codex-backend): `backend.js` (the adapter), `ws-socket.js` (a WebSocket client over the daemon's Unix socket), `rpc.js` (JSON-RPC on it), `daemon.js` (the socket, starting the daemon, the Windows check, the open command, the ChatGPT app link), `sandbox.js` (the per-turn sandbox and approval policy), `session-ops.js` (launch, send, wait, interrupt, stop, compact, approve, model), `writer.js` (the thread's writer lock: `session-in-use`, and letting the daemon go of a thread for `takeover` and `stop`), `feed.js` (daemon notifications as session-feed events), `live.js` (the lane's live stream: following a thread only while its turn runs, looking at the others without loading them), `read.js` (the `read` view), `usage.js` (rate limits for `usage` and the wake) and `ids.js` (`codex-<uuid>` thread ids, short ids). |
 | [`lib/backend/t3/`](../lib/backend/t3/) | The T3 Code backend, where all T3 protocol code lives: `backend.js` (the adapter), `client.js` and `ws-rpc.js` (HTTP and WebSocket RPC), `shell-stream.js` (the watcher's live feed, `orchestration.subscribeShell`), `orchestration-constants.js` (the protocol's method names), `token-pick.js`, `auth.js`, `renew.js` (key expiry, renewal and revoke), `key-use.js` (whether T3 accepted the key earlier in a call, so a refused call is retried only when that is safe), `cli-launch.js` (T3 CLI spawner, no shell), `config.js` and `manifest.js` (session, key, models), `launch.js`, `attachments.js`, `send-landing.js`, `pending-work.js` (what a thread still waits on, for `events.pendingWork`), `worktree-busy.js` (which T3 threads hold a worktree), `project-add.js`, `usage.js` (the provider caches: the `usage` command and the wake's usage accounts), `limits.js` (usage-limit stops and T3's auto-resume), `pause-messages.js` (the low-usage pause's messages as T3 commands), `health.js` (the setup page's ping), and the thread modules (`thread-id.js`, `thread-read.js`, `thread-manage.js`, `thread-control.js`, `thread-compact.js`, `thread-wait.js`). |
 | [`lib/backend/claude/`](../lib/backend/claude/) | The [Claude Code backend](#claude-code-backend): `backend.js` (the adapter), `cli.js` (running `claude` without a shell, the inherited `CLAUDE*` variables dropped, its `--bg` output), `agents.js` (`claude agents --json`), `settings.js` (the per-session hooks), `control.js` (launch, follow-up, stop, compact, `--wait`), `transcript.js` (the session's transcript, newest branch), `read-view.js` (the `read` view), `sessions.js` (its threads in the session registry: ids, summaries, settle, held worktrees) and `reconcile.js` (the watcher's stream: the shared session feed plus `claude agents` for what the hooks miss). |
-| [`lib/watcher/`](../lib/watcher/) | The watcher process: `runtime.js` (`watch --run`: pid file, status, tray, one lane per backend), `lane.js` (one backend's lane: its core, state file, poll loop, stream and key check; `createLaneSet` decides which backends get one), `poll-loop.js` (the lane's poll loop: slow while the backend's stream is live, fast while it is down), `supervisor.js` (pid record, lazy start, replacing outdated code, stop, the tray helper), `auth-keeper.js` (the hourly key check, `status.auth` and the `auth-failing` wake) and `logger.js` (`watch.log` and its rotation). |
+| [`lib/watcher/`](../lib/watcher/) | The watcher process: `runtime.js` (`watch --run`: pid file, status, tray, one lane per backend), `lane.js` (one backend's lane: its core, state file, poll loop, stream and key check; `createLaneSet` decides which backends get one), `poll-loop.js` (the lane's poll loop: slow while the backend's stream is live, fast while it is down), `supervisor.js` (pid record, lazy start, replacing outdated code, stop, `withWatcherStopped`, the tray helper), `auth-keeper.js` (the hourly key check, `status.auth` and the `auth-failing` wake) and `logger.js` (`watch.log` and its rotation). |
 | [`lib/watcher/core/`](../lib/watcher/core/) | The wake engine, composed in `index.js` from `planning.js` (what state a thread is in: `deriveNotifyState`, stall and hold rules), `snapshot.js` (shell and stream reconciliation, runs hidden from the shell), `delivery.js` (in-flight and queued wakes, the single-wake check, recording), `resends.js`, `settle.js` (the settle window of the [wake policy](#wake-policy-per-bot)), `folds.js` (`foldedEnds`), `holds-tasks.js` (completions held for pending work: delegated tasks, awaited commands, watches), `holds-jobs.js` (completions held for background jobs), `finals.js` (the final wake after a restart, unwoken stalls), `step-in.js` (`user-stepped-in`), `limit-arms.js` (arming limit stops for T3's auto-resume), `wake-blocks.js` (the `result`, `usage` and `approval` blocks), `runs.js` and `constants.js`. |
-| [`lib/state/`](../lib/state/) | All persistent state stores: `notify-state-store.js` (reading and writing each backend's `notify-state.json`, listing tracked threads with their backend), `sent-log.js` (per-bot sent log), `thread-log.js` (per-bot thread registry), `auto-resume-store.js` (auto-resume opt-outs), `takeover-store.js` (`readTakeovers`, `updateTakeover`, `takeoverState`, `HELD_STATES`), `worktree-claims.js`, `worktree-options.js`, `settings.js` (non-secret settings including the tray flag and the claude backend's Remote Control opt-in, `claude.remoteControl`: `readSettings`, `claudeRemoteControlEnabled`, `setClaudeRemoteControl`), `notify-config.js` (webhook config, pause-at defaults, wake settings), `read-state-store.js` (per-bot read positions: `readReadState`, `saveReadCursor`, `lastReadAt`), `setup-ui-store.js` (setup-ui record: `readSetupUiRecord`, `writeSetupUiRecord`, `removeSetupUiRecord`), `session-registry.js` (the [CLI sessions](#cli-sessions) the bots started: `recordSession`, `listSessions`, `findSession`, `updateSessions`). T3-specific token file lives at `lib/backend/t3/token-file.js`. |
+| [`lib/state/`](../lib/state/) | All persistent state stores: `bots.js` (who the bots are: `parseBotId`, `validateBotName`, `readBots`, `botDisplayName`, `setBotName`, `botWorktreeTag`; `bots.json`), `bot-migrate.js` (`bot migrate` and `bot list`: `migrateBot`, `listBots`), `notify-state-store.js` (reading and writing each backend's `notify-state.json`, listing tracked threads with their backend), `sent-log.js` (per-bot sent log), `thread-log.js` (per-bot thread registry), `auto-resume-store.js` (auto-resume opt-outs), `takeover-store.js` (`readTakeovers`, `updateTakeover`, `takeoverState`, `HELD_STATES`), `worktree-claims.js`, `worktree-options.js`, `settings.js` (non-secret settings including the tray flag and the claude backend's Remote Control opt-in, `claude.remoteControl`: `readSettings`, `claudeRemoteControlEnabled`, `setClaudeRemoteControl`), `notify-config.js` (webhook config, pause-at defaults, wake settings), `read-state-store.js` (per-bot read positions: `readReadState`, `saveReadCursor`, `lastReadAt`), `setup-ui-store.js` (setup-ui record: `readSetupUiRecord`, `writeSetupUiRecord`, `removeSetupUiRecord`), `session-registry.js` (the [CLI sessions](#cli-sessions) the bots started: `recordSession`, `listSessions`, `findSession`, `updateSessions`). T3-specific token file lives at `lib/backend/t3/token-file.js`. |
 | `lib/json-store.js`, `lib/paths.js`, `lib/process-util.js`, `lib/timeouts.js`, `lib/env.js`, `lib/redact.js`, `lib/secret-file.js` | The shared helpers, which every layer may use (none of them imports the CLI): `readJsonSafe`, `writeJsonAtomic`, `updateJsonFile` and the file locks (`withFileLock`, and `withFileLockAsync` for a slow async step); every data-folder path; `isPidAlive` and `killProcessTree` (a timed-out child and everything it started: `taskkill /T /F` on Windows, SIGTERM then SIGKILL to its process group elsewhere); `withTimeout`; `envName` and `envValue` (the `GROKBOT_DISPATCHER_` variables); `redactSecrets` and `redactStrict`; `secureSecretFile` (a key file readable by the user only). |
 | [`lib/wake/`](../lib/wake/) | The wake, whatever backend made it: `statuses.js` (statuses, `wakeReason`, the busy-run check, limit-stop facts), `format.js` (the [wake format](#watch---status----stop---dry-run--wake-bots-when-their-threads-settle) version 1), `policy.js` (the per-bot [wake policy](#wake-policy-per-bot)), `result.js` (the `result` block), `usage.js` (the `usage` block and its cache, over the accounts the backend reads) and `risk-hint.js` ([approval risk](#risk-hint-on-approvals)). |
 | [`lib/usage/`](../lib/usage/) | [`pause/`](../lib/usage/pause/) is the [low-usage pause](#low-usage-pause---pause-at): `controller.js`, `policy.js`, `schedulers.js` and `actions.js` (it sends through the backend's `events.messageIds`, `deliveryFor` and `message`). |
 | [`lib/worktree/`](../lib/worktree/) | Bot worktrees: `command.js` (the `worktree` command), `plan.js` (reuse or create), `git-runner.js`, `paths.js` (naming and path comparison), `local-branch.js` (landing on the requested branch in a project checkout) and `prepared.js` (the retry hint after a launch error). [`jobs/`](../lib/worktree/jobs/) finds the background jobs of a worktree: `index.js` (records and samples, any platform) and the Windows-only `list-processes-win.js`, `exit-watch-win.js` and `powershell-win.js`. |
 | [`lib/notifiers/`](../lib/notifiers/) | The [notifier connectors](#notifier-connectors): `index.js` and `grokbot.js`. `lib/notify-send.js` delivers one wake through one (with the short retries). `lib/attachment-files.js`, `lib/thread-title.js` and `lib/thread-attention.js` (`plan-ready`, `asked-you`) are small backend-neutral helpers. |
-| [`lib/sessions/`](../lib/sessions/) | What every CLI backend shares ([CLI sessions](#cli-sessions)): `hook-events.js` (the hook event files: `writeHookEvent`, `claimHookEvents`, `promptDigest`, `TURN_OUTCOMES`) and `session-feed.js` (the sessions as the watcher's feed: `sessionEvents`, `ingestHookEvents`, `createSessionStream`, `sessionRunOrdinal`, and `nextSentPromptId`, the sent-log id of a prompt a backend sends into a session). `overview.js` is backend-neutral, not CLI-backend-only: `listSessionOverview`, every bot-run thread or session across every backend (the [`sessions`](#sessions---bot-name---backend-name---json) command and the setup page's Sessions section), from each backend's `events.snapshot()` and `threads.list()` through [`lib/backend/index.js`](../lib/backend/index.js). |
-| [`lib/setup-ui/`](../lib/setup-ui/), [`lib/tray/`](../lib/tray/) | The [local setup page](#setup-ui---bot-name---open---timeout-min-local-setup-page) and the [tray icon](#tray-icon) helper. |
+| [`lib/sessions/`](../lib/sessions/) | What every CLI backend shares ([CLI sessions](#cli-sessions)): `hook-events.js` (the hook event files: `writeHookEvent`, `claimHookEvents`, `promptDigest`, `TURN_OUTCOMES`) and `session-feed.js` (the sessions as the watcher's feed: `sessionEvents`, `ingestHookEvents`, `createSessionStream`, `sessionRunOrdinal`, and `nextSentPromptId`, the sent-log id of a prompt a backend sends into a session). `overview.js` is backend-neutral, not CLI-backend-only: `listSessionOverview`, every bot-run thread or session across every backend (the [`sessions`](#sessions---bot-id---backend-name---json) command and the setup page's Sessions section), from each backend's `events.snapshot()` and `threads.list()` through [`lib/backend/index.js`](../lib/backend/index.js). |
+| [`lib/setup-ui/`](../lib/setup-ui/), [`lib/tray/`](../lib/tray/) | The [local setup page](#setup-ui---bot-id---open---timeout-min-local-setup-page) and the [tray icon](#tray-icon) helper. |
 
 ## Tests
 

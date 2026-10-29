@@ -20,7 +20,7 @@ const WT2 = "C:\\dev\\myrepo-wt-grok-2";
 function planInput(overrides = {}) {
   return {
     repoPath: "C:\\dev\\myrepo",
-    botName: "grok",
+    worktreeTag: "grok",
     branch: "feature/next",
     worktreeLines: [
       { path: WT1, branch: "refs/heads/feature/one" },
@@ -218,24 +218,24 @@ describe("skip LFS with real git-lfs", { skip: !hasGitLfs() && "git-lfs not inst
     const isPointer = (dir) => readFileSync(path.join(dir, "big.bin"), "utf8").startsWith("version https://git-lfs");
 
     await withTempHome(async () => {
-      const skip = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "a", skipLfs: true }, {});
+      const skip = await runWorktreeCommand({ botId: "lfs", worktreeTag: "lfs", repoPath: work, branch: "a", skipLfs: true }, {});
       assert.equal(skip.action, "create");
       assert.equal(skip.skipLfs, true);
       assert.equal(isPointer(skip.path), true);
 
-      const normal = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "b" }, {});
+      const normal = await runWorktreeCommand({ botId: "lfs", worktreeTag: "lfs", repoPath: work, branch: "b" }, {});
       assert.notEqual(real(normal.path), real(skip.path));
       assert.equal(isPointer(normal.path), false);
 
       // Release the claims, then a skip-LFS request reuses the skip-LFS worktree.
       for (const p of [skip.path, normal.path]) consumeWorktreeClaim("lfs", p);
-      const again = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "c", skipLfs: true }, {});
+      const again = await runWorktreeCommand({ botId: "lfs", worktreeTag: "lfs", repoPath: work, branch: "c", skipLfs: true }, {});
       assert.equal(again.action, "reuse");
       assert.equal(real(again.path), real(skip.path));
       assert.equal(isPointer(again.path), true);
       consumeWorktreeClaim("lfs", again.path);
       // A normal request never takes the skip-LFS one.
-      const normal2 = await runWorktreeCommand({ botName: "lfs", repoPath: work, branch: "d" }, {});
+      const normal2 = await runWorktreeCommand({ botId: "lfs", worktreeTag: "lfs", repoPath: work, branch: "d" }, {});
       assert.equal(real(normal2.path), real(normal.path));
       assert.equal(isPointer(normal2.path), false);
     });
@@ -297,7 +297,7 @@ describe("squash-merge detection (real git)", () => {
     process.env.USERPROFILE = home;
     try {
       const out = await runWorktreeCommand(
-        { botName: "grok", repoPath: work, branch: "feature/next" },
+        { botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/next" },
         { findMergedPullRequest: () => null },
       );
       assert.equal(out.action, "reuse");

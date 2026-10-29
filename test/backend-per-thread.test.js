@@ -17,9 +17,11 @@ import { previousSeenAt, readLastWatcher, recordLastWatcher, seenByBackend } fro
 import { run as runLaunch } from "../lib/cli/commands/launch.js";
 import { run as runFork } from "../lib/cli/commands/fork.js";
 import { run as runSettle } from "../lib/cli/commands/settle.js";
+import { run as runRename } from "../lib/cli/commands/rename.js";
 import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { withHome } from "./cli-env.js";
-import { OTHER_THREAD_UUID, THREAD_ID, THREAD_UUID } from "./fixtures.js";
+import { BOT_ID, OTHER_THREAD_UUID, THREAD_ID, THREAD_UUID } from "./fixtures.js";
+import { setBotName } from "../lib/state/bots.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const AFTER = "2026-10-21T08:00:00.000Z";
@@ -232,6 +234,7 @@ describe("commands use the thread's backend and record it", () => {
       threads: { get: () => ({ id: "fake_new", title: "src", projectId: "p", instanceId: "inst", model: "m" }) },
       organize: {
         fork: () => ({ forkThreadId: "fake_fork", title: "fork" }),
+        rename: (_threadId, title) => ({ title }),
         settle: () => (settled.push("settle"), { settled: true }),
       },
     },
@@ -245,17 +248,24 @@ describe("commands use the thread's backend and record it", () => {
   it("launch on the selected backend and fork of its thread record that backend; settle reaches it, not t3", async () => {
     await withHome(makeHome(), async () => {
       process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
-      const launched = await runLaunch({ values: { bot: "CoreBot", project: "p", instance: "inst", model: "m", title: "work", prompt: "go" }, flags: { local: true }, lists: {} });
+      setBotName(BOT_ID, "CoreBot");
+      const launched = await runLaunch({ values: { bot: BOT_ID, project: "p", instance: "inst", model: "m", title: "work", prompt: "go" }, flags: { local: true }, lists: {} });
       assert.equal(launched.threadId, "fake_new");
       // The fork and settle are routed by the record, whatever backend is selected now.
       delete process.env.GROKBOT_DISPATCHER_BACKEND;
-      const forked = await runFork({ values: { bot: "CoreBot", thread: "fake_new" }, flags: {}, positional: [] }, "fork");
+      const forked = await runFork({ values: { bot: BOT_ID, thread: "fake_new" }, flags: {}, positional: [] }, "fork");
       assert.equal(forked.threadId, "fake_fork");
-      assert.deepEqual(readThreadLog("CoreBot").map((r) => [r.threadId, r.backend]), [["fake_new", "fake"], ["fake_fork", "fake"]]);
-      const out = await runSettle({ values: { bot: "CoreBot", thread: "fake_fork" }, flags: {}, positional: [] }, "settle");
+      assert.deepEqual(readThreadLog(BOT_ID).map((r) => [r.threadId, r.backend]), [["fake_new", "fake"], ["fake_fork", "fake"]]);
+      const out = await runSettle({ values: { bot: BOT_ID, thread: "fake_fork" }, flags: {}, positional: [] }, "settle");
       assert.equal(out.ok, true);
       assert.deepEqual(settled, ["settle"]);
       assert.deepEqual(fake.calls.filter((c) => c.m === "settle").map((c) => c.args), [["fake_fork"]]);
+      // Titles carry the bot's display name, never its ID; renamed, its next titles carry the new one.
+      assert.equal(fake.calls.find((c) => c.m === "launch").args[0].title, "CoreBot · work");
+      assert.equal(fake.calls.find((c) => c.m === "fork").args[0].botName, "CoreBot");
+      setBotName(BOT_ID, "GuideBot");
+      const renamed = await runRename({ values: { bot: BOT_ID, thread: "fake_new", title: "next" }, flags: {}, positional: [] }, "rename");
+      assert.equal(renamed.title, "GuideBot · next");
     });
   });
 });

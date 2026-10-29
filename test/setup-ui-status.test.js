@@ -9,6 +9,7 @@ import { createSetupServer, IDLE_MS } from "../lib/setup-ui/server.js";
 import { createSetupActions } from "../lib/setup-ui/actions.js";
 import { renderStatusPage, PAGE_JS } from "../lib/setup-ui/page.js";
 import { WEBHOOK_URL, makeKey, fakeClock, cookiesFrom } from "./setup-ui-helpers.js";
+import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { pingServer } from "../lib/backend/t3/health.js";
 import { t3Backend } from "../lib/backend/t3/backend.js";
 
@@ -166,18 +167,22 @@ describe("gatherStatus", () => {
     assert.deepEqual(out.bots, []);
   });
 
-  it("configured bots: returns connector info without key", async () => {
+  it("configured bots: returns each one's ID, display name and connector info, without key", async () => {
     const key = makeKey();
     writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
       bots: {
-        CoreBot: { url: WEBHOOK_URL, key, header: "Authorization" },
+        [BOT_ID]: { url: WEBHOOK_URL, key, header: "Authorization" },
+        [OTHER_BOT_ID]: { url: WEBHOOK_URL, key, header: "Authorization" },
       },
     }));
+    // Names sit next to notify.json; the second bot has none (the page shows its ID).
+    writeFileSync(path.join(dir, "bots.json"), JSON.stringify({ bots: { [BOT_ID]: { name: "CoreBot" } } }));
     const actions = makeActions();
     const out = await actions.gatherStatus();
-    assert.equal(out.bots.length, 1);
+    assert.equal(out.bots.length, 2);
+    assert.deepEqual(out.bots.map((x) => [x.bot, x.name]), [[BOT_ID, "CoreBot"], [OTHER_BOT_ID, null]]);
     const b = out.bots[0];
-    assert.equal(b.bot, "CoreBot");
+    assert.equal(b.bot, BOT_ID);
     assert.equal(b.connector, "grokbot");
     assert.equal(b.urlHost, "hooks.example.com");
     assert.equal(b.keySet, true);
@@ -303,7 +308,7 @@ describe("status mode server", () => {
     const secretPart = key.split(" ")[1];
     await startStatusServer();
     writeFileSync(path.join(dir, "notify.json"), JSON.stringify({
-      bots: { CoreBot: { url: WEBHOOK_URL, key, header: "Authorization" } },
+      bots: { [BOT_ID]: { url: WEBHOOK_URL, key, header: "Authorization" } },
     }));
     const session = await login();
     const res = await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } });
@@ -316,7 +321,7 @@ describe("status mode server", () => {
     assert.equal(data.status.backend.label, "T3");
     assert.ok(Array.isArray(data.status.bots));
     assert.equal(data.status.bots.length, 1);
-    assert.equal(data.status.bots[0].bot, "CoreBot");
+    assert.equal(data.status.bots[0].bot, BOT_ID);
     // Key must never appear.
     assert.ok(!body.includes(secretPart), "key leaked in /api/status response");
     assert.ok(!body.includes("\"key\""), "raw key field in /api/status response");
@@ -385,7 +390,7 @@ describe("status mode server", () => {
     const session = await login();
     const key = makeKey();
 
-    // A correctly authenticated save with the bot name in the body should work.
+    // A correctly authenticated save with the bot's ID and name in the body should work.
     const ok = await fetch(`${base}/api/save`, {
       method: "POST",
       headers: {
@@ -394,7 +399,7 @@ describe("status mode server", () => {
         Cookie: session.cookie,
         "X-CSRF-Token": session.csrf,
       },
-      body: JSON.stringify({ bot: "GuideBot", url: WEBHOOK_URL, key }),
+      body: JSON.stringify({ bot: BOT_ID, name: "GuideBot", url: WEBHOOK_URL, key }),
     });
     assert.equal((await ok.json()).ok, true);
 
@@ -402,7 +407,7 @@ describe("status mode server", () => {
     const noOrigin = await fetch(`${base}/api/save`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: session.cookie, "X-CSRF-Token": session.csrf },
-      body: JSON.stringify({ bot: "GuideBot", url: WEBHOOK_URL, key }),
+      body: JSON.stringify({ bot: BOT_ID, name: "GuideBot", url: WEBHOOK_URL, key }),
     });
     assert.equal(noOrigin.status, 403);
 
@@ -410,7 +415,7 @@ describe("status mode server", () => {
     const noCsrf = await fetch(`${base}/api/save`, {
       method: "POST",
       headers: { Origin: base, "Content-Type": "application/json", Cookie: session.cookie },
-      body: JSON.stringify({ bot: "GuideBot", url: WEBHOOK_URL, key }),
+      body: JSON.stringify({ bot: BOT_ID, name: "GuideBot", url: WEBHOOK_URL, key }),
     });
     assert.equal(noCsrf.status, 403);
   });
@@ -424,6 +429,16 @@ describe("status mode server", () => {
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html), "no inline script");
   });
 
+  it("status page: the new-bot row asks for the agent ID and name, checks the ID's shape, and bot rows show names", () => {
+    const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
+    assert.match(html, /id="new-bot-id"/);
+    assert.match(html, /id="new-bot-name"/);
+    assert.match(html, /id="name" name="name"/, "the setup form asks for the name too");
+    assert.ok(PAGE_JS.includes("BOT_ID_RE.test(id)"), "the ID is checked before the form opens");
+    assert.ok(PAGE_JS.includes("esc(b.name || b.bot)"), "a bot row shows its display name, else its ID");
+    assert.ok(PAGE_JS.includes("esc(s.botName || s.bot)"), "a session row shows its bot's display name");
+  });
+
   it("status page has no inline script or style", () => {
     const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html));
@@ -431,7 +446,7 @@ describe("status mode server", () => {
   });
 
   it("PAGE_JS: openSetup does not call initSetupMode (handlers registered once at bootstrap only)", () => {
-    const openSetupMatch = PAGE_JS.match(/function openSetup\(botName\)\s*\{([\s\S]*?)\n    \}/);
+    const openSetupMatch = PAGE_JS.match(/function openSetup\(botId, botName\)\s*\{([\s\S]*?)\n    \}/);
     assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
     assert.ok(!openSetupMatch[1].includes("initSetupMode"), "openSetup must not call initSetupMode");
 
@@ -448,7 +463,7 @@ describe("status mode server", () => {
 
   it("PAGE_JS: openSetup increments testEpoch so in-flight test results from a previous bot are discarded", () => {
     // openSetup must increment testEpoch to invalidate any pending fetch callback.
-    const openSetupMatch = PAGE_JS.match(/function openSetup\(botName\)\s*\{([\s\S]*?)\n    \}/);
+    const openSetupMatch = PAGE_JS.match(/function openSetup\(botId, botName\)\s*\{([\s\S]*?)\n    \}/);
     assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
     assert.ok(openSetupMatch[1].includes("testEpoch"), "openSetup must reference testEpoch");
 

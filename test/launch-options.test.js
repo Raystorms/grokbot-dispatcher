@@ -11,6 +11,8 @@ import { run as launch } from "../lib/cli/commands/launch.js";
 import { readThreadLog } from "../lib/state/thread-log.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
+import { BOT_ID } from "./fixtures.js";
+import { setBotName } from "../lib/state/bots.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 
@@ -33,10 +35,10 @@ describe("launch options: what the backend needs", () => {
   it("t3 refuses a launch without --project or --instance with the usage error it always gave", async () => {
     const expected = "launch requires --bot --project --instance --model --title";
     for (const args of [
-      ["launch", "--bot", "CoreBot", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
-      ["launch", "--bot", "CoreBot", "--project", "proj_1", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
-      ["launch", "--bot", "CoreBot", "--instance", "codex", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
-      ["launch", "--bot", "CoreBot", "--project", "proj_1", "--instance", "codex", "--model", "gpt", "--title", "  ", "--prompt", "hi"],
+      ["launch", "--bot", BOT_ID, "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
+      ["launch", "--bot", BOT_ID, "--project", "proj_1", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
+      ["launch", "--bot", BOT_ID, "--instance", "codex", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
+      ["launch", "--bot", BOT_ID, "--project", "proj_1", "--instance", "codex", "--model", "gpt", "--title", "  ", "--prompt", "hi"],
     ]) {
       const out = await cli(args);
       assert.equal(out.code, 1, args.join(" "));
@@ -68,9 +70,18 @@ describe("launch options: what the backend needs", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-launch-plain-"));
     const unregister = registerBackend(plain);
     try {
+      const values = { bot: BOT_ID, model: "m1", title: "Fix the build", prompt: "Fix it." };
+      // A bot with no display name kept yet can't start a thread: it would be titled with a bare ID.
+      await withHome(home, async () => {
+        process.env[BACKEND_ENV] = "plain";
+        await assert.rejects(launch({ values, flags: {}, lists: {} }), (e) => e.code === "bot-name-missing" && /--bot-name/.test(e.message));
+      });
+      assert.equal(calls.some((c) => c[0] === "launch"), false, "nothing launched without a name");
+      calls.length = 0;
       const out = await withHome(home, () => {
         process.env[BACKEND_ENV] = "plain";
-        return launch({ values: { bot: "CoreBot", model: "m1", title: "Fix the build", prompt: "Fix it." }, flags: {}, lists: {} });
+        setBotName(BOT_ID, "CoreBot");
+        return launch({ values, flags: {}, lists: {} });
       });
       assert.equal(out.ok, true);
       assert.equal(out.threadId, "th_1");
@@ -79,7 +90,9 @@ describe("launch options: what the backend needs", () => {
       assert.equal(launched[0], "launch");
       assert.equal(launched[1].project, undefined, "no project asked for");
       assert.equal(launched[1].prompt, "Fix it.");
-      const logged = await withHome(home, () => ({ threads: readThreadLog("CoreBot"), sent: readSentLog("CoreBot") }));
+      // The title starts with the bot's display name, never its ID.
+      assert.equal(launched[1].title, "CoreBot · Fix the build");
+      const logged = await withHome(home, () => ({ threads: readThreadLog(BOT_ID), sent: readSentLog(BOT_ID) }));
       assert.deepEqual(logged.threads.map((t) => t.threadId), ["th_1"]);
       assert.equal(logged.threads[0].instanceId, undefined);
       assert.ok(JSON.stringify(logged.sent).includes("msg_1"), "its first message is the bot's");

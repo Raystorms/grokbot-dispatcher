@@ -57,7 +57,7 @@ function advanceMain(repo, file = "later.txt") {
 /** The worktree command, with T3's thread list read as `shell` (none by default); `token: null` means T3 can't be asked. */
 function prepare(ctx, branch, { base, explainOnly, ...deps } = {}) {
   return withHome(ctx.home, () =>
-    runWorktreeCommand({ botName: BOT, repoPath: ctx.repo, branch, base, explainOnly }, { token: "tok", shell: { threads: [] }, resolveBusy: resolveBusyWorktreePaths, ...deps }).catch((e) => e),
+    runWorktreeCommand({ botId: BOT, worktreeTag: BOT, repoPath: ctx.repo, branch, base, explainOnly }, { token: "tok", shell: { threads: [] }, resolveBusy: resolveBusyWorktreePaths, ...deps }).catch((e) => e),
   );
 }
 

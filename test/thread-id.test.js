@@ -20,17 +20,17 @@ const shell = { threads: [{ id: FULL }, { id: OTHER }], archivedThreads: [{ id: 
 describe("short thread ids", () => {
   it("a full id is used as is, without a lookup", async () => {
     const fetchShell = () => assert.fail("no lookup for a full id");
-    assert.equal(await resolveThreadId(FULL, { botName: "appbot", readLog: log([]), fetchShell }), FULL);
+    assert.equal(await resolveThreadId(FULL, { botId: "appbot", readLog: log([]), fetchShell }), FULL);
   });
 
   it("the start of the thread's own id resolves from the bot's registry, any case, without asking T3", async () => {
     const fetchShell = () => assert.fail("found in the registry");
-    assert.equal(await resolveThreadId("f00dcafe", { botName: "appbot", readLog: log([FULL, OTHER]), fetchShell }), FULL);
-    assert.equal(await resolveThreadId("F00DCAFE-1234", { botName: "appbot", readLog: log([FULL]), fetchShell }), FULL);
+    assert.equal(await resolveThreadId("f00dcafe", { botId: "appbot", readLog: log([FULL, OTHER]), fetchShell }), FULL);
+    assert.equal(await resolveThreadId("F00DCAFE-1234", { botId: "appbot", readLog: log([FULL]), fetchShell }), FULL);
   });
 
   it("falls back to T3's threads (archived too) when the bot's registry has no match", async () => {
-    assert.equal(await resolveThreadId("f00dcafe", { botName: "corebot", readLog: log([]), fetchShell: async () => shell }), FULL);
+    assert.equal(await resolveThreadId("f00dcafe", { botId: "corebot", readLog: log([]), fetchShell: async () => shell }), FULL);
     assert.equal(await resolveThreadId("5eed1234", { readLog: log([]), fetchShell: async () => shell }), ARCHIVED);
   });
 

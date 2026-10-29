@@ -12,7 +12,7 @@ import { readSentLog } from "../lib/state/sent-log.js";
 import { readThreadLog } from "../lib/state/thread-log.js";
 import { promptDigest } from "../lib/sessions/hook-events.js";
 import { cliEnv, withHome } from "./cli-env.js";
-import { codexUuid } from "./fixtures.js";
+import { BOT_ID, codexUuid } from "./fixtures.js";
 import { codexFixture } from "./codex-fixtures.js";
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
@@ -20,7 +20,7 @@ import { guardChildProcesses } from "./helpers/child-guard.js";
 guardChildProcesses();
 
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
-const BOT = "CoreBot";
+const BOT = BOT_ID;
 const SESSION = codexUuid(1);
 const THREAD = `codex-${SESSION}`;
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -105,20 +105,20 @@ describe("the codex backend through the CLI", () => {
   });
 
   it("launch refuses full access and a launch without a worktree, before it starts anything", async () => {
-    const base = ["launch", "--bot", BOT, "--model", "gpt-6-luna", "--title", "t", "--prompt", "p"];
+    const base = ["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--title", "t", "--prompt", "p"];
     const full = await cli([...base, "--worktree", "--worktree-path", wt, "--branch", "feat", "--runtime", "full-access", "--allow-full-access"], env);
     assert.equal(full.json?.ok, false, full.out + full.err);
     assert.match(full.json.error, /never runs a thread with full access/);
     const local = await cli([...base, "--local"], env);
     assert.equal(local.json?.ok, false);
     assert.match(local.json.error, /runs each thread in a worktree/);
-    const badModel = await cli(["launch", "--bot", BOT, "--model", "gpt-nope", "--title", "t", "--prompt", "p", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
+    const badModel = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-nope", "--title", "t", "--prompt", "p", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
     assert.match(badModel.json.error, /Unknown Codex model "gpt-nope"/);
     assert.equal(daemon.callsOf("thread/start").length, 0);
   });
 
   it("launch starts a thread in the worktree on the user's daemon, with safe settings, and says how to open it", async () => {
-    const out = await cli(["launch", "--bot", BOT, "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
+    const out = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
     assert.equal(out.json?.ok, true, out.out + out.err);
     assert.equal(out.json.threadId, THREAD);
     assert.equal(out.json.session.open, `cd ${wt} && codex resume --remote unix:// ${SESSION}`);

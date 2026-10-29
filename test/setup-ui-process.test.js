@@ -8,6 +8,7 @@ import { launchSetupUi, pingSetupUi, runSetupUiServer, stopSetupUi, withLaunchLo
 import { readSetupUiRecord } from "../lib/state/setup-ui-store.js";
 import { readNotifyConfig } from "../lib/state/notify-config.js";
 import { isPidAlive } from "../lib/process-util.js";
+import { BOT_ID } from "./fixtures.js";
 import { cliEnv } from "./cli-env.js";
 import { BIN, WEBHOOK_URL, makeKey, fakeClock, cookiesFrom, firstLine, waitFor, runCli } from "./setup-ui-helpers.js";
 
@@ -95,7 +96,7 @@ describe("setup ui processes", () => {
     const dataDir = path.join(home, ".grokbot-dispatcher");
     const key = makeKey();
     const secretPart = key.split(" ")[1];
-    const child = spawn(process.execPath, [BIN, "setup", "ui", "--run", "--bot", "TestBot"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, "setup", "ui", "--run", "--bot", BOT_ID], { env, stdio: ["ignore", "pipe", "pipe"] });
     pids.push(child.pid);
     let stdout = "";
     let stderr = "";
@@ -120,13 +121,13 @@ describe("setup ui processes", () => {
     await record(await fetch(`${base}/app.js`, { headers: { Cookie: headers.Cookie } }));
     // Failed saves that carry the key: a bad URL, a key on two lines, a wrong Origin.
     const post = (path, body, extra = {}) => fetch(`${base}${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
-    assert.equal((await record(await post("/api/save", { url: "ftp://hooks.example.com", key }))).status, 400);
-    assert.equal((await record(await post("/api/save", { url: WEBHOOK_URL, key: `${key}\nmore` }))).status, 400);
-    assert.equal((await record(await post("/api/save", { url: key, key }))).status, 400);
-    assert.equal((await record(await post("/api/save", { url: WEBHOOK_URL, key }, { Origin: "http://evil.example.com" }))).status, 403);
+    assert.equal((await record(await post("/api/save", { name: "TestBot", url: "ftp://hooks.example.com", key }))).status, 400);
+    assert.equal((await record(await post("/api/save", { name: "TestBot", url: WEBHOOK_URL, key: `${key}\nmore` }))).status, 400);
+    assert.equal((await record(await post("/api/save", { name: "TestBot", url: key, key }))).status, 400);
+    assert.equal((await record(await post("/api/save", { name: "TestBot", url: WEBHOOK_URL, key }, { Origin: "http://evil.example.com" }))).status, 403);
     // Failed send-test that carries the key: a URL that can't be reached (bad scheme).
     assert.equal((await record(await post("/api/send-test", { url: "ftp://hooks.example.com", key }))).status, 200);
-    const ok = await record(await post("/api/save", { url: WEBHOOK_URL, key }));
+    const ok = await record(await post("/api/save", { name: "TestBot", url: WEBHOOK_URL, key }));
     assert.equal(ok.status, 200);
     assert.equal(JSON.parse(ok.text).saved.keySet, true);
     const recordAfterSave = readFileSync(path.join(dataDir, "setup-ui.json"), "utf8");
@@ -144,7 +145,7 @@ describe("setup ui processes", () => {
     // stdout is the handshake line only.
     assert.equal(stdout.trim().split("\n").length, 1);
     // The key did reach the config.
-    assert.equal(readNotifyConfig({ configFile: path.join(dataDir, "notify.json") }).bots.TestBot.key, key);
+    assert.equal(readNotifyConfig({ configFile: path.join(dataDir, "notify.json") }).bots[BOT_ID].key, key);
   });
 
   it("the launcher never puts the token in the child's argv or env", async () => {
@@ -155,14 +156,14 @@ describe("setup ui processes", () => {
       seen = { cmd, args: [...args], env: { ...opts.env } };
       return spawn(cmd, args, opts);
     };
-    const out = await launchSetupUi({ bot: "TestBot", timeoutMin: "5" }, { spawn: spySpawn, env, recordFile });
+    const out = await launchSetupUi({ bot: BOT_ID, timeoutMin: "5" }, { spawn: spySpawn, env, recordFile });
     pids.push(out.pid);
     const token = out.url.split("/s/")[1];
     assert.match(token, /^[0-9a-f]{64}$/);
-    assert.deepEqual(seen.args.slice(1), ["setup", "ui", "--run", "--bot", "TestBot", "--timeout", "5"]);
+    assert.deepEqual(seen.args.slice(1), ["setup", "ui", "--run", "--bot", BOT_ID, "--timeout", "5"]);
     assert.ok(!seen.args.join(" ").includes(token), "token in argv");
     for (const [k, v] of Object.entries(seen.env)) assert.ok(!String(v).includes(token), `token in env ${k}`);
-    assert.equal(out.fallback, "grokbot-dispatcher notify set --bot TestBot");
+    assert.equal(out.fallback, `grokbot-dispatcher notify set --bot ${BOT_ID}`);
     assert.equal(out.opened, false);
     assert.ok(await waitFor(() => readSetupUiRecord({ recordFile })?.pid === out.pid));
     assert.ok(!readFileSync(recordFile, "utf8").includes(token));
@@ -174,17 +175,17 @@ describe("setup ui processes", () => {
 
   it("CLI: setup ui returns at once, a new one replaces the old, --stop and notify set --gui work", async () => {
     const env = cliEnv(home);
-    const first = await runCli(["setup", "ui", "--bot", "TestBot"], env);
+    const first = await runCli(["setup", "ui", "--bot", BOT_ID], env);
     assert.equal(first.code, 0, first.stdout + first.stderr);
     const a = JSON.parse(first.stdout);
     pids.push(a.pid);
     assert.equal(a.ok, true);
     assert.match(a.url, /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{64}$/);
     assert.ok(Date.parse(a.expiresAt) > Date.now());
-    assert.equal(a.fallback, "grokbot-dispatcher notify set --bot TestBot");
+    assert.equal(a.fallback, `grokbot-dispatcher notify set --bot ${BOT_ID}`);
     assert.equal((await fetch(a.url, { redirect: "manual" })).status, 200);
 
-    const second = await runCli(["notify", "set", "--gui", "--bot", "TestBot"], env);
+    const second = await runCli(["notify", "set", "--gui", "--bot", BOT_ID], env);
     const b = JSON.parse(second.stdout);
     pids.push(b.pid);
     assert.equal(b.ok, true);
@@ -200,7 +201,7 @@ describe("setup ui processes", () => {
   it("two launches at once leave one server, the one in the record", async () => {
     const recordFile = path.join(home, ".grokbot-dispatcher", "setup-ui.json");
     const env = cliEnv(home);
-    const outs = await Promise.all([1, 2].map(() => launchSetupUi({ bot: "TestBot" }, { env, recordFile })));
+    const outs = await Promise.all([1, 2].map(() => launchSetupUi({ bot: BOT_ID }, { env, recordFile })));
     for (const o of outs) pids.push(o.pid);
     assert.ok(await waitFor(() => outs.filter((o) => isPidAlive(o.pid)).length === 1), "one server left");
     const alive = outs.find((o) => isPidAlive(o.pid));
@@ -212,7 +213,7 @@ describe("setup ui processes", () => {
 
   it("CLI: refuses --url/--key and a bad --timeout", async () => {
     const env = cliEnv(home);
-    for (const args of [["setup", "ui", "--bot", "TestBot", "--key", "x"], ["setup", "ui", "--timeout", "0"], ["setup", "ui", "--header", "bad header"]]) {
+    for (const args of [["setup", "ui", "--bot", BOT_ID, "--key", "x"], ["setup", "ui", "--timeout", "0"], ["setup", "ui", "--header", "bad header"]]) {
       const res = await runCli(args, env);
       assert.equal(res.code, 1);
       assert.equal(JSON.parse(res.stdout).ok, false);
@@ -232,7 +233,7 @@ describe("setup ui --run in process", () => {
       const signals = { on: (s, fn) => (listeners[s] = fn), off: (s) => delete listeners[s] };
       const clock = fakeClock();
       const run = runSetupUiServer(
-        { bot: "TestBot" },
+        { bot: BOT_ID },
         { stdout, signals, recordFile, log: () => {}, now: clock.now, timers: clock.timers, configFile: path.join(dir, "notify.json") },
       );
       assert.ok(await waitFor(() => written.includes("\n")));

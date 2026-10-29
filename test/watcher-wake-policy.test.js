@@ -15,7 +15,7 @@ import { parseNotifyConfig } from "../lib/state/notify-config.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { resolveWakePolicy } from "../lib/wake/policy.js";
 import { cliEnv } from "./cli-env.js";
-import { THREAD_ID } from "./fixtures.js";
+import { BOT_ID, THREAD_ID } from "./fixtures.js";
 
 /** What a restarted watcher reads: `state` written to a state file and read back through the store. */
 function restartState(state) {
@@ -139,17 +139,17 @@ describe("wake policy: settings", () => {
       const r = spawnSync(process.execPath, [path.join(ROOT, "bin", "grokbot-dispatcher.mjs"), "notify", ...args], { encoding: "utf8", env: cliEnv(home) });
       return JSON.parse(r.stdout);
     };
-    const set = cli("wake", "--bot", "CoreBot", "--policy", "all", "--resend", "input-only");
+    const set = cli("wake", "--bot", BOT_ID, "--policy", "all", "--resend", "input-only");
     assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, resend: "input-only" }]);
     // Fields not given are kept.
-    assert.deepEqual(cli("wake", "--bot", "corebot", "--settle", "60").wake, { wakePolicy: "all", resend: "input-only", settleSeconds: 60 });
-    assert.deepEqual(cli("list").wake, { corebot: { wakePolicy: "all", resend: "input-only", settleSeconds: 60 } });
-    const reset = cli("wake", "--bot", "CoreBot", "--reset");
+    assert.deepEqual(cli("wake", "--bot", BOT_ID.toUpperCase(), "--settle", "60").wake, { wakePolicy: "all", resend: "input-only", settleSeconds: 60 });
+    assert.deepEqual(cli("list").wake, { [BOT_ID]: { wakePolicy: "all", resend: "input-only", settleSeconds: 60 } });
+    const reset = cli("wake", "--bot", BOT_ID, "--reset");
     assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, resend: "input-only" }]);
     // Reset left no empty map behind (read as the file is: `notify list` would show {} either way).
     assert.equal(JSON.parse(readFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), "utf8")).wake, undefined);
     for (const bad of [["--policy", "some"], ["--settle", "-1"], ["--settle", "601"], ["--resend", "never"], []]) {
-      assert.equal(cli("wake", "--bot", "CoreBot", ...bad).ok, false, bad.join(" "));
+      assert.equal(cli("wake", "--bot", BOT_ID, ...bad).ok, false, bad.join(" "));
     }
   });
 });

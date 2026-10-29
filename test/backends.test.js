@@ -24,6 +24,7 @@ import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { cliEnv, withHome } from "./cli-env.js";
+import { BOT_ID } from "./fixtures.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
@@ -218,7 +219,7 @@ describe("an unsupported capability", () => {
         e.message === 'The "partial" backend does not support limits (limits.autoResume was called)',
     );
     // Inside a command (an async function), it rejects like any other failure.
-    await assert.rejects((async () => worker.worktrees.prepare({ botName: "grok" }))(), { code: "unsupported-capability" });
+    await assert.rejects((async () => worker.worktrees.prepare({ botId: "grok" }))(), { code: "unsupported-capability" });
     // Every method of every missing group throws; the supported ones still work.
     for (const group of Object.keys(CAPABILITIES).filter((g) => !["threads", "messages"].includes(g))) {
       for (const m of CAPABILITIES[group]) assert.throws(() => worker[group][m](), { code: "unsupported-capability" }, `${group}.${m}`);
@@ -337,10 +338,10 @@ describe("the t3 backend through the contract (fake T3)", () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
     const deps = { autoResumeFile: path.join(t3.home, ".grokbot-dispatcher", "auto-resume.json") };
     try {
-      const off = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--off", "--any-thread"], t3.env);
+      const off = await runCli(["auto-resume", "--bot", BOT_ID, "--thread", live.id, "--off", "--any-thread"], t3.env);
       assert.deepEqual(off.json, { ok: true, threadId: live.id, autoResume: false, optOut: true, limited: false }, off.stdout + off.stderr);
       assert.equal(readAutoResumeOptOuts(deps)[live.id].off, true);
-      const on = await runCli(["auto-resume", "--bot", "grok", "--thread", live.id, "--any-thread"], t3.env);
+      const on = await runCli(["auto-resume", "--bot", BOT_ID, "--thread", live.id, "--any-thread"], t3.env);
       assert.deepEqual(on.json, { ok: true, threadId: live.id, autoResume: true, optOut: false, limited: false }, on.stdout + on.stderr);
       assert.deepEqual(readAutoResumeOptOuts(deps), {});
     } finally {
@@ -351,7 +352,7 @@ describe("the t3 backend through the contract (fake T3)", () => {
   it("the CLI prints the same JSON as before for projects, threads, read and usage", async () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
     writeFileSync(
-      path.join(t3.home, ".grokbot-dispatcher", "grok.threads.json"),
+      path.join(t3.home, ".grokbot-dispatcher", `${BOT_ID}.threads.json`),
       JSON.stringify({ threads: [{ threadId: archived.id, projectId: "p", title: "grok · two", createdAt: "2026-10-01T00:00:00Z" }] }),
     );
     try {
@@ -359,10 +360,12 @@ describe("the t3 backend through the contract (fake T3)", () => {
       assert.deepEqual(projects.json, { ok: true, projects: [{ id: "p", title: "game", workspaceRoot: "C:\\game" }] });
       const threads = await runCli(["threads"], t3.env);
       assert.deepEqual(threads.json, { ok: true, threads: [{ id: live.id, title: "grok · one", projectId: "p", status: "idle" }] });
-      const mine = await runCli(["threads", "--bot", "grok"], t3.env);
+      const mine = await runCli(["threads", "--bot", BOT_ID], t3.env);
       assert.deepEqual(mine.json, {
         ok: true,
-        bot: "grok",
+        bot: BOT_ID,
+        // Added with agent IDs: the bot's display name (none kept here).
+        botName: null,
         threads: [
           {
             threadId: archived.id,
@@ -378,11 +381,11 @@ describe("the t3 backend through the contract (fake T3)", () => {
           },
         ],
       });
-      const read = await runCli(["read", "aaaa1111", "--bot", "grok"], t3.env);
+      const read = await runCli(["read", "aaaa1111", "--bot", BOT_ID], t3.env);
       assert.equal(read.json.ok, true, read.stdout);
       assert.equal(read.json.threadId, live.id);
       assert.deepEqual(read.json.items.map((i) => i.text), ["hello", "done"]);
-      const again = await runCli(["read", live.id, "--bot", "grok"], t3.env);
+      const again = await runCli(["read", live.id, "--bot", BOT_ID], t3.env);
       assert.equal(again.json.count, 0);
       const usage = await runCli(["usage"], t3.env);
       assert.equal(usage.json.ok, true);
@@ -404,8 +407,8 @@ describe("the t3 backend through the contract (fake T3)", () => {
       assert.equal(projects.json?.ok, true, projects.stdout);
       assert.equal(readFileSync(shared, "utf8"), `${TOKEN}\n`);
       assert.equal(readFileSync(path.join(data, "grok.token"), "utf8"), `${TOKEN}\n`, "the old file is kept");
-      const auth = await runCli(["auth", "--bot", "grok"], t3.env);
-      assert.deepEqual(auth.json, { ok: true, bot: "grok", tokenPath: shared, created: false, skipped: true, expiresAt: null });
+      const auth = await runCli(["auth", "--bot", BOT_ID], t3.env);
+      assert.deepEqual(auth.json, { ok: true, bot: BOT_ID, tokenPath: shared, created: false, skipped: true, expiresAt: null });
       for (const out of [projects, auth]) assert.doesNotMatch(out.stdout, new RegExp(TOKEN.slice(0, 10)));
     } finally {
       t3.server.close();

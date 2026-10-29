@@ -5,6 +5,7 @@ import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/cli/output.js";
 import { redactSecrets } from "../lib/redact.js";
 import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
+import { applyBotFlags } from "../lib/cli/bot-flags.js";
 
 async function main() {
   let parsed;
@@ -23,11 +24,12 @@ async function main() {
 
   if (parsed.lists.attach && cmd !== "launch" && cmd !== "send") fail("--attach works with launch and send only");
 
-  if (WATCHER_COMMANDS.has(cmd)) ensureWatcherRunning();
-
   try {
     const run = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
     if (!run) fail(`Unknown command "${cmd}"`, 1, { help: commandHelp() });
+    // Before the watcher starts: a bot still passing its old name is told how to move to its ID first.
+    applyBotFlags(parsed);
+    if (WATCHER_COMMANDS.has(cmd)) ensureWatcherRunning();
     const out = await run(parsed, cmd);
     if (out !== undefined) printJson(out);
   } catch (e) {
