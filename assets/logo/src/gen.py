@@ -58,26 +58,6 @@ open(_OUT/'logo.svg','w').write(f'''<svg xmlns="http://www.w3.org/2000/svg" view
   {logo_body}
 </svg>
 ''')
-# mark: flat, eyes slightly bolder for small sizes
-open(_OUT/'mark.svg','w').write(f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <title>grokbot-dispatcher mark</title>
-  <circle cx="32" cy="32" r="31" fill="#141D45"/>
-  {eyes(32,32,31,w=0.23,l=0.54)}
-</svg>
-''')
-open(_OUT/'mark-small.svg','w').write(f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <title>grokbot-dispatcher mark (16-24 px)</title>
-  <circle cx="32" cy="32" r="31.5" fill="#141D45"/>
-  {eyes(32,32,31.5,w=0.27,l=0.58)}
-</svg>
-''')
-open(_OUT/'mark-template.svg','w').write(f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs><mask id="m"><rect width="64" height="64" fill="#fff"/>
-  {eyes(32,32,30,w=0.27,l=0.58,fill='#000')}
-  </mask></defs>
-  <circle cx="32" cy="32" r="30" fill="#000" mask="url(#m)"/>
-</svg>
-''')
 # wordmark: logo scaled into left, text right
 open(_OUT/'logo-wordmark.svg','w').write(f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300">
   <title>grokbot-dispatcher</title>

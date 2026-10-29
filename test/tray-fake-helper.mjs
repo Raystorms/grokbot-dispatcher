@@ -12,6 +12,7 @@ out("ready");
 if (mode === "args") out(`error:args ${JSON.stringify(rest)}`);
 if (mode === "stop") out("action:stop");
 if (mode === "open") out("action:open-setup");
+if (mode === "update") out("action:update");
 if (mode === "error") out(`error:could not load icon, Bearer ${SESSION_TOKEN}`);
 // Stay up like a tray until killed.
 setInterval(() => {}, 1000);

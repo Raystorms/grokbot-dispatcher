@@ -3,8 +3,9 @@
 // Plain JXA through the ObjC bridge: no compiled code, no other tools.
 //
 // stdout lines (one write each, so nothing waits in a buffer): `ready` once the icon is up,
-// `action:open-setup`, `action:stop` (then it exits), `error:<text>`. It reads only
-// `watch.pid.json` in the data folder, never notify.json or keys.
+// `action:open-setup`, `action:update`, `action:stop` (then it exits), `error:<text>`. It reads only
+// `watch.pid.json` in the data folder, never notify.json or keys; its `update` field (the watcher's
+// self-update, lib/watcher/self-update.js) is shown on and under the Update item.
 //
 // It exits 0 by itself once the watcher is gone: when its parent changes (it was started by the
 // watcher, so a new parent means the watcher died; immune to pid reuse), when `kill(pid, 0)` fails
@@ -20,9 +21,13 @@ ObjC.import("signal");
 const POLL_SECONDS = 2;
 const SYMBOL = "antenna.radiowaves.left.and.right";
 const TEXT_TITLE = "GD";
-const TEMPLATE_IMAGE = "../../assets/logo/mark-template.png";
+const TEMPLATE_IMAGE = "../../assets/logo/tray-template.png";
 const ERROR_MAX = 300;
 const STATUS_ERROR_MAX = 60;
+/** After a click, how long the Update item says `Updating…` before the watcher's own state shows. */
+const UPDATE_PENDING_MS = 10000;
+/** Update states during which the item is greyed out: the watcher is updating, or about to restart. */
+const UPDATE_BUSY = ["running", "restarting"];
 
 function out(line) {
   try {
@@ -54,7 +59,7 @@ function scriptPath() {
   return ObjC.unwrap($(abs).stringByStandardizingPath);
 }
 
-/** The repo's menu-bar mark (assets/logo, when the checkout has it), else an SF Symbol, else null. */
+/** The repo's menu-bar icon (assets/logo, when the checkout has it), else an SF Symbol, else null. */
 function iconImage() {
   const self = scriptPath();
   if (self) {
@@ -134,12 +139,24 @@ function main(argv) {
 
   let statusLine;
   let item;
+  let updateItem;
+  let updateLine;
+  let updateClickedAt = 0;
+  let lastUpdate = null;
   ObjC.registerSubclass({
     name: "GrokbotDispatcherTray",
     methods: {
       "openSetup:": {
         types: ["void", ["id"]],
         implementation: () => out("action:open-setup"),
+      },
+      "update:": {
+        types: ["void", ["id"]],
+        implementation: () => {
+          updateClickedAt = Date.now();
+          showUpdate(null);
+          out("action:update");
+        },
       },
       "stopWatcher:": {
         types: ["void", ["id"]],
@@ -170,6 +187,13 @@ function main(argv) {
   const open = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("Open setup…", "openSetup:", "");
   open.target = target;
   menu.addItem(open);
+  updateItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("Update", "update:", "");
+  updateItem.target = target;
+  menu.addItem(updateItem);
+  updateLine = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("", $(), "");
+  updateLine.enabled = false;
+  updateLine.hidden = true;
+  menu.addItem(updateLine);
   menu.addItem($.NSMenuItem.separatorItem);
   const stop = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent("Stop watcher", "stopWatcher:", "");
   stop.target = target;
@@ -190,16 +214,36 @@ function main(argv) {
     button.toolTip = tip ? `${name}\n${tip}` : name;
   }
 
+  /**
+   * The Update item and the line under it, from the pid record's `update` (null: keep the last one). Greyed out as
+   * `Updating…` from a click until the watcher's newer state shows (or UPDATE_PENDING_MS passes).
+   */
+  function showUpdate(update) {
+    if (update !== null) lastUpdate = update && typeof update === "object" ? update : undefined;
+    const u = lastUpdate || null;
+    const at = u ? Date.parse(u.at || "") : NaN;
+    const pending = updateClickedAt > 0 && Date.now() - updateClickedAt < UPDATE_PENDING_MS && !(at >= updateClickedAt - 1000);
+    const busy = pending || Boolean(u && UPDATE_BUSY.includes(u.state));
+    const message = u && typeof u.message === "string" ? oneLine(u.message, STATUS_ERROR_MAX) : "";
+    updateItem.enabled = !busy;
+    updateItem.title = busy ? (pending || !message ? "Updating…" : message) : "Update";
+    updateLine.title = message;
+    updateLine.hidden = busy || !message;
+  }
+
   function refresh() {
     if (watcherGone()) $.exit(0);
     const info = readPidFile(dataDir);
     if (info === undefined) return; // keep the last status
     if (info && Number.isInteger(info.pid) && info.pid !== watcherPid) $.exit(0); // replaced
     show(info);
+    showUpdate(info ? info.update || undefined : undefined);
   }
 
   if (selfTest) {
-    show(readPidFile(dataDir) || null);
+    const info = readPidFile(dataDir) || null;
+    show(info);
+    showUpdate(info ? info.update || undefined : undefined);
     out("ready");
     $.exit(0);
   }
