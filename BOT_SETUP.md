@@ -70,7 +70,7 @@ T3 Code also has to be running, signed in to at least one model provider. The fi
 | The Codex CLI is installed | `codex --version` |
 | It is signed in | `codex login status` |
 
-If it isn't signed in, ask the user to run `codex login` themselves. Bots run Codex threads with `GROKBOT_DISPATCHER_BACKEND=codex` set for `launch`; each launch prints `open`, the command the user runs to watch that thread live (see [the codex backend](docs/reference.md#the-codex-backend)).
+If it isn't signed in, ask the user to run `codex login` themselves. Bots run Codex threads with `GROKBOT_DISPATCHER_BACKEND=codex` set for `launch`; each launch prints `session.open`, the command the user runs to watch that thread live (see [the codex backend](docs/reference.md#the-codex-backend)).
 
 ### When something is missing
 

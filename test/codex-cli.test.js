@@ -121,7 +121,8 @@ describe("the codex backend through the CLI", () => {
     const out = await cli(["launch", "--bot", BOT, "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
     assert.equal(out.json?.ok, true, out.out + out.err);
     assert.equal(out.json.threadId, THREAD);
-    assert.equal(out.json.open, `cd ${wt} && codex resume --remote unix:// ${SESSION}`);
+    assert.equal(out.json.session.open, `cd ${wt} && codex resume --remote unix:// ${SESSION}`);
+    assert.deepEqual([out.json.session.threadId, out.json.session.backend, out.json.session.sessionId], [THREAD, "codex", SESSION]);
     const [start] = daemon.callsOf("thread/start");
     assert.deepEqual(start, { cwd: wt, model: "gpt-6-luna", approvalPolicy: "on-request", sandbox: "workspace-write", ephemeral: false });
     assert.deepEqual(daemon.callsOf("thread/name/set"), [{ threadId: SESSION, name: "CoreBot · Fix tests" }]);
@@ -136,7 +137,7 @@ describe("the codex backend through the CLI", () => {
     assert.doesNotMatch(JSON.stringify(daemon.calls), /danger|full-access|"never"/);
     await withHome(home, () => {
       const session = findSession(THREAD);
-      assert.deepEqual([session.backend, session.sessionId, session.worktree, session.branch, session.open], ["codex", SESSION, wt, "feat", out.json.open]);
+      assert.deepEqual([session.backend, session.sessionId, session.worktree, session.branch, session.open], ["codex", SESSION, wt, "feat", out.json.session.open]);
       assert.ok(readSentLog(BOT).threads[THREAD].messages.includes(turn.clientUserMessageId), "recorded before it was sent");
       assert.equal(readThreadLog(BOT)[0].backend, "codex");
     });
