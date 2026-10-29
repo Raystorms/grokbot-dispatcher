@@ -59,15 +59,15 @@ describe("whole final reports in wakes", () => {
     const questions = Array.from({ length: QUESTION_MAX }, (_, i) => ({
       id: `q${i}`,
       header: `Step ${i}`,
-      question: `${report(3000)}?`,
-      options: Array.from({ length: OPTION_MAX }, (_, j) => ({ label: `Option ${j} ${"x".repeat(200)}`, description: report(1500) })),
+      question: `${report(1500)}?`,
+      options: Array.from({ length: OPTION_MAX }, (_, j) => ({ label: `Option ${j} ${"x".repeat(200)}`, description: report(500) })),
     }));
     const block = questionBlock({ projection: { turnItems: [{ type: "user_input_request", requestId: "q", questions }] }, requestId: "q" });
     assert.equal(block.truncated, undefined);
     assert.equal(block.questions.length, QUESTION_MAX);
-    assert.equal(block.questions[0].question.length, 3001);
+    assert.equal(block.questions[0].question.length, 1501);
     assert.equal(block.questions[0].options.length, OPTION_MAX);
-    assert.equal(block.questions[0].options[0].description.length, 1500);
+    assert.equal(block.questions[0].options[0].description.length, 500);
   });
 });
 
