@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { createSetupServer } from "../lib/setup-ui/server.js";
-import { createSetupActions, LIVE_TTL_MS, MAX_THREADS } from "../lib/setup-ui/actions.js";
+import { createSetupActions, LIVE_READ_WAIT_MS, LIVE_TTL_MS, MAX_THREADS } from "../lib/setup-ui/actions.js";
 import { copyFromButton, copyText, PAGE_JS, prLinks, relativeTime, rowHtml, shortId, statusInfo, threadsUrl } from "../lib/setup-ui/page-client.js";
 import { setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { setBotName } from "../lib/state/bots.js";
@@ -159,10 +159,10 @@ describe("GET /api/threads: the Active Sessions and Settled Sessions tabs", () =
     await get("?state=active");
     await get("?state=active&q=log");
     await get("?state=active&q=login");
-    assert.deepEqual(seeded.calls, [["claude", "codex", "t3"]], "typing doesn't reach a backend each time");
+    assert.deepEqual(seeded.calls.map((c) => c.join()).sort(), ["claude", "codex", "t3"], "each backend read once, on its own; typing doesn't reach a backend each time");
     clock.advance(LIVE_TTL_MS);
     await get("?state=active&backend=t3");
-    assert.deepEqual(seeded.calls.at(-1), ["t3"], "after the TTL, only what the list shows is read again");
+    assert.deepEqual(seeded.calls.slice(3), [["t3"]], "after the TTL, only what the list shows is read again");
   });
 
   it("a thread the user holds shows taken-over; a backend that can't be read leaves its threads unknown and says so", async () => {
@@ -219,7 +219,7 @@ describe("GET /api/threads: the Active Sessions and Settled Sessions tabs", () =
       ...seeded.deps,
       now: clock.now,
       readLiveThreads: async (names) => {
-        calls.push(names.length);
+        calls.push(...names);
         await gate;
         return new Map();
       },
@@ -231,12 +231,47 @@ describe("GET /api/threads: the Active Sessions and Settled Sessions tabs", () =
     const third = actions.listThreads({ state: "settled" });
     release();
     await Promise.all([first, second, third]);
-    assert.deepEqual(calls, [3], "one read while it was on its way");
+    assert.deepEqual(calls.sort(), ["claude", "codex", "t3"], "one read per backend while it was on its way");
     await actions.listThreads({ state: "active" });
-    assert.deepEqual(calls, [3], "fresh for LIVE_TTL_MS from when it finished");
+    assert.equal(calls.length, 3, "fresh for LIVE_TTL_MS from when it finished");
     clock.advance(LIVE_TTL_MS);
     await actions.listThreads({ state: "active" });
-    assert.equal(calls.length, 2, "read again once that has passed");
+    assert.equal(calls.length, 6, "read again once that has passed");
+  });
+
+  it("a backend that doesn't answer holds up neither the list nor the other backends, and isn't asked again meanwhile", async () => {
+    seeded = seed(dir);
+    clock = fakeClock(Date.parse("2026-10-30T09:00:00Z"));
+    const read = seeded.deps.readLiveThreads;
+    let t3Hangs = false;
+    const t3Calls = [];
+    const actions = createSetupActions({}, {
+      ...seeded.deps,
+      now: clock.now,
+      liveReadWaitMs: 30,
+      readLiveThreads: (names) => {
+        if (names.includes("t3")) t3Calls.push(t3Hangs);
+        return t3Hangs && names.includes("t3") ? new Promise(() => {}) : read(names);
+      },
+    });
+    const byId = (out) => Object.fromEntries(out.threads.map((t) => [t.threadId, t.status]));
+    assert.equal(byId(await actions.listThreads({ state: "active" }))[THREAD_ID], "running");
+
+    // t3 stops answering: the list still comes, with t3's last known state and a warning; the others are read fresh.
+    t3Hangs = true;
+    clock.advance(LIVE_TTL_MS);
+    const late = await actions.listThreads({ state: "active" });
+    assert.deepEqual(byId(late), { [CODEX_THREAD]: "idle", [THREAD_ID]: "running", [CLAUDE_THREAD]: "idle" });
+    assert.deepEqual(late.warnings, ['The "t3" backend didn\'t answer within 0.03 s: its threads show their last known state']);
+    await actions.listThreads({ state: "active", q: "login" });
+    assert.deepEqual(t3Calls, [false, true], "the hung read is shared, not started again");
+
+    // A backend that never answered at all: its threads show unknown.
+    const fresh = createSetupActions({}, { ...seeded.deps, liveReadWaitMs: 30, readLiveThreads: (names) => (names.includes("t3") ? new Promise(() => {}) : read(names)) });
+    const none = await fresh.listThreads({ state: "active", backend: "t3" });
+    assert.deepEqual(byId(none), { [THREAD_ID]: "unknown" });
+    assert.match(none.warnings[0], /its threads show as unknown/);
+    assert.ok(LIVE_READ_WAIT_MS >= 1000, "the real wait is long enough for a busy backend");
   });
 
   it("a bot's own setup page lists only that bot's threads, whatever bot it asks for", async () => {
@@ -471,6 +506,7 @@ function fakePage({ mode = "status", answer }) {
     fetch: async (url, opts) => {
       fetched.push(url);
       const body = answer(url, opts);
+      if (body instanceof Error) throw body;
       return { status: 200, json: async () => body };
     },
     setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
@@ -582,6 +618,30 @@ describe("the page's script: the whole page against a fake DOM", () => {
     await page.settle();
     assert.equal(page.el("threads-body").innerHTML, rowsBefore, "the focused rows stay");
     assert.equal(page.el("count-active").textContent, "5", "the counts still update");
+  });
+
+  it("one failed request doesn't close the page; two in a row show the banner, and the next answer takes it away", async () => {
+    let down = false;
+    const page = fakePage({ answer: (url) => (down ? new TypeError("fetch failed") : answer(url)) });
+    page.el("closed-banner").hidden = true;
+    runPage(page);
+    await page.settle();
+    down = true;
+    page.el("thread-search").value = "x";
+    page.el("thread-search").fire("input");
+    page.tick();
+    await page.settle();
+    assert.equal(page.el("closed-banner").hidden, true, "one blip is not a closed page");
+    page.poll();
+    await page.settle();
+    assert.equal(page.el("closed-banner").hidden, false, "failing again: the page says the server has closed");
+    down = false;
+    const before = page.fetched.length;
+    page.poll();
+    await page.settle();
+    assert.ok(page.fetched.length > before, "the page kept asking");
+    assert.equal(page.el("closed-banner").hidden, true, "an answer takes the banner away");
+    assert.match(page.el("threads-body").innerHTML, /Fix x/, "and the list works again");
   });
 
   it("Send test while a save is on its way doesn't drop the save's answer", async () => {
