@@ -224,6 +224,37 @@ describe("listSessionOverview", () => {
     }
   });
 
+  it("live status failing doesn't cost the open command, and the other way round: the two reads are independent", async () => {
+    const home = seedHome({
+      bots: { CoreBot: BOT_ENTRY },
+      logs: { CoreBot: [{ threadId: "fake-1", backend: "fakecli", title: "Fix tests" }] },
+    });
+    const eventsDown = registerBackend(fakeBackend("fakecli", { fail: "events", threads: [{ id: "fake-1", open: "fakecli attach fake-1" }] }));
+    try {
+      await withHome(home, async () => {
+        const { rows, warnings } = await listSessionOverview({});
+        assert.equal(rows[0].status, "unknown");
+        assert.equal(rows[0].open, "fakecli attach fake-1", "threads.list still ran, so the open command is still there");
+        assert.ok(warnings[0].includes("thread status could not be read"));
+      });
+    } finally {
+      eventsDown();
+    }
+
+    const threadsDown = registerBackend(fakeBackend("fakecli", { fail: "threads", snapshot: { threads: [{ id: "fake-1", status: "running", activeRunId: "fake-1:turn:1" }], archivedThreads: [] } }));
+    try {
+      await withHome(home, async () => {
+        const { rows, warnings } = await listSessionOverview({});
+        assert.equal(rows[0].status, "running", "events.snapshot still ran, so status is still there");
+        assert.equal(rows[0].open, null);
+        assert.ok(warnings[0].includes("open commands could not be read"));
+      });
+    } finally {
+      threadsDown();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("the user has the thread: status is taken-over even while it's live and running", async () => {
     const home = seedHome({
       bots: { CoreBot: BOT_ENTRY },
