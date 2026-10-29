@@ -34,3 +34,6 @@ export function claimsToken({ sid = KEY_SESSION_ID, iat = 0, exp, tag = "" } = {
   const payload = Buffer.from(JSON.stringify({ v: 2, kind: "session", sid, sub: "browser", iat, exp, tag })).toString("base64url");
   return `${payload}.${"ZmFrZV9zaWduYXR1cmVfZm9yX3Rlc3Rz"}`;
 }
+
+/** Ids for the Codex fixtures (test/fixtures/codex-*), which hold `<uuid:N>` where Codex wrote a UUID. */
+export const codexUuid = (n) => `c0de0000-0000-4000-8000-${String(n).padStart(12, "0")}`;

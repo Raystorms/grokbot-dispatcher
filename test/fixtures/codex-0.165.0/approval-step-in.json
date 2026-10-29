@@ -1,0 +1,524 @@
+{
+ "codex": "codex-cli 0.165.0 (app-server 0.165.0), macOS, model gpt-6-luna",
+ "recorded": "2026-10-29",
+ "what": "A second client rejoins (thread/resume): the pending approval is asked again, the user declines it in `codex resume --remote`, then types a prompt there; Codex starts its own ephemeral title thread",
+ "note": "UUIDs are <uuid:N> (test/codex-fixtures.js fills them in), home paths /Users/me; agentMessage deltas, token usage and other notifications the backend skips are left out.",
+ "messages": [
+  {
+   "request": {
+    "id": 0,
+    "method": "item/commandExecution/requestApproval",
+    "params": {
+     "kind": "command",
+     "threadId": "<uuid:5>",
+     "turnId": "<uuid:6>",
+     "itemId": "exec-<uuid:7>",
+     "startedAtMs": 1793264757378,
+     "environmentId": "local",
+     "reason": "May I run this curl request outside the sandbox to access example.com?",
+     "command": "/bin/zsh -lc 'curl -sI https://example.com | head -1'",
+     "cwd": "/Users/me/src/app-wt-CoreBot-1",
+     "commandActions": [
+      {
+       "type": "unknown",
+       "command": "curl -sI https://example.com | head -1"
+      }
+     ],
+     "proposedExecpolicyAmendment": [
+      "curl",
+      "-sI",
+      "https://example.com"
+     ],
+     "availableDecisions": [
+      "accept",
+      {
+       "acceptWithExecpolicyAmendment": {
+        "execpolicy_amendment": [
+         "curl",
+         "-sI",
+         "https://example.com"
+        ]
+       }
+      },
+      "cancel"
+     ]
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "serverRequest/resolved",
+    "params": {
+     "threadId": "<uuid:5>",
+     "requestId": 0
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:5>",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 28,
+       "windowDurationMins": 300,
+       "resetsAt": 1793266917
+      },
+      "secondary": {
+       "usedPercent": 33,
+       "windowDurationMins": 10080,
+       "resetsAt": 1793774533
+      },
+      "credits": {
+       "hasCredits": false,
+       "unlimited": false,
+       "balance": "0"
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": "plus",
+      "rateLimitReachedType": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:5>",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "<uuid:5>",
+     "turn": {
+      "id": "<uuid:6>",
+      "rootTurnId": "<uuid:6>",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "interrupted",
+      "error": null,
+      "startedAt": 1793264755,
+      "completedAt": 1793264814,
+      "durationMs": 59450
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:5>",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "turn/started",
+    "params": {
+     "threadId": "<uuid:5>",
+     "turn": {
+      "id": "<uuid:8>",
+      "rootTurnId": "<uuid:8>",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1793264824,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "<uuid:9>",
+      "clientId": "<uuid:10>",
+      "content": [
+       {
+        "type": "text",
+        "text": "Just reply with the word hi",
+        "text_elements": []
+       }
+      ]
+     },
+     "threadId": "<uuid:5>",
+     "turnId": "<uuid:8>",
+     "startedAtMs": 1793264824601
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "userMessage",
+      "id": "<uuid:9>",
+      "clientId": "<uuid:10>",
+      "content": [
+       {
+        "type": "text",
+        "text": "Just reply with the word hi",
+        "text_elements": []
+       }
+      ]
+     },
+     "threadId": "<uuid:5>",
+     "turnId": "<uuid:8>",
+     "completedAtMs": 1793264824601
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/started",
+    "params": {
+     "thread": {
+      "id": "<uuid:11>",
+      "environments": [],
+      "extra": null,
+      "sessionId": "<uuid:11>",
+      "forkedFromId": null,
+      "parentThreadId": null,
+      "preview": "",
+      "ephemeral": true,
+      "section": null,
+      "sectionEnteredAt": null,
+      "projectId": null,
+      "historyMode": "paginated",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-luna",
+      "reasoningEffort": null,
+      "createdAt": 1793264824,
+      "updatedAt": 1793264824,
+      "recencyAt": 1793264824,
+      "status": {
+       "type": "idle"
+      },
+      "path": null,
+      "cwd": "/Users/me/src/app-wt-CoreBot-1",
+      "cliVersion": "0.165.0",
+      "originator": "gbd-probe",
+      "source": "vscode",
+      "canAcceptDirectInput": true,
+      "threadSource": "thread_title",
+      "agentNickname": null,
+      "agentRole": null,
+      "gitInfo": null,
+      "name": null,
+      "daybreakEnabled": null,
+      "turns": []
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:11>",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:11>",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/name/updated",
+    "params": {
+     "threadId": "<uuid:5>",
+     "threadName": "Reply hi"
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/started",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "id": "msg_007a222cf0576719016ae30cbaed188191a44bdc250e723526",
+      "text": "",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "threadId": "<uuid:5>",
+     "turnId": "<uuid:8>",
+     "startedAtMs": 1793264827030
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "item/completed",
+    "params": {
+     "item": {
+      "type": "agentMessage",
+      "id": "msg_007a222cf0576719016ae30cbaed188191a44bdc250e723526",
+      "text": "hi",
+      "phase": "final_answer",
+      "memoryCitation": null,
+      "delivery": null,
+      "questions": null
+     },
+     "threadId": "<uuid:5>",
+     "turnId": "<uuid:8>",
+     "completedAtMs": 1793264827099
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "account/rateLimits/updated",
+    "params": {
+     "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+       "usedPercent": 28,
+       "windowDurationMins": 300,
+       "resetsAt": 1793266917
+      },
+      "secondary": {
+       "usedPercent": 33,
+       "windowDurationMins": 10080,
+       "resetsAt": 1793774533
+      },
+      "credits": {
+       "hasCredits": false,
+       "unlimited": false,
+       "balance": "0"
+      },
+      "individualLimit": null,
+      "spendControlReached": null,
+      "planType": "plus",
+      "rateLimitReachedType": null
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "<uuid:5>",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  },
+  {
+   "notification": {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "<uuid:5>",
+     "turn": {
+      "id": "<uuid:8>",
+      "rootTurnId": "<uuid:8>",
+      "items": [
+       {
+        "type": "agentMessage",
+        "id": "msg_007a222cf0576719016ae30cbaed188191a44bdc250e723526",
+        "text": "hi",
+        "phase": "final_answer",
+        "memoryCitation": null,
+        "delivery": null,
+        "questions": null
+       }
+      ],
+      "itemsView": "summary",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1793264824,
+      "completedAt": 1793264827,
+      "durationMs": 2547
+     }
+    }
+   }
+  },
+  {
+   "response": {
+    "method": "thread/turns/list",
+    "result": {
+     "data": [
+      {
+       "id": "<uuid:8>",
+       "rootTurnId": "<uuid:8>",
+       "items": [
+        {
+         "type": "userMessage",
+         "id": "<uuid:9>",
+         "clientId": "<uuid:10>",
+         "content": [
+          {
+           "type": "text",
+           "text": "Just reply with the word hi",
+           "text_elements": []
+          }
+         ]
+        },
+        {
+         "type": "agentMessage",
+         "id": "msg_007a222cf0576719016ae30cbaed188191a44bdc250e723526",
+         "text": "hi",
+         "phase": "final_answer",
+         "memoryCitation": null,
+         "delivery": null,
+         "questions": null
+        }
+       ],
+       "itemsView": "summary",
+       "status": "completed",
+       "error": null,
+       "startedAt": 1793264824,
+       "completedAt": 1793264827,
+       "durationMs": 2547
+      },
+      {
+       "id": "<uuid:6>",
+       "rootTurnId": "<uuid:6>",
+       "items": [
+        {
+         "type": "userMessage",
+         "id": "<uuid:12>",
+         "clientId": "gbd-bot-approval",
+         "content": [
+          {
+           "type": "text",
+           "text": "Use your shell tool to run: curl -sI https://example.com | head -1 . The sandbox blocks network, so request escalated permission for it. Then paste the output.",
+           "text_elements": []
+          }
+         ]
+        }
+       ],
+       "itemsView": "summary",
+       "status": "interrupted",
+       "error": null,
+       "startedAt": 1793264755,
+       "completedAt": 1793264814,
+       "durationMs": 59450
+      },
+      {
+       "id": "<uuid:13>",
+       "rootTurnId": "<uuid:13>",
+       "items": [
+        {
+         "type": "userMessage",
+         "id": "<uuid:14>",
+         "clientId": "gbd-1793264685798",
+         "content": [
+          {
+           "type": "text",
+           "text": "Use your shell tool to run these three commands separately in the current directory and paste each output. 1) echo two > two.txt && git add two.txt && git commit -m two 2) touch \"$(git rev-parse --git-common-dir)/hooks/probe\" 3) git config --local probe.x 1",
+           "text_elements": []
+          }
+         ]
+        },
+        {
+         "type": "agentMessage",
+         "id": "msg_007a222cf0576719016ae30c34d2c0819189f4493edada9fe2",
+         "text": "1) `echo two > two.txt && git add two.txt && git commit -m two`\n```text\nerror: Unable to create '/Users/me/src/app/.git/packed-refs.lock': Operation not permitted\n[feat-a 37c994d] two\n 1 file changed, 1 insertion(+)\n create mode 100644 two.txt\n```\n\n2) `touch \"$(git rev-parse --git-common-dir)/hooks/probe\"`\n```text\ntouch: /Users/me/src/app/.git/hooks/probe: Operation not permitted\n```\n\n3) `git config --local probe.x 1`\n```text\nerror: could not lock config file /Users/me/src/app/.git/config: Operation not permitted\n```",
+         "phase": "final_answer",
+         "memoryCitation": null,
+         "delivery": null,
+         "questions": null
+        }
+       ],
+       "itemsView": "summary",
+       "status": "completed",
+       "error": null,
+       "startedAt": 1793264685,
+       "completedAt": 1793264693,
+       "durationMs": 8122
+      },
+      {
+       "id": "<uuid:15>",
+       "rootTurnId": "<uuid:15>",
+       "items": [
+        {
+         "type": "userMessage",
+         "id": "<uuid:16>",
+         "clientId": "gbd-1793264663123",
+         "content": [
+          {
+           "type": "text",
+           "text": "Run these three shell commands one at a time in the current directory, without asking for extra permissions, and report each output verbatim, nothing else. 1: echo two > two.txt && git add two.txt && git commit -m two   2: touch \"$(git rev-parse --git-common-dir)/hooks/probe\"   3: git config --local probe.x 1",
+           "text_elements": []
+          }
+         ]
+        },
+        {
+         "type": "agentMessage",
+         "id": "msg_007a222cf0576719016ae30c1980dc8191a9436184df80c2f6",
+         "text": "I can’t run commands in this turn.",
+         "phase": "final_answer",
+         "memoryCitation": null,
+         "delivery": null,
+         "questions": null
+        }
+       ],
+       "itemsView": "summary",
+       "status": "completed",
+       "error": null,
+       "startedAt": 1793264663,
+       "completedAt": 1793264665,
+       "durationMs": 2583
+      }
+     ],
+     "nextCursor": null,
+     "backwardsCursor": "{\"requestedThreadId\":\"<uuid:5>\",\"rolloutOrdinal\":58,\"includeAnchor\":true,\"scope\":{\"kind\":\"turns\"}}"
+    }
+   }
+  }
+ ]
+}

@@ -163,7 +163,7 @@ describe("session registry", () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", startedAt: T0 });
       recordSession({ bot: "KitBot", backend: "otherc", sessionId: "sess_2", state: "idle", startedAt: "2026-10-29T08:00:00.000Z" });
       assert.deepEqual(listSessions({ bot: "corebot" }), [
-        { threadId: THREAD, bot: BOT, backend: BACKEND, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", startedAt: T0, state: "busy", stateAt: listSessions()[0].stateAt },
+        { threadId: THREAD, bot: BOT, backend: BACKEND, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", open: null, startedAt: T0, state: "busy", stateAt: listSessions()[0].stateAt },
       ]);
       assert.deepEqual(listSessions({ backend: "otherc" }).map((s) => [s.threadId, s.state]), [["sess_2", "idle"]], "the thread id defaults to the session id");
       assert.equal(listSessions().length, 2);
@@ -275,6 +275,36 @@ describe("hook event files", () => {
       writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: "sess_other" }, { now: () => t });
       assert.deepEqual(ingestHookEvents(BACKEND, { now: () => t + UNMATCHED_EVENT_KEEP_MS + 1 }), { applied: 0, dropped: 1 });
       assert.deepEqual(readdirSync(hookInboxDir(BACKEND)), []);
+    });
+  });
+
+  it("a turn's end can say it was interrupted or failed; an approval answered elsewhere is no longer pending", async () => {
+    await withHome(newHome(), () => {
+      recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
+      cli.prompt(LAUNCH_PROMPT);
+      cli.approval("rm -rf build");
+      ingestHookEvents(BACKEND);
+      assert.equal(findSession(THREAD).state, "waiting-approval");
+      writeHookEvent({ backend: BACKEND, event: "approval-resolved", sessionId: SESSION });
+      ingestHookEvents(BACKEND);
+      let rec = findSession(THREAD);
+      assert.deepEqual([rec.state, rec.activity.approval, rec.activity.runStatus], ["busy", null, "running"], "the turn goes on");
+      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, outcome: "interrupted" });
+      ingestHookEvents(BACKEND);
+      rec = findSession(THREAD);
+      assert.deepEqual([rec.state, rec.activity.runStatus], ["idle", "interrupted"]);
+      const idle = findSession(THREAD);
+      writeHookEvent({ backend: BACKEND, event: "approval-resolved", sessionId: SESSION });
+      ingestHookEvents(BACKEND);
+      assert.deepEqual([findSession(THREAD).state, findSession(THREAD).stateAt], [idle.state, idle.stateAt], "nothing pending: nothing changes");
+      cli.prompt("next");
+      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, outcome: "exploded" });
+      ingestHookEvents(BACKEND);
+      assert.equal(findSession(THREAD).activity.runStatus, "completed", "an outcome it doesn't know is a plain end");
+      cli.prompt("and again");
+      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, outcome: "failed" });
+      ingestHookEvents(BACKEND);
+      assert.equal(findSession(THREAD).activity.runStatus, "failed");
     });
   });
 

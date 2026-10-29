@@ -1,0 +1,250 @@
+{
+ "codex": "codex-cli 0.165.0 (app-server 0.165.0), macOS, model gpt-6-luna",
+ "recorded": "2026-10-29",
+ "what": "model/list (each model: id, efforts, default)",
+ "note": "UUIDs are <uuid:N> (test/codex-fixtures.js fills them in), home paths /Users/me; agentMessage deltas, token usage and other notifications the backend skips are left out.",
+ "result": {
+  "data": [
+   {
+    "id": "gpt-6.1-sol",
+    "model": "gpt-6.1-sol",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     },
+     {
+      "reasoningEffort": "ultra",
+      "description": "Maximum reasoning with automatic task delegation"
+     }
+    ],
+    "isDefault": true
+   },
+   {
+    "id": "gpt-6-astra",
+    "model": "gpt-6-astra",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     },
+     {
+      "reasoningEffort": "ultra",
+      "description": "Maximum reasoning with automatic task delegation"
+     }
+    ],
+    "isDefault": false
+   },
+   {
+    "id": "gpt-6.1-terra",
+    "model": "gpt-6.1-terra",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     },
+     {
+      "reasoningEffort": "ultra",
+      "description": "Maximum reasoning with automatic task delegation"
+     }
+    ],
+    "isDefault": false
+   },
+   {
+    "id": "gpt-6-sol",
+    "model": "gpt-6-sol",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     },
+     {
+      "reasoningEffort": "ultra",
+      "description": "Maximum reasoning with automatic task delegation"
+     }
+    ],
+    "isDefault": false
+   },
+   {
+    "id": "gpt-6-luna",
+    "model": "gpt-6-luna",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     }
+    ],
+    "isDefault": false
+   },
+   {
+    "id": "gpt-5.6-sol",
+    "model": "gpt-5.6-sol",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     },
+     {
+      "reasoningEffort": "ultra",
+      "description": "Maximum reasoning with automatic task delegation"
+     }
+    ],
+    "isDefault": false
+   },
+   {
+    "id": "gpt-5.6-terra",
+    "model": "gpt-5.6-terra",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     },
+     {
+      "reasoningEffort": "ultra",
+      "description": "Maximum reasoning with automatic task delegation"
+     }
+    ],
+    "isDefault": false
+   },
+   {
+    "id": "gpt-5.6-luna",
+    "model": "gpt-5.6-luna",
+    "supportedReasoningEfforts": [
+     {
+      "reasoningEffort": "low",
+      "description": "Fast responses with lighter reasoning"
+     },
+     {
+      "reasoningEffort": "medium",
+      "description": "Balances speed and reasoning depth for everyday tasks"
+     },
+     {
+      "reasoningEffort": "high",
+      "description": "Greater reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "xhigh",
+      "description": "Extra high reasoning depth for complex problems"
+     },
+     {
+      "reasoningEffort": "max",
+      "description": "Maximum reasoning depth for the hardest problems"
+     }
+    ],
+    "isDefault": false
+   }
+  ]
+ }
+}

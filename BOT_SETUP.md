@@ -41,7 +41,7 @@ The backend is the app that runs the worker agents. Ask the user which one they 
 |---------|--------|--------------|
 | T3 Code | Supported | https://github.com/pingdotgg/t3code |
 | Claude Code | Coming soon | |
-| Codex | Coming soon | |
+| Codex (preview, macOS and Linux) | Supported | https://github.com/openai/codex |
 
 Only a **Supported** backend can be set up today. If the user picks one marked coming soon, tell them it isn't available yet and ask whether they want to use a supported one for now or wait; if they'd rather wait, stop here. The steps below say which parts belong to which backend.
 
@@ -62,6 +62,15 @@ Only a **Supported** backend can be set up today. If the user picks one marked c
 | T3 Code has run on this computer | `Test-Path "$env:USERPROFILE\.t3\userdata\server-runtime.json"` | `test -f ~/.t3/userdata/server-runtime.json && echo yes` |
 
 T3 Code also has to be running, signed in to at least one model provider. The file above can remain after T3 closes, so if `projects` in step 3 can't connect, ask the user to open it and wait.
+
+**Codex** (macOS and Linux only; on Windows pick T3 Code):
+
+| Check | macOS / Linux |
+|-------|---------------|
+| The Codex CLI is installed | `codex --version` |
+| It is signed in | `codex login status` |
+
+If it isn't signed in, ask the user to run `codex login` themselves. Bots run Codex threads with `GROKBOT_DISPATCHER_BACKEND=codex` set for `launch`; each launch prints `open`, the command the user runs to watch that thread live (see [the codex backend](docs/reference.md#the-codex-backend)).
 
 ### When something is missing
 
