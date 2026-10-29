@@ -94,7 +94,7 @@ function setup(saved, { file } = {}) {
     wakeDefaults: { wakePolicy: "all" },
     state,
     settled,
-    persistSettled: file ? settledWriter(settled, { store: storeOf(file) }) : () => {},
+    persistSettled: file ? settledWriter(settled, { backend: "t3", store: storeOf(file) }) : () => {},
     persist: file ? () => writeNotifyState(state, { stateFile: file }) : () => {},
     readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),

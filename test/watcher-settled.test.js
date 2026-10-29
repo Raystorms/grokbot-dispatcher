@@ -221,6 +221,27 @@ describe("the Settled section when a write can't be made", () => {
     assert.equal(s.state.threads.a, undefined);
   });
 
+  it("after a failed write the section is written again on the next pass, even when the thread was unsettled meanwhile (Codex review)", async () => {
+    let fail = true;
+    const s = setup({ onPersistSettled: () => !fail });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.equal(s.settled.threads.a, undefined);
+    const tries = s.writes.settled;
+    // Unsettled before the next pass: nothing moves, but the write that may have landed in part is made again, so the
+    // store follows what the watcher keeps (the thread Active).
+    fail = false;
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.ok(s.writes.settled > tries, "written again");
+    assert.equal(s.settled.threads.a, undefined);
+    const after = s.writes.settled;
+    await s.pass();
+    assert.equal(s.writes.settled, after, "and only until one lands");
+  });
+
   it("a thread whose move into the section wasn't written stays active, with its record, and moves on a later pass", async () => {
     let fail = true;
     const s = setup({ onPersistSettled: () => !fail });

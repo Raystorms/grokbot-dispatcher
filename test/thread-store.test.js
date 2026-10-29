@@ -257,6 +257,50 @@ describe("thread store: review fixes (Codex review)", () => {
   });
 });
 
+describe("thread store: review fixes, round 2 (Codex review)", () => {
+  it("after a failed write the lane's writer compares with the store itself, so a move that landed in part is undone", () => {
+    const deps = seeded();
+    const files = threadStorePaths(deps.dir);
+    const section = settledSection("t3", deps);
+    const write = settledWriter(section, { backend: "t3", store: deps });
+    // The write fails (a damaged file, written by hand: the store refuses to write over it)...
+    const good = readFileSync(files.active, "utf8");
+    writeFileSync(files.active, "{oops");
+    section.threads[THREAD_ID] = { bot: BOT_ID, settledAt: T2, record: { key: "completed:r1" } };
+    assert.equal(write(), false);
+    // ...and the core keeps the thread Active. As if the write had landed in part: the Settled copy is in its file.
+    delete section.threads[THREAD_ID];
+    writeFileSync(files.active, good);
+    settleThreads([{ threadId: THREAD_ID, settledAt: T2 }], deps);
+    assert.equal(getThread(THREAD_ID, deps).state, "settled");
+    assert.equal(write(), true);
+    assert.equal(getThread(THREAD_ID, deps).state, "active", "brought back in line with the watcher");
+  });
+
+  it("old files with the same name, in folders of the same name, are each kept in the backup", async () => {
+    const home = newDir();
+    const data = path.join(home, ".grokbot-dispatcher");
+    // A separate watcher's folder that happens to be named like the dry run's.
+    const own = path.join(home, "elsewhere", "watch-dry-run");
+    mkdirSync(path.join(data, "watch-dry-run"), { recursive: true });
+    mkdirSync(own, { recursive: true });
+    const texts = {
+      [path.join(data, "settled.json")]: JSON.stringify({ version: 1, threads: { real: { bot: BOT_ID, settledAt: T1 } } }),
+      [path.join(data, "watch-dry-run", "settled.json")]: JSON.stringify({ version: 1, threads: { dry: { bot: BOT_ID, settledAt: T1 } } }),
+      [path.join(own, "settled.json")]: JSON.stringify({ version: 1, threads: { own: { bot: BOT_ID, settledAt: T1 } } }),
+    };
+    for (const [f, text] of Object.entries(texts)) writeFileSync(f, text);
+    await withHome(home, () => {
+      process.env.GROKBOT_DISPATCHER_WATCH_DIR = own;
+      const result = ensureThreadStore();
+      assert.equal(result.sources, 3);
+      const kept = readdirSync(result.backup).map((f) => readFileSync(path.join(result.backup, f), "utf8")).sort();
+      assert.deepEqual(kept, Object.values(texts).sort(), "every old file's copy, none written over");
+      for (const f of Object.keys(texts)) assert.ok(!existsSync(f));
+    });
+  });
+});
+
 describe("thread store: concurrent writers", () => {
   it("processes adding, settling and unsettling at once lose no update", { timeout: 60_000 }, async () => {
     const deps = { dir: newDir() };
@@ -430,7 +474,7 @@ describe("thread store: migration from the older files", () => {
       // The lane's writer: a thread the core moves in or out of its section in memory goes to the store.
       const section = settledSection("t3");
       const writes = { owns: true };
-      const write = settledWriter(section, { ownsState: () => writes.owns });
+      const write = settledWriter(section, { backend: "t3", ownsState: () => writes.owns });
       section.threads.th_1 = { bot: BOT_ID, settledAt: T2, record: { bot: BOT_ID, key: "completed:r1" } };
       delete section.threads.th_2;
       assert.equal(write(), true);
@@ -442,7 +486,7 @@ describe("thread store: migration from the older files", () => {
       assert.equal(write(), false);
       assert.equal(getThread("th_1").state, "settled");
       // A dry run keeps its moves in memory.
-      const dry = settledWriter(settledSection("t3"), { writesStore: false });
+      const dry = settledWriter(settledSection("t3"), { backend: "t3", writesStore: false });
       assert.equal(dry(), true);
       assert.equal(getThread("th_1").state, "settled");
 
