@@ -82,7 +82,7 @@ describe("POST /api/remote-control", () => {
   let info;
   let base;
 
-  async function startStatusServer() {
+  async function startStatusServer({ mode = "status", bot = null } = {}) {
     clock = fakeClock();
     const deps = {
       configFile: path.join(dir, "notify.json"),
@@ -93,8 +93,8 @@ describe("POST /api/remote-control", () => {
       backendTimeoutMs: 100,
       listSessionOverview: async () => ({ rows: [], warnings: [] }),
     };
-    const actions = createSetupActions({}, deps);
-    srv = createSetupServer({ bot: null, mode: "status", actions, log: () => {} }, { now: clock.now, timers: clock.timers });
+    const actions = createSetupActions({ bot }, deps);
+    srv = createSetupServer({ bot, mode, actions, log: () => {} }, { now: clock.now, timers: clock.timers });
     info = await srv.start();
     base = `http://127.0.0.1:${info.port}`;
   }
@@ -159,6 +159,18 @@ describe("POST /api/remote-control", () => {
       body: JSON.stringify({ on: true }),
     });
     assert.equal(res.status, 403);
+  });
+
+  it("a bot's setup page (not the status page): refused, nothing changed", async () => {
+    await startStatusServer({ mode: "setup", bot: "CoreBot" });
+    const session = await login();
+    const res = await fetch(`${base}/api/remote-control`, {
+      method: "POST",
+      headers: { Origin: base, "Content-Type": "application/json", Cookie: session.cookie, "X-CSRF-Token": session.csrf },
+      body: JSON.stringify({ on: true }),
+    });
+    assert.equal(res.status, 405);
+    assert.equal(readSettings(path.join(dir, "settings.json")).claude, undefined);
   });
 
   it("not JSON: 400, nothing changed", async () => {

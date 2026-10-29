@@ -11,7 +11,7 @@ import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
 import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand } from "../lib/backend/codex/daemon.js";
 import { turnSettings } from "../lib/backend/codex/sandbox.js";
-import { launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
+import { approveRequest, compactThread, launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
 import { createCodexStream, POLL_MS, SYNC_MS } from "../lib/backend/codex/live.js";
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
@@ -24,7 +24,7 @@ import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { appendThreadRecord } from "../lib/state/thread-log.js";
 import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
-import { findSession, recordSession } from "../lib/state/session-registry.js";
+import { findSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents } from "../lib/sessions/session-feed.js";
 import { readTrackedThreads } from "../lib/state/notify-state-store.js";
@@ -524,6 +524,30 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
       }),
     );
   });
+
+  it("streamed deltas on a followed session don't read the registry each", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(5);
+        daemon.handlers["thread/resume"] = () => ({ thread: { status: { type: "active", activeFlags: [] } } });
+        recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(session), sessionId: session, state: "busy" });
+        let reads = 0;
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {}, readRegistry: () => (reads++, readSessionRegistry()) });
+        stream.start();
+        await until(() => stream.connected && daemon.callsOf("thread/resume").length === 1, "following the session", async () => {
+          await timers.advance(SYNC_MS);
+          await tick();
+        });
+        await tick();
+        const before = reads;
+        for (let i = 0; i < 20; i++) daemon.notify("item/agentMessage/delta", { threadId: session, turnId: "turn-1", itemId: "a1", delta: "x" });
+        for (let i = 0; i < 4; i++) await tick();
+        assert.equal(reads, before);
+        stream.stop();
+      }),
+    );
+  });
 });
 
 describe("the Codex feed's catch-up", () => {
@@ -681,6 +705,35 @@ describe("Codex review fixes (round 2)", () => {
     assert.ok(failedConnects >= 1);
   });
 
+  it("a daemon that takes the connection and drops it again is reconnected with a growing wait, not every tick", async () => {
+    const timers = fakeTimers();
+    let connects = 0;
+    let drops = 0;
+    const stream = createCodexStream({
+      timers,
+      onValues: () => {},
+      onDrop: () => drops++,
+      readRegistry: () => ({ sequence: 1, sessions: { t: { threadId: "codex-x", bot: BOT, backend: "codex", sessionId: codexUuid(1), state: "busy" } } }),
+      // Up, then closed by the daemon straight away.
+      connect: async ({ onClose }) => {
+        connects++;
+        setImmediate(() => onClose("daemon went away"));
+        return { request: () => new Promise(() => {}), respond() {}, close() {} };
+      },
+    });
+    await withHome(newHome(), async () => {
+      stream.start();
+      // 30 s of sync ticks: 2 s, 4 s, 8 s, 16 s waits leave room for about 5 connects, not 30.
+      for (let i = 0; i < 30_000 / SYNC_MS; i++) {
+        await timers.advance(SYNC_MS);
+        await flush();
+      }
+    });
+    stream.stop();
+    assert.ok(drops >= 3, `dropped ${drops} times`);
+    assert.ok(connects <= 6, `connected ${connects} times in 30 s`);
+  });
+
   it("a first turn whose answer was lost leaves the session followed; one the daemon refused stops it", async () => {
     const { wt, root } = (() => {
       const r = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
@@ -715,6 +768,53 @@ describe("Codex review fixes (round 2)", () => {
       // The watcher hasn't seen the second one yet: not the first turn's id, the daemon's turn instead.
       const turn = await waitForTurn({ bot: BOT }, threadId, { timeoutSec: 10 }, { ...conn, settleMs: 300 });
       assert.deepEqual([turn.lastRunId, turn.lastAssistantMessage], [null, "second run"]);
+    });
+  });
+});
+
+describe("Codex waits when the daemon connection drops", () => {
+  /** A connection that answers `answers` and closes (its onClose called) on `drop()`. */
+  const droppingConn = (answers) => {
+    let onClose = () => {};
+    return {
+      drop: (reason) => onClose(reason),
+      connect: async (listeners) => {
+        onClose = listeners.onClose ?? onClose;
+        return {
+          request: async (method) => answers[method] ?? {},
+          respond() {},
+          close() {},
+        };
+      },
+    };
+  };
+
+  it("--wait fails at once with codex-unreachable, not at its timeout", async () => {
+    await withHome(newHome(), async () => {
+      const session = codexUuid(23);
+      const threadId = threadIdOf(session);
+      recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "busy" });
+      const active = { thread: { status: { type: "active", activeFlags: [] } } };
+      const conn = droppingConn({ "thread/read": active, "thread/resume": active });
+      const started = Date.now();
+      const waiting = waitForTurn({ bot: BOT }, threadId, { timeoutSec: 30 }, conn);
+      setImmediate(() => conn.drop("daemon restarted"));
+      await assert.rejects(waiting, (e) => e.code === "codex-unreachable" && /closed while waiting/.test(e.message));
+      assert.ok(Date.now() - started < 5_000);
+    });
+  });
+
+  it("compact --wait fails at once with codex-unreachable, not at its timeout", async () => {
+    await withHome(newHome(), async () => {
+      const session = codexUuid(24);
+      const threadId = threadIdOf(session);
+      recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "idle" });
+      const conn = droppingConn({ "thread/resume": { thread: { status: { type: "idle" } } }, "thread/turns/list": { data: [] } });
+      const started = Date.now();
+      const compacting = compactThread({ bot: BOT }, threadId, { wait: true, timeoutRaw: "30" }, conn);
+      setImmediate(() => conn.drop("daemon restarted"));
+      await assert.rejects(compacting, (e) => e.code === "codex-unreachable");
+      assert.ok(Date.now() - started < 5_000);
     });
   });
 });
@@ -955,6 +1055,47 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
+  it("read shows every turn since the bot's last read, even more than one page of them", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(15, "idle");
+        // 15 turns; the daemon answers the newest `limit` of them, newest first.
+        const all = Array.from({ length: 15 }, (_, i) => ({
+          id: `turn-${i + 1}`,
+          status: "completed",
+          startedAt: 1_793_268_000 + i * 60,
+          completedAt: 1_793_268_030 + i * 60,
+          items: [
+            { type: "userMessage", id: `u${i + 1}`, clientId: null, content: [{ type: "text", text: `prompt ${i + 1}`, text_elements: [] }] },
+            { type: "agentMessage", id: `a${i + 1}`, text: `answer ${i + 1}`, phase: "final_answer" },
+          ],
+        }));
+        daemon.handlers["thread/turns/list"] = (p) => ({ data: all.slice(-p.limit).reverse() });
+        const worker = openWorker({ bot: BOT, backend: codexBackend });
+        const { view } = await worker.messages.read(threadId, { local: () => ({ cursor: { itemId: "a3" }, sent: { messages: new Map() } }) });
+        const texts = view.items.map((e) => e.text);
+        assert.equal(texts[0], "prompt 4", "from the first turn after the last read");
+        assert.equal(texts.at(-1), "answer 15");
+        assert.equal(texts.length, 24);
+      }),
+    );
+  });
+
+  it("a low-usage pause message refused as session-in-use leaves nothing in the sent log", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(14, "busy");
+        daemon.handlers["thread/resume"] = () => {
+          throw new Error(`thread ${codexUuid(14)} already has an active writer`);
+        };
+        const worker = openWorker({ bot: BOT, backend: codexBackend });
+        await assert.rejects(worker.events.message(threadId, { text: "Please wrap up.", ...worker.events.messageIds() }), (e) => e.code === "session-in-use");
+        assert.equal(daemon.callsOf("turn/steer").length + daemon.callsOf("turn/start").length, 0);
+        assert.deepEqual(readSentLog(BOT).threads[threadId]?.messages ?? [], []);
+      }),
+    );
+  });
+
   it("a thread followed because the daemon said a turn ran there is no longer followed once that turn has ended", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
@@ -1142,6 +1283,61 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         assert.equal(out.released, true);
         assert.deepEqual(daemon.callsOf("thread/archive"), [{ threadId: codexUuid(8) }]);
         assert.deepEqual(daemon.callsOf("thread/unarchive"), [{ threadId: codexUuid(8) }]);
+      }),
+    );
+  });
+
+  /** A session with a pending approval, whose resume has the daemon ask this connection `method` again. */
+  const pendingAsk = (n, method, params) => {
+    const threadId = seed(n, "busy");
+    writeHookEvent({ backend: "codex", event: "approval-requested", sessionId: codexUuid(n), approval: { kind: "command", detail: "curl -sI https://example.com" } });
+    ingestHookEvents("codex");
+    daemon.handlers["thread/resume"] = (_params, conn) => {
+      conn.send({ id: 77, method, params: { threadId: codexUuid(n), ...params } });
+      return { thread: { status: { type: "active", activeFlags: ["waitingOnApproval"] } } };
+    };
+    return threadId;
+  };
+  const answers = () => daemon.responses.filter((r) => r.id === 77);
+
+  it("approve sends only a decision the request offers", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const offered = { availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["curl"] } }, "cancel"] };
+        const threadId = pendingAsk(19, "item/commandExecution/requestApproval", offered);
+        await assert.rejects(approveRequest({ bot: BOT }, { threadId, decision: "decline" }, { askReplayMs: 2_000 }), /offers accept, acceptWithExecpolicyAmendment, cancel for this approval, not decline/);
+        assert.deepEqual(answers(), [], "nothing was sent");
+        const out = await approveRequest({ bot: BOT }, { threadId, decision: "accept" }, { askReplayMs: 2_000 });
+        assert.equal(out.decision, "accept");
+        await until(() => answers().length === 1, "the answer reached the daemon");
+        assert.deepEqual(answers()[0].result, { decision: "accept" });
+      }),
+    );
+  });
+
+  it("approve refuses an ask that is a question, not an approval, instead of calling it answered", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = pendingAsk(20, "item/tool/requestUserInput", { questions: [] });
+        await assert.rejects(approveRequest({ bot: BOT }, { threadId, decision: "accept" }, { askReplayMs: 2_000 }), (e) => e.code !== "already-answered" && /asking for input \(item\/tool\/requestUserInput\)/.test(e.message));
+        assert.deepEqual(answers(), []);
+      }),
+    );
+  });
+
+  it("stop marks the session stopped before it lets the daemon go of the thread, so a watcher loading it meanwhile lets go again", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(18, "idle");
+        let stateAtRelease;
+        daemon.handlers["thread/archive"] = () => {
+          stateAtRelease = findSession(threadId).state;
+          thread.status = { type: "notLoaded" };
+          return {};
+        };
+        const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        assert.equal(out.released, true);
+        assert.equal(stateAtRelease, "stopped");
       }),
     );
   });
