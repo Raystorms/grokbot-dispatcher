@@ -9,7 +9,8 @@ import { setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { redactSecrets } from "../lib/redact.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
-import { readSettledThreads, writeSettledThreads } from "../lib/state/settled-store.js";
+import { settledSection, upsertThread } from "../lib/state/thread-store.js";
+import { settledWriter } from "../lib/watcher/lane.js";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 
 const tmp = () => mkdtempSync(path.join(tmpdir(), "gd-review-"));
@@ -72,8 +73,11 @@ const flush = async () => {
 };
 const shell = (o = {}) => ({ id: "a", projectId: "p", title: "T", status: "completed", latestRunId: "r6", activeRunId: null, latestRunCompletedAt: at(0), pendingRuntimeRequest: null, ...o });
 
-/** With `file`: the state is read from and written to that state file, as the real watcher does. */
-const settledFileOf = (file) => path.join(path.dirname(file), "settled.json");
+/**
+ * With `file`: the state is read from and written to that state file, and the Settled section kept in the thread
+ * store in its folder, as the real watcher does.
+ */
+const storeOf = (file) => ({ dir: path.dirname(file) });
 
 function setup(saved, { file } = {}) {
   const clock = { now: Date.parse(at(0)) };
@@ -82,15 +86,15 @@ function setup(saved, { file } = {}) {
   const env = { runs: [], readAt: null, hold: null, onPost: null };
   const state = file ? readNotifyState({ stateFile: file }).state : (saved ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} });
   if (file && !state.createdAt) state.createdAt = "2026-10-21T07:00:00.000Z";
-  // The Settled section next to the state file, as the lane keeps it.
-  const settledFile = file ? settledFileOf(file) : null;
-  const settled = settledFile ? readSettledThreads({ settledFile }) : { threads: {} };
+  // The Settled section in the thread store next to the state file, as the lane keeps it.
+  if (file) upsertThread({ bot: "CoreBot", threadId: "a", createdAt: at(0) }, storeOf(file));
+  const settled = file ? settledSection("t3", storeOf(file)) : { threads: {} };
   const core = createWatcherCore({
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
     wakeDefaults: { wakePolicy: "all" },
     state,
     settled,
-    persistSettled: settledFile ? () => writeSettledThreads(settled, { settledFile }) : () => {},
+    persistSettled: file ? settledWriter(settled, { store: storeOf(file) }) : () => {},
     persist: file ? () => writeNotifyState(state, { stateFile: file }) : () => {},
     readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
@@ -275,7 +279,7 @@ describe("watcher review fixes", () => {
       assert.equal(after.finalWatch, undefined, "the final wake is decided");
       // Settled and nothing left to do: moved to the Settled section, its last wake with it.
       assert.equal(after.threads.a, undefined);
-      assert.equal(readSettledThreads({ settledFile: settledFileOf(file) }).threads.a.record.key, `completed:${r9}`);
+      assert.equal(settledSection("t3", storeOf(file)).threads.a.record.key, `completed:${r9}`);
       // Nothing more goes out for it.
       await next.tick(30 * 60_000);
       await next.core.evaluate();
@@ -334,7 +338,7 @@ describe("watcher review fixes", () => {
       assert.equal(after.finalWatch, undefined, "the final wake is decided");
       // Settled and nothing left to do: moved to the Settled section, its last wake with it.
       assert.equal(after.threads.a, undefined);
-      assert.equal(readSettledThreads({ settledFile: settledFileOf(file) }).threads.a.record.key, `completed:${r9}`);
+      assert.equal(settledSection("t3", storeOf(file)).threads.a.record.key, `completed:${r9}`);
       await next.tick(30 * 60_000);
       await next.core.evaluate();
       await next.tick(0);

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/backend/t3/thread-id.js";
 import { cliEnv } from "./cli-env.js";
 import { ARCHIVED_THREAD_UUID, OTHER_THREAD_ID, THREAD_ID, threadKey } from "./fixtures.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const FULL = THREAD_ID;
@@ -74,7 +75,7 @@ describe("commands taking --thread accept a short id (the CLI)", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-shortid-"));
     const bots = path.join(home, ".grokbot-dispatcher");
     mkdirSync(bots, { recursive: true });
-    writeFileSync(path.join(bots, "appbot.threads.json"), JSON.stringify({ threads: [{ threadId: FULL, projectId: "p", title: "t", createdAt: "2026-10-22T18:45:46.019Z" }] }));
+    upsertThread({ bot: "appbot", threadId: FULL, projectId: "p", title: "t", createdAt: "2026-10-22T18:45:46.019Z" }, { dir: bots });
     const env = cliEnv(home);
     for (const args of [
       ["compact", "--bot", "appbot", "--thread", "f00dcafe"],
@@ -84,7 +85,7 @@ describe("commands taking --thread accept a short id (the CLI)", () => {
       const out = await runCli(args, env);
       // No T3 to talk to here, so it fails later, but not on the short id.
       assert.equal(out.json?.ok, false, out.stdout);
-      assert.doesNotMatch(out.json.error, /threads\.json|--any-thread|No thread matches/, `${args[0]}: ${out.json.error}`);
+      assert.doesNotMatch(out.json.error, /not one of this bot's threads|--any-thread|No thread matches/, `${args[0]}: ${out.json.error}`);
     }
   });
 });

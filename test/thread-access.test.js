@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { assertBotMayUseThread } from "../lib/cli/thread-access.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 /**
  * Run fn with a temporary home. os.homedir() reads HOME on Unix but USERPROFILE on Windows,
@@ -30,18 +31,17 @@ function withTempHome(fn) {
 describe("thread access guard", () => {
   it("allows logged threads", () => {
     withTempHome((botsDir) => {
-      writeFileSync(
-        path.join(botsDir, "Grok.threads.json"),
-        JSON.stringify({ threads: [{ threadId: "th_ok" }] }),
-      );
+      upsertThread({ bot: "Grok", threadId: "th_ok" }, { dir: botsDir });
       assertBotMayUseThread("Grok", "th_ok", {});
+      // Another bot's thread is not this one's.
+      upsertThread({ bot: "KitBot", threadId: "th_kit" }, { dir: botsDir });
+      assert.throws(() => assertBotMayUseThread("Grok", "th_kit", {}), /not one of this bot's threads/);
     });
   });
 
   it("rejects unknown threads without --any-thread", () => {
     withTempHome((botsDir) => {
-      writeFileSync(path.join(botsDir, "Grok.threads.json"), JSON.stringify({ threads: [] }));
-      assert.throws(() => assertBotMayUseThread("Grok", "th_x", {}), /threads\.json/);
+      assert.throws(() => assertBotMayUseThread("Grok", "th_x", {}), /not one of this bot's threads.*--any-thread/);
       assertBotMayUseThread("Grok", "th_x", { "any-thread": true });
     });
   });

@@ -25,6 +25,7 @@ import { codeDirs } from "../lib/watcher/supervisor.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
@@ -351,9 +352,9 @@ describe("the t3 backend through the contract (fake T3)", () => {
 
   it("the CLI prints the same JSON as before for projects, threads, read and usage", async () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
-    writeFileSync(
-      path.join(t3.home, ".grokbot-dispatcher", `${BOT_ID}.threads.json`),
-      JSON.stringify({ threads: [{ threadId: archived.id, projectId: "p", title: "grok · two", createdAt: "2026-10-01T00:00:00Z" }] }),
+    upsertThread(
+      { bot: BOT_ID, threadId: archived.id, projectId: "p", title: "grok · two", createdAt: "2026-10-01T00:00:00Z" },
+      { dir: path.join(t3.home, ".grokbot-dispatcher"), now: () => Date.parse("2026-10-02T00:00:00Z") },
     );
     try {
       const projects = await runCli(["projects"], t3.env);
@@ -369,11 +370,15 @@ describe("the t3 backend through the contract (fake T3)", () => {
         threads: [
           {
             threadId: archived.id,
-            projectId: "p",
-            title: "grok · two",
-            createdAt: "2026-10-01T00:00:00Z",
-            // The one field added since: the record's backend (an old record that names none is t3's).
+            // Added since: the record's backend (one launched naming none is t3's), and from the thread store its
+            // bot, when it last changed and its state there.
+            bot: BOT_ID,
             backend: "t3",
+            title: "grok · two",
+            projectId: "p",
+            createdAt: "2026-10-01T00:00:00Z",
+            updatedAt: "2026-10-02T00:00:00.000Z",
+            state: "active",
             status: "completed",
             liveTitle: "grok · two",
             settled: false,
@@ -431,9 +436,10 @@ describe("commands and the watcher reach T3 only through the contract", () => {
    * Where moved modules lived before: the backend before lib/backend/, the wake, usage, worktree and
    * CLI modules before lib/wake/, lib/usage/, lib/worktree/ and lib/cli/, the watcher and its state
    * before lib/watcher/ and lib/state/, the env helper before it left lib/cli/ (lib/env.js), and T3's
-   * usage reads, usage-limit resume and pause delivery before they moved into lib/backend/t3/, and the watcher's
-   * feeds before T3's stream moved into lib/backend/t3/shell-stream.js and the poll loop into lib/watcher/. Nothing
-   * may come back there (no aliases).
+   * usage reads, usage-limit resume and pause delivery before they moved into lib/backend/t3/, the watcher's
+   * feeds before T3's stream moved into lib/backend/t3/shell-stream.js and the poll loop into lib/watcher/, and the
+   * thread logs and Settled sections before the thread store (lib/state/thread-store.js). Nothing may come back
+   * there (no aliases).
    */
   const OLD_PATHS = [
     "backends", "t3-client.js", "ws-rpc.js", "manifest.js", "auth.js", "token-pick.js", "config.js", "launch.js",
@@ -443,7 +449,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "worktree.js", "worktree-jobs.js", "worktree-busy.js", "local-branch.js", "git-runner.js", "commands",
     "parse-args.js", "output.js", "backend/t3/thread-access.js", "watcher.js", "watcher-core.js", "notify-state.js",
     "cli/env.js",
-    "sent-log.js", "thread-log.js", "limit-resume.js", "worktree-claims.js", "worktree-options.js",
+    "sent-log.js", "thread-log.js", "state/thread-log.js", "state/settled-store.js", "limit-resume.js", "worktree-claims.js", "worktree-options.js",
     "settings.js", "token-file.js", "notify-config.js",
     "worktree/busy.js",
     "usage/limits.js", "usage/read.js", "usage/pause/dispatch-mode.js",

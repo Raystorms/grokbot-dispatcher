@@ -6,6 +6,7 @@ import { redactSecrets } from "../lib/redact.js";
 import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { applyBotFlags } from "../lib/cli/bot-flags.js";
+import { ensureThreadStore } from "../lib/state/thread-store.js";
 
 async function main() {
   let parsed;
@@ -29,6 +30,9 @@ async function main() {
     if (!run) fail(`Unknown command "${cmd}"`, 1, { help: commandHelp() });
     // Before the watcher starts: a bot still passing its old name is told how to move to its ID first.
     applyBotFlags(parsed);
+    // The first command of a new version moves what older ones kept in their own thread files into the thread store
+    // (a no-op after). Not a hook event's: it runs on every event and never reads threads.
+    if (cmd !== "hook") ensureThreadStore();
     if (WATCHER_COMMANDS.has(cmd)) ensureWatcherRunning();
     const out = await run(parsed, cmd);
     if (out !== undefined) printJson(out);

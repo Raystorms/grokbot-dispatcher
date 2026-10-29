@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { deriveNotifyState as deriveBare, IDLE_UNSETTLED_MS, planNotifications } from "../lib/watcher/core/planning.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
-import { readNotifyState, readTrackedThreads, writeNotifyState } from "../lib/state/notify-state-store.js";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { postNotify } from "../lib/notify-send.js";
 import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher/supervisor.js";
 import { pickTestThread } from "../lib/cli/commands/notify.js";
@@ -302,19 +302,6 @@ describe("planNotifications", () => {
 });
 
 describe("notify state files", () => {
-  it("reads tracked threads from every bot log, first log wins", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "gd-notify-"));
-    writeFileSync(path.join(dir, "CoreBot.threads.json"), JSON.stringify({ threads: [{ threadId: "a" }, { threadId: "b" }] }));
-    writeFileSync(path.join(dir, "scribebot.threads.json"), JSON.stringify({ threads: [{ threadId: "b" }, { threadId: "c" }] }));
-    writeFileSync(path.join(dir, "broken.threads.json"), "{nope");
-    writeFileSync(path.join(dir, "CoreBot.token"), "x");
-    assert.deepEqual(readTrackedThreads({ botsDir: dir }), [
-      { bot: "CoreBot", threadId: "a", backend: "t3" },
-      { bot: "CoreBot", threadId: "b", backend: "t3" },
-      { bot: "scribebot", threadId: "c", backend: "t3" },
-    ]);
-  });
-
   it("round-trips state and reports whether it existed", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-notify-"));
     const stateFile = path.join(dir, "notify-state.json");

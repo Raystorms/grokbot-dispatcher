@@ -75,6 +75,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Watching sessions**
 - Nothing a bot runs is hidden. `sessions` lists every thread or session your bots are running, on any backend, with its status and the exact command to open it live; the same list is in the local setup page's Sessions section, with a copy button for each command.
+- Every thread a bot started is kept in one thread store, Active or Settled (done; kept for good so a bot can reuse it, and never polled). `store --search <text>` finds one by title, id, branch, PR or bot, and `store --check` counts them per bot and backend. The first command after an update moves the threads older versions kept into it, with a backup (see [the thread store](docs/reference.md#the-thread-store-store---check)).
 - See [Backends](#backends) for how to watch, read and take over a session on each one.
 
 **Safety**

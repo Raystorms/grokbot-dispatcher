@@ -6,7 +6,7 @@ import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { applyHookEvent, sessionShellThread, SESSION_PROMPT_COUNTS_MAX } from "../lib/sessions/session-feed.js";
 import { findSession, markSessionArchived, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
-import { readSettledThreads, writeSettledThreads } from "../lib/state/settled-store.js";
+import { listThreads, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { threadCounts } from "../lib/watcher/supervisor.js";
 import { withHome } from "./cli-env.js";
 
@@ -437,16 +437,10 @@ describe("watch --status", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-settled-"));
     try {
       await withHome(home, () => {
-        writeSettledThreads({ threads: { th_2: { bot: "CoreBot", settledAt: T_DONE } } });
-        writeSettledThreads({ threads: { "codex-1": { bot: "CoreBot", settledAt: T_DONE }, "codex-gone": { bot: "CoreBot", settledAt: T_DONE } } }, { backend: "codex" });
-        const tracked = [
-          { bot: "CoreBot", threadId: "th_1", backend: "t3" },
-          { bot: "CoreBot", threadId: "th_2", backend: "t3" },
-          { bot: "CoreBot", threadId: "codex-1", backend: "codex" },
-          { bot: "CoreBot", threadId: "codex-2", backend: "codex" },
-        ];
-        assert.deepEqual(threadCounts({ readTracked: () => tracked }), { t3: { active: 1, settled: 1 }, codex: { active: 1, settled: 1 } });
-        assert.deepEqual(Object.keys(readSettledThreads({ backend: "codex" }).threads).sort(), ["codex-1", "codex-gone"]);
+        for (const [threadId, backend] of [["th_1", "t3"], ["th_2", "t3"], ["codex-1", "codex"], ["codex-2", "codex"]]) upsertThread({ bot: "CoreBot", threadId, backend });
+        assert.equal(settleThreads([{ threadId: "th_2", settledAt: T_DONE }, { threadId: "codex-1", settledAt: T_DONE }, { threadId: "codex-gone" }]), 2);
+        assert.deepEqual(threadCounts(), { t3: { active: 1, settled: 1 }, codex: { active: 1, settled: 1 } });
+        assert.deepEqual(listThreads({ backend: "codex", state: "settled" }).map((r) => r.threadId), ["codex-1"]);
       });
     } finally {
       rmSync(home, { recursive: true, force: true });

@@ -11,11 +11,11 @@ import { botDisplayName, botLabel, botWorktreeTag, isBotId, parseBotId, readBots
 import { applyBotFlags } from "../lib/cli/bot-flags.js";
 import { botTitle, titleNameFor } from "../lib/thread-title.js";
 import { findBotConfig, readNotifyConfig } from "../lib/state/notify-config.js";
-import { appendThreadRecord, readThreadLog } from "../lib/state/thread-log.js";
 import { recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { listBotWorktrees } from "../lib/worktree/paths.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, BOT_TAG, OTHER_BOT_ID } from "./fixtures.js";
+import { botThreads, upsertThread } from "../lib/state/thread-store.js";
 
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 
@@ -102,10 +102,10 @@ describe("lookup by ID", () => {
     const dir = path.join(home, ".grokbot-dispatcher");
     writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots: { [BOT_ID]: { url: "https://hooks.example.com/a", key: "k", header: "Authorization" } } }));
     await withHome(home, () => {
-      appendThreadRecord(BOT_ID, { threadId: "th_1", backend: "t3", title: "CoreBot · x", createdAt: "2026-10-01T00:00:00Z" });
+      upsertThread({ bot: BOT_ID,  threadId: "th_1", backend: "t3", title: "CoreBot · x", createdAt: "2026-10-01T00:00:00Z" });
       recordSentMessage(BOT_ID, "th_1", "m_1");
-      assert.deepEqual(readThreadLog(BOT_ID).map((r) => r.threadId), ["th_1"]);
-      assert.equal(readThreadLog(OTHER_BOT_ID).length, 0);
+      assert.deepEqual(botThreads(BOT_ID).map((r) => r.threadId), ["th_1"]);
+      assert.equal(botThreads(OTHER_BOT_ID).length, 0);
       const config = readNotifyConfig();
       assert.equal(findBotConfig(config, BOT_ID).url, "https://hooks.example.com/a");
       assert.equal(findBotConfig(config, BOT_ID.toUpperCase()).url, "https://hooks.example.com/a", "any case");

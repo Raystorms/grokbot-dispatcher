@@ -22,12 +22,10 @@ import { openWorker } from "../lib/backend/index.js";
 import { buildUsageBlock } from "../lib/wake/usage.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
-import { appendThreadRecord } from "../lib/state/thread-log.js";
 import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
 import { findSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents, sessionShellThread } from "../lib/sessions/session-feed.js";
-import { readTrackedThreads } from "../lib/state/notify-state-store.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { withHome } from "./cli-env.js";
@@ -36,6 +34,7 @@ import { CODEX_VERSION, codexFixture, responseOf, streamOf } from "./codex-fixtu
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { fakeTimers, flush } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -342,7 +341,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         const botItem = onSession(streamOf(turn).find((m) => m.notification?.params?.item?.type === "userMessage").notification).params.item;
         const promptId = promptDigest(botItem.content[0].text);
         writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url: hook.url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
-        appendThreadRecord(BOT, { threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
+        upsertThread({ bot: BOT,  threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
         recordSentMessage(BOT, threadId, promptId);
         // No worktree: the stalled-turn check would look into it.
         recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, name: "CoreBot · fix tests", branch: "feat-a", state: "busy" });
@@ -354,7 +353,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
           primary: false,
           status: {},
           report: () => {},
-          readTracked: () => readTrackedThreads(),
+          readTracked: () => trackedThreads(),
           lateStart: true,
           startedAt: "2026-10-29T09:00:00.000Z",
           previousSeenAt: null,
@@ -447,7 +446,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         daemon.handlers["thread/read"] = () => ({ thread: { status: { type: "notLoaded" }, updatedAt } });
         daemon.handlers["thread/turns/list"] = () => ({ data: [...turns].reverse() });
         writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url: hook.url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
-        appendThreadRecord(BOT, { threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
+        upsertThread({ bot: BOT,  threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
         recordSentMessage(BOT, threadId, promptId);
         recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, name: "CoreBot · fix tests", state: "idle" });
 
@@ -457,7 +456,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
           primary: false,
           status: {},
           report: () => {},
-          readTracked: () => readTrackedThreads(),
+          readTracked: () => trackedThreads(),
           lateStart: true,
           startedAt: "2026-10-29T09:00:00.000Z",
           previousSeenAt: null,
@@ -881,7 +880,7 @@ describe("Codex takeover", () => {
           recordSession({ bot: BOT, backend: "codex", threadId, sessionId: codexUuid(1), state: "idle" });
           updateTakeover(threadId, () => ({ bot: BOT, state: "taken-over", at: new Date().toISOString() }));
           const { run: send } = await import("../lib/cli/commands/send.js");
-          appendThreadRecord(BOT, { threadId, backend: "codex", createdAt: "2026-10-29T09:00:00.000Z" });
+          upsertThread({ bot: BOT,  threadId, backend: "codex", createdAt: "2026-10-29T09:00:00.000Z" });
           await assert.rejects(send({ values: { bot: BOT, thread: threadId, prompt: "go on" }, flags: {}, lists: {} }), (e) => e.code === "session-taken-over");
           assert.equal(daemon.calls.length, 0, "the daemon was not even asked");
         }),
@@ -921,7 +920,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
 
   const seed = (n, state) => {
     const threadId = threadIdOf(codexUuid(n));
-    appendThreadRecord(BOT, { threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
+    upsertThread({ bot: BOT,  threadId, backend: "codex", title: "fix tests", createdAt: "2026-10-29T09:00:00.000Z" });
     recordSession({ bot: BOT, backend: "codex", threadId, sessionId: codexUuid(n), state });
     return threadId;
   };

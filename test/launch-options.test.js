@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { t3Backend } from "../lib/backend/t3/backend.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
-import { readThreadLog } from "../lib/state/thread-log.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 import { setBotName } from "../lib/state/bots.js";
+import { botThreads } from "../lib/state/thread-store.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 
@@ -92,7 +92,7 @@ describe("launch options: what the backend needs", () => {
       assert.equal(launched[1].prompt, "Fix it.");
       // The title starts with the bot's display name, never its ID.
       assert.equal(launched[1].title, "CoreBot · Fix the build");
-      const logged = await withHome(home, () => ({ threads: readThreadLog(BOT_ID), sent: readSentLog(BOT_ID) }));
+      const logged = await withHome(home, () => ({ threads: botThreads(BOT_ID), sent: readSentLog(BOT_ID) }));
       assert.deepEqual(logged.threads.map((t) => t.threadId), ["th_1"]);
       assert.equal(logged.threads[0].instanceId, undefined);
       assert.ok(JSON.stringify(logged.sent).includes("msg_1"), "its first message is the bot's");
