@@ -93,8 +93,9 @@ describe("sync", () => {
     assert.equal(ran.includes("fetch"), false);
   });
 
-  it("never deletes: a branch gone from origin stays local, its remote ref stays too", async () => {
+  it("never deletes: a branch gone from origin keeps its remote ref, even with fetch.prune set", async () => {
     const r = makeRepos();
+    gitIn(r.app, "config", "fetch.prune", "true");
     gitIn(r.app, "push", "-q", "origin", "main:gone");
     gitIn(r.app, "fetch", "-q", "origin");
     gitIn(r.origin, "branch", "-q", "-D", "gone");
@@ -116,6 +117,17 @@ describe("which threads hold a checkout", () => {
       assert.deepEqual(holders.map((h) => [h.backend, h.threadId]).sort(), [["claude", "claude-s1"], ["t3", THREAD_ID]]);
       assert.equal(warnings.length, 1, "T3 had no key, so its logged thread counts");
       assert.deepEqual((await checkoutHolders(r.app)).holders, [], "the main checkout is nobody's");
+    });
+  });
+
+  it("T3 unreachable: a logged thread launched in a project's own folder may be running in a main checkout, not in a worktree", async () => {
+    const r = makeRepos();
+    await withHome(r.home, async () => {
+      appendThreadRecord("KitBot", { threadId: THREAD_ID, backend: "t3", workspace: "local", branch: "main" });
+      const main = await worktreeHolders(null, r.app);
+      assert.equal(main.checked, false);
+      assert.deepEqual(main.holders.map((h) => h.threadId), [THREAD_ID]);
+      assert.deepEqual((await worktreeHolders(null, r.wt)).holders, [], "a linked worktree is no project's folder");
     });
   });
 

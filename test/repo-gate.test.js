@@ -100,6 +100,20 @@ describe("gate", () => {
     assert.match((await runGate({ pr: 7, repoPath: r.wt }, { ...quick, run: draft.run })).checks.at(-1).detail, /draft/);
   });
 
+  it("fails a branch the base moved past while the tests ran, though GitHub still says CLEAN", async () => {
+    const r = makeRepos();
+    const gh = fakeGh(prFields(r.head));
+    const run = async (cmd, args, opts) => {
+      if (args[0] === "test") commitFile(r.app, "landed.txt", "another PR\n", { push: "main" });
+      return gh.run(cmd, args, opts);
+    };
+    const gate = await runGate({ pr: 7, repoPath: r.wt }, { ...quick, run });
+    const upToDate = gate.checks.find((c) => c.name === "up-to-date");
+    assert.equal(upToDate.status, "fail");
+    assert.match(upToDate.detail, /moved on while the gate ran/);
+    assert.equal(gate.passed, false);
+  });
+
   it("fails a PR whose head moved while it was gated", async () => {
     const r = makeRepos();
     const { run } = fakeGh((n) => prFields(n === 0 ? r.head : "f".repeat(40)));
@@ -137,6 +151,34 @@ describe("gate's parts", () => {
     const found = await processesInside("/Users/me/app-wt-CoreBot-1", { table: async () => table, pid: 11, platform: "darwin" });
     assert.deepEqual(found.map((p) => p.pid), [20, 22]);
     assert.deepEqual(leftoverProcesses([{ pid: 22, cmd: "vite" }, found[0]], found).map((p) => p.pid), [20], "a helper counts even when it was there before");
+  });
+
+  it("counts only orphans: another agent's test run in the same checkout meanwhile is not a leftover", async () => {
+    const wt = "/Users/me/app-wt-CoreBot-1";
+    const table = [
+      { pid: 1, ppid: 0, cmd: "/sbin/launchd", cwd: "/" },
+      { pid: 30, ppid: 1, cmd: "codex app-server", cwd: "/Users/me" },
+      { pid: 31, ppid: 30, cmd: "zsh", cwd: wt },
+      { pid: 32, ppid: 31, cmd: "node --test", cwd: wt },
+      { pid: 33, ppid: 32, cmd: `node ${wt}/test/tray-fake-helper.mjs`, cwd: wt },
+      { pid: 40, ppid: 1, cmd: `node ${wt}/test/tray-fake-helper.mjs`, cwd: wt },
+      { pid: 41, ppid: 40, cmd: "node child", cwd: wt },
+      { pid: 50, ppid: 777, cmd: "node gone-parent", cwd: wt },
+    ];
+    const found = await processesInside(wt, { table: async () => table, pid: 99, platform: "darwin" });
+    assert.deepEqual(leftoverProcesses([], found).map((p) => p.pid), [40, 41, 50]);
+  });
+
+  it("on Windows, a parent pid reused by a newer process doesn't keep an orphan from counting", async () => {
+    const wt = "C:\\Users\\me\\app-wt-CoreBot-1";
+    const table = [
+      { pid: 8, ppid: 4, cmd: "explorer.exe", cwd: "C:\\Windows", createdMs: 1000 },
+      { pid: 60, ppid: 8, cmd: "node x.js", cwd: wt, createdMs: 5000 },
+      { pid: 61, ppid: 70, cmd: "node left.js", cwd: wt, createdMs: 5000 },
+      { pid: 70, ppid: 8, cmd: "notepad.exe", cwd: "C:\\", createdMs: 9000 },
+    ];
+    const found = await processesInside(wt, { table: async () => table, pid: 99, platform: "win32" });
+    assert.deepEqual(found.map((p) => [p.pid, p.orphan]), [[60, false], [61, true]]);
   });
 
   it("compares Windows paths without case and either slash", async () => {

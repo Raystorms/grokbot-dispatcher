@@ -92,6 +92,25 @@ describe("merge", () => {
     });
   });
 
+  it("never settles a thread in another repository that has a branch of the same name", async () => {
+    const r = makeRepos();
+    const other = makeRepos();
+    const merged = prFields(r.head, { state: "MERGED" });
+    let done = false;
+    const { run } = fakeGh(() => (done ? merged : prFields(r.head)), { onMerge: () => ((done = true), { code: 0 }) });
+    const threads = fakeThreads({
+      [THREAD_ID]: { id: THREAD_ID, worktreePath: other.wt, branch: "feature", settled: false },
+      [OTHER_THREAD_ID]: { id: OTHER_THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false },
+    });
+    await withHome(r.home, async () => {
+      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: other.wt, branch: "feature" });
+      appendThreadRecord(BOT, { threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
+      assert.deepEqual(out.settled, [OTHER_THREAD_ID]);
+      assert.deepEqual(threads.settled, [OTHER_THREAD_ID]);
+    });
+  });
+
   it("refuses when the gate fails, and never asks gh to merge", async () => {
     const r = makeRepos();
     writeFileSync(path.join(r.wt, "feature.txt"), "uncommitted\n");
@@ -134,6 +153,16 @@ describe("merge never runs inside a dispatched thread", () => {
       assert.match(insideThread({ env: {}, cwd: path.join(r.root, "t3-wt", "src") }), /worktree/);
       assert.match(insideThread({ env: {}, cwd: r.wt }), /bot worktree \(app-wt-CoreBot-1\)/, "named like a bot's, next to its repository");
       assert.equal(insideThread({ env: {}, cwd: r.app }), null);
+    });
+  });
+
+  it("a session's folder counts only while the session may still run there", async () => {
+    const r = makeRepos();
+    await withHome(r.home, async () => {
+      recordSession({ bot: BOT, backend: "claude", threadId: "claude-s2", sessionId: "s2", worktree: r.app, state: "idle" });
+      assert.match(insideThread({ env: {}, cwd: r.app }), /claude-s2/);
+      recordSession({ bot: BOT, backend: "claude", threadId: "claude-s2", sessionId: "s2", worktree: r.app, state: "stopped" });
+      assert.equal(insideThread({ env: {}, cwd: r.app }), null, "a stopped session runs nothing there: the lead bot may merge from the main checkout");
     });
   });
 
