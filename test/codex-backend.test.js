@@ -955,6 +955,97 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
+  it("a thread followed because the daemon said a turn ran there is no longer followed once that turn has ended", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(9);
+        seed(9, "idle");
+        thread.status = { type: "active", activeFlags: [] };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        stream.start();
+        await until(() => daemon.callsOf("thread/resume").length === 1, "followed while the daemon says a turn runs", step);
+        thread.status = { type: "idle", activeFlags: [] };
+        daemon.notify("thread/status/changed", { threadId: session, status: { type: "idle" } });
+        daemon.notify("turn/completed", { threadId: session, turn: { id: "turn-1", status: "completed", items: [], completedAt: 1_793_268_000 } });
+        await until(() => daemon.callsOf("thread/unsubscribe").length === 1, "unfollowed once the turn ended", step);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a session taken over while the watcher is about to follow it is not loaded", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(10, "busy");
+        // The user takes it over between the watcher's look and its resume.
+        daemon.handlers["thread/read"] = () => {
+          updateTakeover(threadId, () => ({ bot: BOT, state: "taken-over", at: new Date().toISOString() }));
+          return { thread: { status: { type: "idle", activeFlags: [] }, updatedAt: 1 } };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        for (let i = 0; i < 4; i++) {
+          await timers.advance(SYNC_MS);
+          await tick();
+        }
+        assert.ok(daemon.callsOf("thread/read").length > 0);
+        assert.deepEqual(daemon.callsOf("thread/resume"), []);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a deferred release handed back while it is under way keeps the thread", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        thread.status = { type: "active", activeFlags: [] };
+        const threadId = seed(11, "idle");
+        assert.equal((await takeover(threadId)).release.pending, true);
+        thread.status = { type: "idle", activeFlags: [] };
+        // Handed back while the watcher's release reads the thread's goal.
+        daemon.handlers["thread/goal/get"] = () => {
+          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          return { goal: null };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await until(() => daemon.callsOf("thread/goal/get").length > 0, "the release under way", async () => {
+          await timers.advance(SYNC_MS);
+          await tick();
+        });
+        for (let i = 0; i < 4; i++) {
+          await timers.advance(SYNC_MS);
+          await tick();
+        }
+        assert.equal(daemon.callsOf("thread/archive").length, 0);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("stop says so when the thread was archived to let go of it but not unarchived again", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(12, "idle");
+        daemon.handlers["thread/unarchive"] = () => {
+          throw new Error("disk full");
+        };
+        const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        assert.equal(out.stopped, true);
+        assert.equal(out.released, false);
+        assert.match(out.releaseError, /did not unarchive it/);
+      }),
+    );
+  });
+
   it("stop lets the daemon go of the thread, so it can be opened in the app straight away", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
