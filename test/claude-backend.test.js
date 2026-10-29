@@ -251,6 +251,22 @@ describe("launch", () => {
     });
   });
 
+  it("the Remote Control opt-in setting is the default when the launch doesn't say --remote-control itself", async () => {
+    await inHome({}, async ({ home, worktree }) => {
+      // Off by default (no settings.json): no --remote-control.
+      const off = fakeCli();
+      await launchSession(BOT, spec(worktree), off.deps);
+      assert.equal(off.calls[0].args.includes("--remote-control"), false);
+
+      // The setting on: a launch that says nothing about it picks that up.
+      writeFileSync(path.join(home, ".grokbot-dispatcher", "settings.json"), JSON.stringify({ claude: { remoteControl: true } }));
+      const on = fakeCli();
+      const out = await launchSession(BOT, spec(worktree, { modelSelection: { model: "haiku" } }), on.deps);
+      assert.ok(on.calls[0].args.indexOf("--remote-control") < on.calls[0].args.indexOf("--"));
+      assert.equal(out.session.remoteControl, true);
+    });
+  });
+
   it("fails with what to run once when Claude Code was never allowed to work in the repository", async () => {
     await inHome({}, async ({ worktree }) => {
       await assert.rejects(launchSession(BOT, spec(worktree), fakeCli({ untrusted: true }).deps), (e) => {
