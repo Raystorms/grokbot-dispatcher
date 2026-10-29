@@ -250,7 +250,7 @@ describe("bot migrate", () => {
         withWatcherStopped: (fn) => withWatcherStopped((info) => (seen.push(info), fn(info)), { tryTakeSpawnLock: () => true, releaseSpawnLock: () => seen.push("released") }),
       });
       assert.equal(out.ok, true);
-      assert.deepEqual(seen.map((x) => (typeof x === "object" ? { watcherStopped: x.watcherStopped, keepAlive: typeof x.keepAlive } : x)), [{ watcherStopped: false, keepAlive: "function" }, "released"]);
+      assert.deepEqual(seen.map((x) => (typeof x === "object" ? { watcherStopped: x.watcherStopped, keepAlive: typeof x.keepAlive } : x)), [{ watcherStopped: false, keepAlive: "function" }, "released", "released"], "the real and the dry-run folder's locks");
       assert.throws(() => withWatcherStopped(() => assert.fail("ran"), { tryTakeSpawnLock: () => false }), (e) => e.code === "watcher-starting");
     });
   });
@@ -292,6 +292,7 @@ describe("bot migrate", () => {
       assert.throws(() => migrateBot({ name: "CoreBot", id: BOT_ID }, { withWatcherStopped: appear }), (e) => e.code === "bot-migrate-conflict");
       assert.ok(existsSync(path.join(dir, "CoreBot.threads.json")), "no file moved");
       assert.ok(findBotConfig(readNotifyConfig(), "CoreBot"), "the webhook stayed with the files");
+      assert.equal(readBots()[BOT_ID], undefined, "bots.json unchanged: the ID wasn't tagged with the name");
     });
   });
 
@@ -322,6 +323,38 @@ describe("bot migrate", () => {
       assert.equal(out, true);
       assert.deepEqual(killed, [process.ppid]);
       assert.ok(!existsSync(path.join(dry, "watch.pid.json")), "its record is gone");
+    });
+  });
+
+  it("holds the spawn lock of every watch folder, refreshes them while it runs, and lets go of all", async () => {
+    const { home, dir } = legacyHome();
+    await withHome(home, () => {
+      const dry = path.join(dir, "watch-dry-run");
+      const taken = [];
+      const released = [];
+      let touches = 0;
+      const out = migrateBot({ name: "CoreBot", id: BOT_ID }, {
+        withWatcherStopped: (fn) => withWatcherStopped(fn, {
+          watchDirs: [dir, dry],
+          tryTakeSpawnLock: (lock) => (taken.push(lock), true),
+          releaseSpawnLock: (lock) => released.push(lock),
+          touchSpawnLock: () => touches++,
+        }),
+      });
+      assert.equal(out.ok, true);
+      assert.deepEqual(taken, [path.join(dir, "watch.spawn.lock"), path.join(dry, "watch.spawn.lock")]);
+      assert.deepEqual(released, taken);
+      // Before each of the ten file locks, the notify.json and bots.json changes, and each shared file.
+      assert.ok(touches >= 10 + 2 + out.updated.length, `refreshed ${touches} times`);
+      // A start under way in either folder: refused, and the lock already taken is let go.
+      const got = [];
+      const freed = [];
+      assert.throws(() => withWatcherStopped(() => assert.fail("ran"), {
+        watchDirs: [dir, dry],
+        tryTakeSpawnLock: (lock) => (got.push(lock), lock.startsWith(dry) ? false : true),
+        releaseSpawnLock: (lock) => freed.push(lock),
+      }), (e) => e.code === "watcher-starting");
+      assert.deepEqual(freed, [path.join(dir, "watch.spawn.lock")]);
     });
   });
 
