@@ -111,6 +111,36 @@ describe("merge", () => {
     });
   });
 
+  it("settles a Claude Code session launched in the PR's checkout without a worktree of its own", async () => {
+    const r = makeRepos();
+    let done = false;
+    const { run } = fakeGh(() => prFields(r.head, done ? { state: "MERGED" } : {}), { onMerge: () => ((done = true), { code: 0 }) });
+    const threads = fakeThreads({ "claude-s1": { id: "claude-s1", worktreePath: r.wt, branch: "feature", settled: false } });
+    await withHome(r.home, async () => {
+      appendThreadRecord(BOT, { threadId: "claude-s1", backend: "claude", workspace: "local" });
+      const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
+      assert.deepEqual(out.settled, ["claude-s1"]);
+    });
+  });
+
+  it("settles and syncs nothing when the PR can't be read again after gh accepted the merge", async () => {
+    const r = makeRepos();
+    let done = false;
+    const gh = fakeGh(prFields(r.head), { onMerge: () => ((done = true), { code: 0 }) });
+    const run = async (cmd, args, opts) => (done && cmd === "gh" && args[1] === "view" ? { code: 1, stdout: "", stderr: "HTTP 502", timedOut: false, ms: 1 } : gh.run(cmd, args, opts));
+    const threads = fakeThreads({ [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false } });
+    await withHome(r.home, async () => {
+      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      const out = await runMerge(
+        { bot: BOT, pr: 7, repoPath: r.app, syncPaths: [r.app], restartWatcher: true },
+        { ...quick, run, env: {}, cwd: r.root, ...threads, sync: async () => assert.fail("no sync"), restart: async () => assert.fail("no restart") },
+      );
+      assert.equal(out.merged, null);
+      assert.deepEqual(threads.settled, []);
+      assert.match(out.warnings[0], /could not be read again/);
+    });
+  });
+
   it("refuses when the gate fails, and never asks gh to merge", async () => {
     const r = makeRepos();
     writeFileSync(path.join(r.wt, "feature.txt"), "uncommitted\n");

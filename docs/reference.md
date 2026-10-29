@@ -249,7 +249,7 @@ Read only: whether PR `<n>` is ready to merge. `gh pr view` (run in `--repo-path
 | `checkout` | a local checkout has the PR's head branch |
 | `fetch` | `git fetch origin <base> <head>` worked |
 | `head` | the checkout's `HEAD` is the PR's head commit (nothing unpushed, nothing newer on GitHub) |
-| `up-to-date` | `origin/<base>` is an ancestor of `HEAD` (the branch has the base's latest), checked again with a fresh fetch at the end, so a PR landed on the base while the tests ran fails the gate |
+| `up-to-date` | `origin/<base>` is an ancestor of `HEAD` (the branch has the base's latest), checked again with a fresh fetch at the end against the gated commit, so a PR landed on the base while the tests ran fails the gate |
 | `clean` | no changed, staged or untracked files |
 | `privacy` | the repository's own `scripts/privacy-scan.mjs --base origin/<base> --head HEAD` exits 0 (skipped when it has none) |
 | `tests` | `npm test` exits 0 with no failed test within `--test-timeout` (default 30 minutes; a run past it is stopped with everything it started). Skipped without a `test` script, and when an earlier check failed (no minutes spent on a gate that already failed) |
@@ -289,7 +289,7 @@ The lead bot's one call to land a PR its thread made, in this order:
 4. **Settles the bot's thread that owns the PR's branch**: each of the bot's logged threads (any backend) whose worktree is the PR's checkout, or another checkout of the same repository on the PR's branch, and that isn't settled or archived yet (a branch name alone never counts: another repository may have one of that name; a thread in a project's own folder is left to T3, which settles it when its PR merges). Its worktree is kept.
 5. **Syncs** each `--sync <path>` (as `sync --repo-path <path>`; one that refuses is reported, not retried), then, with `--restart-watcher`, restarts the watcher as `sync` does.
 
-When `gh` queued the merge rather than making it (a merge queue: the PR is still open), nothing is settled or synced, and `merged` is false with a warning. Output: `pr`, `url`, `method`, `merged`, `headSha`, `mergeCommit` and `mergedAt` (from GitHub), `branch`, `base`, `settled` (thread ids), `synced` (each sync's output with `ok`, or `ok: false` with its `error` and `code`), `watcher`, the whole `gate`, `warnings` and `summary`; stderr has the gate's lines and the summary, so the bot can report the merge as it is.
+When `gh` queued the merge rather than making it (a merge queue: the PR is still open), nothing is settled or synced, and `merged` is false with a warning; when the PR can't be read again after `gh` accepted the merge, `merged` is null (unknown) and nothing is settled or synced either. A [Claude Code session](#claude-code-backend) launched with no worktree is matched by the folder its session runs in. Output: `pr`, `url`, `method`, `merged`, `headSha`, `mergeCommit` and `mergedAt` (from GitHub), `branch`, `base`, `settled` (thread ids), `synced` (each sync's output with `ok`, or `ok: false` with its `error` and `code`), `watcher`, the whole `gate`, `warnings` and `summary`; stderr has the gate's lines and the summary, so the bot can report the merge as it is.
 
 ```powershell
 .\grokbot-dispatcher.ps1 merge --bot <bot-id> --pr 42 --repo-path C:\dev\myapp --sync C:\dev\myapp

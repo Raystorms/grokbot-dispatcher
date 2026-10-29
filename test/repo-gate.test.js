@@ -114,6 +114,20 @@ describe("gate", () => {
     assert.equal(gate.passed, false);
   });
 
+  it("judges the base against the gated commit, not a checkout that took the new base in meanwhile", async () => {
+    const r = makeRepos();
+    const gh = fakeGh(prFields(r.head));
+    const run = async (cmd, args, opts) => {
+      if (args[0] === "test") {
+        commitFile(r.app, "landed.txt", "another PR\n", { push: "main" });
+        gitIn(r.wt, "merge", "-q", "--no-edit", "main");
+      }
+      return gh.run(cmd, args, opts);
+    };
+    const gate = await runGate({ pr: 7, repoPath: r.wt }, { ...quick, run });
+    assert.equal(gate.checks.find((c) => c.name === "up-to-date").status, "fail", "GitHub still has the old head");
+  });
+
   it("fails a PR whose head moved while it was gated", async () => {
     const r = makeRepos();
     const { run } = fakeGh((n) => prFields(n === 0 ? r.head : "f".repeat(40)));
