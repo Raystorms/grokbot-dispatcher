@@ -573,13 +573,45 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     });
   }
 
+  /** `src` with its comments taken out; strings and template literals are kept as they are. */
+  const withoutComments = (src) => {
+    let out = "";
+    let quote = null;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (quote) {
+        out += c;
+        if (c === "\\") {
+          out += src[++i] ?? "";
+          continue;
+        }
+        if (c === quote || (c === "\n" && quote !== "`")) quote = null;
+        continue;
+      }
+      if (c === "/" && src[i + 1] === "/") {
+        while (i < src.length && src[i] !== "\n") i++;
+        out += "\n";
+        continue;
+      }
+      if (c === "/" && src[i + 1] === "*") {
+        const end = src.indexOf("*/", i + 2);
+        i = end < 0 ? src.length : end + 1;
+        out += " ";
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      out += c;
+    }
+    return out;
+  };
   /**
    * Every module a module loads by path: `import ... from`, `export ... from`, bare `import "x"` and
-   * dynamic `import("x")`, resolved against the module's folder (packages and node: builtins left out).
+   * dynamic `import("x")` (quoted or a plain template literal), outside comments, resolved against the
+   * module's folder (packages and node: builtins left out).
    */
   const loadsIn = (src, rel) =>
-    [...src.matchAll(/(?:\b(?:import|export)\b[^"'`;]*?\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g)]
-      .map((m) => m[1])
+    [...withoutComments(src).matchAll(/(?:\b(?:import|export)\b[^"'`;]*?\bfrom\s*|\bimport\s*\(?\s*)(["'`])([^"'`$]+)\1/g)]
+      .map((m) => m[2])
       .filter((spec) => spec.startsWith("."))
       .map((spec) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
   const loadsOf = (rel) => loadsIn(read(rel), rel);
@@ -608,9 +640,14 @@ describe("commands and the watcher reach T3 only through the contract", () => {
       'const e = await import("../backend/t3/e.js");',
       "import f from '../backend/t3/f.js';",
       'import { g } from "node:fs";',
+      'const h = await import(/* lazily */ "../backend/t3/h.js");',
+      "const i = await import(`../backend/t3/i.js`);",
+      'const url = "http://127.0.0.1/"; const j = await import("../backend/t3/j.js");',
+      '// import "../backend/t3/commented.js";',
+      '/* export * from "../backend/t3/commented.js"; */',
     ].join("\n");
     const loads = loadsIn(src, "lib/x/y.js");
-    assert.deepEqual(loads, ["a", "b", "c", "d", "e", "f"].map((n) => `lib/backend/t3/${n}.js`));
+    assert.deepEqual(loads, ["a", "b", "c", "d", "e", "f", "h", "i", "j"].map((n) => `lib/backend/t3/${n}.js`));
     assert.ok(loadsOf(REGISTERS_BACKENDS).includes("lib/backend/t3/backend.js"), "the scan sees the registration");
   });
 
