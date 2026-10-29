@@ -15,7 +15,7 @@ import { cliEnv, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { openWorker } from "../lib/backend/index.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
-import { HOOKS } from "../lib/backend/claude/settings.js";
+import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
 import { threadIdFor } from "../lib/backend/claude/sessions.js";
 import { projectDirName } from "../lib/backend/claude/transcript.js";
 import { run as runHook } from "../lib/cli/commands/hook.js";
@@ -23,7 +23,7 @@ import { writeJsonAtomic } from "../lib/json-store.js";
 import { notifyConfigPath } from "../lib/paths.js";
 import { ingestHookEvents } from "../lib/sessions/session-feed.js";
 import { promptDigest } from "../lib/sessions/hook-events.js";
-import { recordSession } from "../lib/state/session-registry.js";
+import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { recordSentMessage } from "../lib/state/sent-log.js";
 import { appendThreadRecord } from "../lib/state/thread-log.js";
 import { readTrackedThreads } from "../lib/state/notify-state-store.js";
@@ -125,6 +125,59 @@ describe("a Claude Code session's hooks in the watcher", () => {
       assert.deepEqual([hook.posts[2].approval.kind, hook.posts[2].approval.detail], ["command", 'node -e "console.log(41+1)"']);
       assert.equal(hook.posts[3].result.lastMessage.text, "The output is **42**.");
       assert.equal(hook.posts[4].threadId, THREAD);
+    });
+  });
+});
+
+describe("a turn that ends on an API error", () => {
+  let hook;
+  before(async () => {
+    hook = await webhook();
+  });
+  after(() => hook.server.close());
+
+  it("wakes the bot as failed, not completed (Claude Code's StopFailure hook)", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-claude-fail-"));
+    mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+    await withHome(home, async () => {
+      writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url: hook.url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
+      appendThreadRecord(BOT, { threadId: THREAD, backend: "claude", title: "CoreBot · probe", createdAt: T0 });
+      recordSession({ bot: BOT, backend: "claude", threadId: THREAD, sessionId: CLAUDE_SESSION_UUID, name: "CoreBot-probe-one", startedAt: T0 });
+      recordSentMessage(BOT, THREAD, promptDigest("Fix the build"));
+      const { poll } = openLane();
+      await poll();
+      const before = hook.posts.length;
+      // The hook command exactly as the session's settings run it, flags and all.
+      const asInstalled = (event) => {
+        const args = sessionSettings().hooks[event][0].hooks[0].args.slice(2);
+        const values = {};
+        for (let i = 0; i < args.length; i += 2) values[args[i].slice(2)] = args[i + 1];
+        return values;
+      };
+      const stdin = (input) => ({ stdin: Readable.from([JSON.stringify({ session_id: CLAUDE_SESSION_UUID, ...input })]) });
+      await runHook({ values: asInstalled("UserPromptSubmit") }, "hook", stdin({ prompt: "Fix the build" }));
+      await poll(2);
+      await runHook({ values: asInstalled("StopFailure") }, "hook", stdin({ last_assistant_message: "API Error: 529 overloaded" }));
+      for (let i = 0; i < 50 && hook.posts.length === before; i++) await poll(1);
+      assert.deepEqual(hook.posts.slice(before).map((p) => p.status), ["failed"]);
+    });
+  });
+});
+
+describe("a Claude Code permission prompt's kind", () => {
+  it("is file-read for a Read, file-change for an Edit and command for Bash", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-claude-kind-"));
+    mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+    await withHome(home, async () => {
+      recordSession({ bot: BOT, backend: "claude", threadId: THREAD, sessionId: CLAUDE_SESSION_UUID, startedAt: T0 });
+      const kinds = [];
+      for (const [tool_name, tool_input] of [["Read", { file_path: "/Users/me/work/app/.env" }], ["Edit", { file_path: "/Users/me/work/app/a.js" }], ["Bash", { command: "npm test" }]]) {
+        const stdin = Readable.from([JSON.stringify({ session_id: CLAUDE_SESSION_UUID, tool_name, tool_input })]);
+        await runHook({ values: { backend: "claude", event: "approval-requested" } }, "hook", { stdin });
+        ingestHookEvents("claude");
+        kinds.push(findSession(THREAD).activity.approval.kind);
+      }
+      assert.deepEqual(kinds, ["file-read", "file-change", "command"]);
     });
   });
 });

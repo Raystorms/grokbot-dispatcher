@@ -4,7 +4,7 @@
 // `listAgents` that answers as `claude agents --json` did.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ import { applyHookEvent } from "../lib/sessions/session-feed.js";
 import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
 import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
+import { openWorker } from "../lib/backend/index.js";
 import { findSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { readSentLog, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
@@ -130,9 +131,30 @@ describe("what the CLI prints", () => {
     assert.equal(isTrustRefusal(fixture("bg-launch.txt")), false);
   });
 
+  it("pings within the timeout it is given (the setup page's), not the CLI's own", { skip: process.platform === "win32" }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-claude-slow-"));
+    const bin = path.join(dir, "claude");
+    writeFileSync(bin, "#!/bin/sh\nexec sleep 5\n");
+    chmodSync(bin, 0o755);
+    const before = process.env.GROKBOT_DISPATCHER_CLAUDE_BIN;
+    process.env.GROKBOT_DISPATCHER_CLAUDE_BIN = bin;
+    try {
+      const started = Date.now();
+      const worker = openWorker({ backend: claudeBackend });
+      assert.deepEqual(await worker.health.ping({ timeoutMs: 200 }), { label: "Claude Code", reachable: false, error: "timeout" });
+      assert.ok(Date.now() - started < 3_000);
+    } finally {
+      if (before === undefined) delete process.env.GROKBOT_DISPATCHER_CLAUDE_BIN;
+      else process.env.GROKBOT_DISPATCHER_CLAUDE_BIN = before;
+    }
+  });
+
   it("drops the inherited CLAUDE* variables, but keeps the user's config folder", () => {
     const env = claudeEnv({ PATH: "/usr/bin", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "x", claude_pid: "9", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd" });
     assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd" });
+    // The user's own provider and sign-in settings are kept, so the bot's sessions run as theirs do.
+    const own = { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_USE_VERTEX: "1", CLAUDE_CODE_OAUTH_TOKEN: "token-from-setup-token", CLAUDE_CODE_GIT_BASH_PATH: "C:\\Program Files\\Git\\bin\\bash.exe" };
+    assert.deepEqual(claudeEnv({ PATH: "/usr/bin", CLAUDECODE: "1", ...own }), { PATH: "/usr/bin", ...own });
   });
 });
 
@@ -204,7 +226,9 @@ describe("hooks installed for a session", () => {
       const [hook] = settings.hooks[event][0].hooks;
       assert.equal(hook.type, "command");
       assert.equal(hook.command, "/usr/local/bin/node");
-      assert.deepEqual(hook.args, ["/Users/me/gd/bin/grokbot-dispatcher.mjs", "hook", "--backend", "claude", "--event", kind]);
+      // A turn StopFailure ends (an API error) is a failed one.
+      const outcome = event === "StopFailure" ? ["--outcome", "failed"] : [];
+      assert.deepEqual(hook.args, ["/Users/me/gd/bin/grokbot-dispatcher.mjs", "hook", "--backend", "claude", "--event", kind, ...outcome]);
     }
     // Every Claude Code hook that reports one of those events in the recorded session is installed.
     const fired = new Set(JSON.parse(fixture("hook-inputs.json")).map((h) => h.hook));
@@ -522,6 +546,17 @@ describe("what claude agents shows that the hooks didn't", () => {
     assert.deepEqual(reconcileEvents([], { now: later, sessions: [running] }), [{ sessionId: CLAUDE_SESSION_UUID, event: "session-ended" }]);
     // A launch whose first prompt never got reported counts as one turn that ended.
     assert.equal(reconcileEvents([{ sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 1 }], { now: later, sessions: [rec({})] })[0].event, "turn-ended");
+  });
+
+  it("clears an approval the user answered in the session (no hook says so) once its process works again", () => {
+    const asking = rec({ state: "waiting-approval", activity: { turn: 1, runStatus: "running", approval: { id: `${THREAD}:approval:1`, kind: "command", createdAt: T0 } } });
+    const agent = (fields) => [{ sessionId: CLAUDE_SESSION_UUID, kind: "background", pid: 1, ...fields }];
+    assert.deepEqual(reconcileEvents(agent({ status: "busy" }), { now: later, sessions: [asking] }), [{ sessionId: CLAUDE_SESSION_UUID, event: "approval-resolved" }]);
+    assert.deepEqual(reconcileEvents(agent({ status: "waiting", waitingFor: "permission" }), { now: later, sessions: [asking] }), [], "still asking");
+    // Applied, the session is working on with nothing pending.
+    const next = applyHookEvent(asking, { id: "e1", event: "approval-resolved", at: new Date(later).toISOString() });
+    assert.equal(next.state, "busy");
+    assert.equal(next.activity.approval, null);
   });
 
   it("leaves alone what agrees, what is already stopped, and what changed in the last 20 seconds", () => {
