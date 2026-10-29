@@ -1,0 +1,252 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { applyHookEvent, sessionShellThread, SESSION_PROMPT_COUNTS_MAX } from "../lib/sessions/session-feed.js";
+import { readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
+import { readSettledThreads, writeSettledThreads } from "../lib/state/settled-store.js";
+import { threadCounts } from "../lib/watcher/supervisor.js";
+import { withHome } from "./cli-env.js";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const T_DONE = "2026-10-21T08:00:00.000Z";
+const DONE_MS = Date.parse(T_DONE);
+const at = (ms) => new Date(DONE_MS + ms).toISOString();
+
+const shell = (id, o = {}) => ({
+  id,
+  projectId: "proj_1",
+  title: `T ${id}`,
+  status: "completed",
+  latestRunId: `run_${id}_1`,
+  activeRunId: null,
+  latestRunStartedAt: at(-5 * MIN),
+  latestRunCompletedAt: T_DONE,
+  pendingRuntimeRequest: null,
+  settledAt: null,
+  ...o,
+});
+
+/** A core on a fake clock with its Settled section in memory; `writes` counts the section's writes. */
+function setup({ tracked = ["a"], state: given, settled: givenSettled } = {}) {
+  const clock = { now: DONE_MS + 10_000 };
+  const posts = [];
+  const logs = [];
+  const timers = [];
+  const state = given ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
+  const settled = givenSettled ?? { threads: {} };
+  const writes = { settled: 0 };
+  const core = createWatcherCore({
+    wakeDefaults: { wakePolicy: "all" },
+    state,
+    settled,
+    persistSettled: () => writes.settled++,
+    persist: () => {},
+    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
+    post: async (_e, payload) => {
+      posts.push(payload);
+      return { ok: true, status: 200, attempts: 1 };
+    },
+    log: (event, fields) => logs.push({ event, ...fields }),
+    now: () => clock.now,
+    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
+    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [], checkpoints: [] }),
+    headCommit: async () => null,
+  });
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  };
+  // Two evaluations: a wake's settle-window entry is cleared on the pass after it is recorded, and a thread moves
+  // to the Settled section only once nothing is left for it.
+  const pass = async () => {
+    await core.evaluate();
+    await flush();
+    await core.evaluate();
+    await flush();
+  };
+  return { core, posts, logs, state, settled, writes, clock, pass };
+}
+
+describe("the Settled section", () => {
+  it("a settled thread moves there with its last wake, gets nothing more, and comes back when unsettled", async () => {
+    const s = setup();
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
+    assert.ok(s.state.threads.a.payload, "an active thread's record keeps its payload (re-sends use it)");
+
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.equal(s.state.threads.a, undefined, "out of the active state");
+    const entry = s.settled.threads.a;
+    assert.equal(entry.bot, "CoreBot");
+    assert.equal(entry.record.key, "completed:run_a_1");
+    assert.equal(entry.record.payload, undefined, "kept without its payload");
+    assert.equal(s.writes.settled, 1);
+    assert.deepEqual([s.core.stats.trackedThreads, s.core.stats.activeThreads, s.core.stats.settledThreads], [1, 0, 1]);
+
+    // Unsettled at once: back to the active threads, its last wake restored, so it isn't woken for it again.
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.equal(s.settled.threads.a, undefined);
+    assert.equal(s.state.threads.a.key, "completed:run_a_1");
+    assert.equal(s.posts.length, 1);
+    assert.ok(s.logs.some((l) => l.event === "thread-unsettled" && l.threadId === "a"));
+
+    // Settled again and left for a day: no idle reminder, nothing at all.
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(2 * MIN) })] });
+    await s.pass();
+    s.clock.now += 25 * HOUR;
+    await s.pass();
+    assert.equal(s.posts.length, 1);
+
+    // The bot reuses it: unsettled with a new run that ends, which wakes as usual.
+    s.core.applyHttpSnapshot({ threads: [shell("a", { latestRunId: "run_a_2", latestRunStartedAt: at(25 * HOUR), latestRunCompletedAt: at(25 * HOUR + MIN) })] });
+    s.clock.now += 2 * MIN;
+    await s.pass();
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed", "completed"]);
+    assert.equal(s.state.threads.a.key, "completed:run_a_2");
+  });
+
+  it("is filled on the first pass after an upgrade, once, and old result blocks leave the state file", async () => {
+    const rec = (id) => ({ bot: "CoreBot", key: `completed:run_${id}_1`, status: "completed", at: T_DONE, outcome: "notified", payload: { status: "completed", result: { text: "x".repeat(2000) } } });
+    const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: { a: rec("a"), b: rec("b"), c: rec("c") } };
+    const first = setup({ tracked: ["a", "b", "c"], state });
+    assert.ok(first.logs.some((l) => l.event === "state-results-stripped" && l.records === 3));
+    const snap = { threads: [shell("a", { settledAt: at(MIN) }), shell("b", { settledAt: at(MIN) }), shell("c")] };
+    first.core.applyHttpSnapshot(snap);
+    await first.pass();
+    assert.deepEqual(Object.keys(first.settled.threads).sort(), ["a", "b"]);
+    assert.deepEqual(Object.keys(state.threads), ["c"]);
+    assert.equal(Object.hasOwn(state.threads.c.payload, "result"), false);
+    assert.deepEqual(first.posts, []);
+    assert.equal(first.writes.settled, 1);
+
+    // A restart on the same files: nothing moves again, nothing is written, nothing is sent.
+    const again = setup({ tracked: ["a", "b", "c"], state, settled: first.settled });
+    again.core.applyHttpSnapshot(snap);
+    await again.pass();
+    await again.pass();
+    assert.deepEqual(Object.keys(again.settled.threads).sort(), ["a", "b"]);
+    assert.equal(again.writes.settled, 0);
+    assert.deepEqual(again.posts, []);
+  });
+
+  it("a thread still owed its wake moves only once that wake is decided", async () => {
+    const s = setup();
+    // Ended and settled in the same snapshot (the watcher catches up): settled threads never wake, so it moves.
+    s.core.applyHttpSnapshot({ threads: [shell("a", { status: "running", activeRunId: "run_a_1", latestRunCompletedAt: null })] });
+    await s.pass();
+    assert.equal(s.settled.threads.a, undefined, "busy: stays active");
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
+    assert.equal(s.settled.threads.a.record.key, "completed:run_a_1");
+  });
+});
+
+describe("a CLI session that is done", () => {
+  const session = (o = {}) => ({
+    threadId: "codex-th",
+    bot: "CoreBot",
+    backend: "codex",
+    sessionId: "s_1",
+    startedAt: at(-HOUR),
+    state: "stopped",
+    stateAt: T_DONE,
+    activity: { turn: 1, runStatus: "interrupted", runStartedAt: at(-5 * MIN), runEndedAt: T_DONE, runs: [] },
+    ...o,
+  });
+
+  it("stopped (archived) is settled: it moves to the Settled section and gets no idle reminder a day later", async () => {
+    const s = setup({ tracked: ["codex-th"] });
+    s.core.applyHttpSnapshot({ threads: [sessionShellThread(session({ archivedAt: T_DONE }))] });
+    await s.pass();
+    s.clock.now += 25 * HOUR;
+    await s.pass();
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.settled.threads["codex-th"]);
+  });
+
+  it("gone from its CLI (not stopped by the bot): its last turn's end wakes once, then no idle reminder", async () => {
+    const s = setup({ tracked: ["codex-th"] });
+    s.core.applyHttpSnapshot({ threads: [sessionShellThread(session({ goneAt: T_DONE }))] });
+    await s.pass();
+    assert.deepEqual(s.posts.map((p) => p.status), ["interrupted"]);
+    s.clock.now += 25 * HOUR;
+    await s.pass();
+    // Only that wake (re-sent, as the bot hasn't read it: this test's policy re-sends every wake), no idle reminder.
+    assert.deepEqual([...new Set(s.posts.map((p) => p.status))], ["interrupted"]);
+  });
+});
+
+describe("the session registry", () => {
+  it("is parsed again only when the file changed", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-registry-"));
+    try {
+      const deps = { registryFile: path.join(dir, "cli-sessions.json") };
+      recordSession({ bot: "CoreBot", backend: "codex", threadId: "th_1", sessionId: "s_1", state: "idle" }, deps);
+      const first = readSessionRegistry(deps);
+      assert.equal(readSessionRegistry(deps), first, "unchanged: the same parse");
+      recordSession({ bot: "CoreBot", backend: "codex", threadId: "th_1", sessionId: "s_1", state: "busy" }, deps);
+      const second = readSessionRegistry(deps);
+      assert.notEqual(second, first);
+      assert.equal(second.sessions.th_1.state, "busy");
+      // A hand edit is seen too.
+      writeFileSync(deps.registryFile, JSON.stringify({ sequence: 9, sessions: {} }));
+      assert.deepEqual(readSessionRegistry(deps), { sequence: 9, sessions: {} });
+      rmSync(deps.registryFile);
+      assert.deepEqual(readSessionRegistry(deps), { sequence: 0, sessions: {} });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the counts of the prompt texts used last, up to SESSION_PROMPT_COUNTS_MAX", () => {
+    const digest = (n) => `sha256:${String(n).padStart(16, "a")}${"0".repeat(48)}`;
+    let rec = { threadId: "th_1", bot: "CoreBot", backend: "codex", sessionId: "s_1", state: "idle", startedAt: T_DONE, stateAt: T_DONE };
+    const prompt = (n, i) => {
+      rec = applyHookEvent(rec, { id: `ev_${i}`, event: "prompt-submitted", at: T_DONE, promptId: digest(n) });
+    };
+    let i = 0;
+    prompt(0, i++);
+    for (let n = 1; n < SESSION_PROMPT_COUNTS_MAX + 50; n++) {
+      prompt(n, i++);
+      // The first text keeps coming back now and then: it is never the one used longest ago.
+      if (n % 100 === 0) prompt(0, i++);
+    }
+    const counts = rec.activity.promptCounts;
+    assert.equal(Object.keys(counts).length, SESSION_PROMPT_COUNTS_MAX);
+    assert.equal(counts[digest(0).slice(7, 23)], 1 + Math.floor((SESSION_PROMPT_COUNTS_MAX + 49) / 100));
+    assert.equal(counts[digest(1).slice(7, 23)], undefined, "the one used longest ago went first");
+    assert.equal(counts[digest(SESSION_PROMPT_COUNTS_MAX + 49).slice(7, 23)], 1);
+  });
+});
+
+describe("watch --status", () => {
+  it("counts the active and settled threads of each backend", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-settled-"));
+    try {
+      await withHome(home, () => {
+        writeSettledThreads({ threads: { th_2: { bot: "CoreBot", settledAt: T_DONE } } });
+        writeSettledThreads({ threads: { "codex-1": { bot: "CoreBot", settledAt: T_DONE }, "codex-gone": { bot: "CoreBot", settledAt: T_DONE } } }, { backend: "codex" });
+        const tracked = [
+          { bot: "CoreBot", threadId: "th_1", backend: "t3" },
+          { bot: "CoreBot", threadId: "th_2", backend: "t3" },
+          { bot: "CoreBot", threadId: "codex-1", backend: "codex" },
+          { bot: "CoreBot", threadId: "codex-2", backend: "codex" },
+        ];
+        assert.deepEqual(threadCounts({ readTracked: () => tracked }), { t3: { active: 1, settled: 1 }, codex: { active: 1, settled: 1 } });
+        assert.deepEqual(Object.keys(readSettledThreads({ backend: "codex" }).threads).sort(), ["codex-1", "codex-gone"]);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

@@ -31,10 +31,12 @@ function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjecti
   const timers = [];
   const store = { threads: { ...takeovers } };
   const st = state ?? { createdAt: T0, threads: {} };
+  const settled = { threads: {} };
   const core = createWatcherCore({
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
     wakeDefaults: { wakePolicy: "all" },
     state: st,
+    settled,
     baseline: false,
     persist: () => {},
     readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
@@ -76,27 +78,29 @@ function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjecti
     }
     clock.now = end;
   };
-  return { core, posts, logs, store, state: st, flush, tick };
+  return { core, posts, logs, store, state: st, settled, flush, tick };
 }
 
 describe("watcher core parts: decisions handed between parts", () => {
   it("a final wake owed to a bot with no webhook is recorded as no-config, logged once, and not watched again", async () => {
     // The turn ended after the previous watcher last heard from T3, and the thread is settled now.
     const state = { createdAt: T0, lastSeenAt: at(-5 * MIN), threads: {} };
-    const { core, posts, logs } = setup({ state, bots: {} });
+    const { core, posts, logs, settled } = setup({ state, bots: {} });
     core.applyHttpSnapshot({ threads: [shell({ settledAt: at(30_000) })] });
     await core.evaluate();
     await core.evaluate();
     assert.deepEqual(posts, []);
-    assert.equal(state.threads.a.outcome, "no-config");
-    assert.equal(state.threads.a.key, "completed:run_1");
     assert.equal(state.finalWatch, undefined, "decided: no longer owed");
+    // Decided and settled: moved to the Settled section with that record.
+    assert.equal(state.threads.a, undefined);
+    assert.equal(settled.threads.a.record.outcome, "no-config");
+    assert.equal(settled.threads.a.record.key, "completed:run_1");
     assert.equal(logs.filter((l) => l.event === "skip-no-config").length, 1);
   });
 
   it("a final wake is recorded as paused, not sent, while the user has the thread", async () => {
     const state = { createdAt: T0, lastSeenAt: at(-5 * MIN), threads: {}, userSeen: { a: at(-2 * MIN) } };
-    const { core, posts } = setup({
+    const { core, posts, settled } = setup({
       state,
       fetchProjection: async () => ({ visibleTurnItems: [], runtimeRequests: [] }),
       takeovers: { a: { bot: "CoreBot", state: "paused", since: at(-MIN), messageId: "m1", at: at(-MIN), notified: true } },
@@ -105,7 +109,7 @@ describe("watcher core parts: decisions handed between parts", () => {
     await core.evaluate();
     await core.evaluate();
     assert.deepEqual(posts, []);
-    assert.equal(state.threads.a.outcome, "paused");
+    assert.equal(settled.threads.a.record.outcome, "paused");
     assert.equal(state.finalWatch, undefined);
   });
 

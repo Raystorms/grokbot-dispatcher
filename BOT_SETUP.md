@@ -211,7 +211,7 @@ grokbot-dispatcher notify list
 
    Expect `"ok": true`, a `threadId`, and a `turn` whose `lastAssistantMessage` says ready. On Claude Code and Codex the output also has `session.open`: the command the user runs to watch that thread live (`claude attach <id>`, or `codex resume --remote unix:// <id>`); show it to the user.
 
-3. Settle the test thread, so the watcher stops tracking it. Not supported on Codex (`settle` fails with `unsupported-capability`): use `stop` there instead, which ends the test turn and lets the watcher stop following the thread until you send into it again (the thread itself stays, and the user can still reopen it).
+3. Settle the test thread, so the watcher stops tracking it. Not supported on Codex (`settle` fails with `unsupported-capability`): use `stop` there instead, which ends the test turn and archives the thread, so the watcher sets it aside until you send into it again (the thread itself stays, and the user can still reopen it).
 
    ```powershell
    grokbot-dispatcher settle --bot <bot-id> --thread <thread id>

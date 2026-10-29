@@ -19,6 +19,7 @@ import { listSessions } from "../lib/state/session-registry.js";
 import { readTakeovers } from "../lib/state/takeover-store.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { readNotifyState, readTrackedThreads } from "../lib/state/notify-state-store.js";
+import { readSettledThreads } from "../lib/state/settled-store.js";
 import { listBotWorktrees } from "../lib/worktree/paths.js";
 import { withWatcherStopped } from "../lib/watcher/supervisor.js";
 import { cliEnv, withHome } from "./cli-env.js";
@@ -70,6 +71,8 @@ function legacyHome({ name = "CoreBot" } = {}) {
     settling: { th_t3: { bot: name, key: "completed:r2", item: { bot: name, payload: { bot: name } } } },
   });
   w("notify-state.codex.json", { version: 1, threads: { "codex-th": { bot: name, key: "k", status: "completed", at: NOW } } });
+  // The watcher's Settled section keeps each settled thread's bot too.
+  w("settled.codex.json", { version: 1, threads: { "codex-old": { bot: name, settledAt: NOW, record: { bot: name, key: "k", status: "completed", at: NOW } } } });
   writeFileSync(path.join(dir, "watch-dry-run", "notify-state.json"), JSON.stringify({ version: 1, threads: { th_t3: { bot: name, key: "k" } } }));
   // Another bot's data is left alone.
   w("GuideBot.threads.json", { threads: [{ threadId: "th_g", backend: "t3", title: "GuideBot · x", createdAt: NOW }] });
@@ -119,6 +122,7 @@ describe("bot migrate", () => {
       "auto-resume.json": 1,
       "notify-state.json": 6,
       "notify-state.codex.json": 1,
+      "settled.codex.json": 2,
       "watch-dry-run/notify-state.json": 1,
     });
     assert.equal(out.watcherStopped, false);
@@ -158,6 +162,9 @@ describe("bot migrate", () => {
       assert.equal(state.pauses.th_t3.bot, BOT_ID);
       assert.equal(state.settling.th_t3.item.payload.bot, BOT_ID);
       assert.equal(readNotifyState({ backend: "codex" }).state.threads["codex-th"].bot, BOT_ID);
+      const settled = readSettledThreads({ backend: "codex" }).threads["codex-old"];
+      assert.equal(settled.bot, BOT_ID, "a settled thread comes back as the ID's");
+      assert.equal(settled.record.bot, BOT_ID);
       // The watcher tracks the same threads, now under the ID, on every backend.
       assert.deepEqual(readTrackedThreads().filter((t) => t.bot === BOT_ID).map((t) => [t.threadId, t.backend]), [["th_t3", "t3"], ["th_claude", "claude"], ["codex-th", "codex"]]);
       // The name is kept for display, and as the worktree tag: the bot's existing worktrees are still its own.

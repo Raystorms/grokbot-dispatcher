@@ -13,7 +13,7 @@ import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand
 import { turnSettings } from "../lib/backend/codex/sandbox.js";
 import { approveRequest, compactThread, launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
-import { createCodexStream, POLL_MS, SYNC_MS } from "../lib/backend/codex/live.js";
+import { createCodexStream, POLL_IDLE_MS, POLL_MS, SYNC_MS } from "../lib/backend/codex/live.js";
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
 import { buildCodexReadView } from "../lib/backend/codex/read.js";
 import { resolveThreadId, threadIdOf } from "../lib/backend/codex/ids.js";
@@ -26,7 +26,7 @@ import { appendThreadRecord } from "../lib/state/thread-log.js";
 import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
 import { findSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
-import { ingestHookEvents } from "../lib/sessions/session-feed.js";
+import { ingestHookEvents, sessionShellThread } from "../lib/sessions/session-feed.js";
 import { readTrackedThreads } from "../lib/state/notify-state-store.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { createLane } from "../lib/watcher/lane.js";
@@ -1338,6 +1338,106 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
         assert.equal(out.released, true);
         assert.equal(stateAtRelease, "stopped");
+      }),
+    );
+  });
+
+  it("stop archives the session (done for the watcher: settled, no idle reminder); the bot's next send takes that off", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(21, "idle");
+        await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        ingestHookEvents("codex");
+        const rec = findSession(threadId);
+        assert.ok(rec.archivedAt);
+        assert.equal(sessionShellThread(rec).settledAt, rec.archivedAt, "settled, for the watcher");
+        assert.equal((await codexBackend.threads.get({}, threadId)).archived, true);
+        await sendPrompt({ bot: BOT }, threadId, "go on", {});
+        assert.equal(findSession(threadId).archivedAt, undefined);
+        assert.equal(findSession(threadId).state, "busy");
+        assert.equal(sessionShellThread(findSession(threadId)).settledAt, null);
+      }),
+    );
+  });
+
+  /** Drive a stream through `seconds` of fake time, with a real tick every few seconds for the daemon's answers. */
+  const run = async (timers, seconds) => {
+    for (let i = 0; i < seconds; i++) {
+      await timers.advance(SYNC_MS);
+      if (i % 5 === 0) await tick();
+    }
+  };
+
+  it("an idle session where nothing changes is looked at less and less often, up to every POLL_IDLE_MS; a change brings it back", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(22, "idle");
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await run(timers, 10 * 60);
+        const reads = daemon.callsOf("thread/read").length;
+        // 5 s, 10 s, 20 s… up to 5 minutes: a handful of looks in 10 minutes, not one every POLL_MS (120).
+        assert.ok(reads >= 5 && reads <= 9, `looked at ${reads} times in 10 minutes`);
+        await run(timers, POLL_IDLE_MS / 1000);
+        assert.ok(daemon.callsOf("thread/read").length - reads <= 2, "every POLL_IDLE_MS once backed off");
+        // The bot (or a hook) changes the session in the registry: looked at again within POLL_MS.
+        const before = daemon.callsOf("thread/read").length;
+        recordSession({ bot: BOT, backend: "codex", threadId, sessionId: codexUuid(22), name: "renamed", state: "idle" });
+        await run(timers, POLL_MS / 1000 + 2);
+        assert.ok(daemon.callsOf("thread/read").length > before, "looked at again soon after the change");
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a session the daemon no longer has is marked gone, its running turn ends (its one wake), and it is not looked at again", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(23);
+        const threadId = seed(23, "busy");
+        writeHookEvent({ backend: "codex", event: "prompt-submitted", sessionId: session, prompt: "fix tests" });
+        ingestHookEvents("codex");
+        daemon.handlers["thread/read"] = ({ threadId: id }) => {
+          throw new Error(`thread not found: ${id}`);
+        };
+        const logs = [];
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {}, log: (event) => logs.push(event) });
+        stream.start();
+        await run(timers, 5);
+        ingestHookEvents("codex");
+        const rec = findSession(threadId);
+        assert.ok(rec.goneAt);
+        assert.equal(rec.state, "stopped");
+        assert.equal(rec.activity.runStatus, "interrupted", "the turn it had running ended");
+        assert.ok(sessionShellThread(rec).archivedAt, "no idle reminder for it");
+        assert.equal(sessionShellThread(rec).settledAt, null, "but not settled: that end still wakes the bot");
+        assert.equal(logs.filter((e) => e === "codex-session-gone").length, 1);
+        const reads = daemon.callsOf("thread/read").length;
+        await run(timers, 5 * 60);
+        assert.equal(daemon.callsOf("thread/read").length, reads, "never looked at again");
+        stream.stop();
+      }),
+    );
+  });
+
+  it("a session the daemon keeps refusing otherwise is tried again less and less often", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(24, "idle");
+        daemon.handlers["thread/read"] = () => {
+          throw new Error("internal error");
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await run(timers, 10 * 60);
+        // 30 s, then 1, 2, 4, 8 minutes: 5 tries in 10 minutes, not 20.
+        const tries = daemon.callsOf("thread/read").length;
+        assert.ok(tries >= 4 && tries <= 6, `tried ${tries} times in 10 minutes`);
+        assert.equal(findSession(threadId).goneAt, undefined, "not taken for deleted");
+        stream.stop();
       }),
     );
   });
