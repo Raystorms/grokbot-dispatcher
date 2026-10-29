@@ -47,8 +47,15 @@ async function until(cond, what, step = tick) {
   assert.ok(await cond(), what);
 }
 
+/** Temp homes made by this file, removed when it is done. */
+const homes = [];
+after(() => {
+  for (const home of homes) rmSync(home, { recursive: true, force: true });
+});
+
 function newHome() {
   const home = mkdtempSync(path.join(tmpdir(), "gd-codex-"));
+  homes.push(home);
   mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
   return home;
 }
