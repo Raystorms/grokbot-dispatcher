@@ -25,7 +25,7 @@ import { writeJsonAtomic } from "../lib/json-store.js";
 import { appendThreadRecord } from "../lib/state/thread-log.js";
 import { recordSentMessage } from "../lib/state/sent-log.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
-import { promptDigest } from "../lib/sessions/hook-events.js";
+import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents } from "../lib/sessions/session-feed.js";
 import { readTrackedThreads } from "../lib/state/notify-state-store.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
@@ -276,6 +276,13 @@ describe("the Codex read view", () => {
     assert.deepEqual(again.view.items, [], "nothing new since the position");
   });
 
+  it("redacts the steps too (a web search's query, a command)", () => {
+    const turns = [{ id: "t1", status: "completed", startedAt: 1793264597, items: [{ type: "webSearch", id: "w1", query: "status page password=Qw3rTy9UiOp2AsDfGh7JkL" }, { type: "commandExecution", id: "c1", command: "deploy --token=Zx81Qp0LmN4vR7tY2wK9", status: "completed" }] }];
+    const { view } = buildCodexReadView({ turns, rec, status: {}, steps: true, all: true });
+    assert.equal(view.items.length, 2);
+    assert.doesNotMatch(JSON.stringify(view), /Qw3rTy9UiOp2AsDfGh7JkL|Zx81Qp0LmN4vR7tY2wK9/);
+  });
+
   it("falls back to the session's last message when the turns can't be read", () => {
     const { view } = buildCodexReadView({ turns: "garbage", rec, status: { state: "idle" } });
     assert.deepEqual(view.items.map((i) => i.text), ["last words"]);
@@ -450,6 +457,118 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         stream.stop();
       }),
     );
+  });
+});
+
+describe("the Codex feed's catch-up", () => {
+  let daemon;
+  beforeEach(async () => {
+    daemon = await startFakeDaemon({ handlers: { "thread/resume": () => ({ thread: { status: { type: "active", activeFlags: [] } } }), "thread/loaded/list": () => ({ data: [] }) } });
+  });
+  afterEach(() => daemon.close());
+
+  const userItem = (id, text) => ({ type: "userMessage", id, clientId: null, content: [{ type: "text", text, text_elements: [] }] });
+  const drain = () => {
+    for (let i = 0; i < 50 && ingestHookEvents("codex").applied > 0; i++);
+  };
+  const connected = async (stream, timers) =>
+    until(() => stream.connected, "subscribed", async () => {
+      await timers.advance(SYNC_MS);
+      await tick();
+    });
+
+  it("a turn's end that comes live while the catch-up is read counts after the catch-up's prompt: one turn, ended", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(5);
+        const threadId = threadIdOf(session);
+        recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "busy" });
+        let answer;
+        daemon.handlers["thread/turns/list"] = () => new Promise((resolve) => (answer = resolve));
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await until(() => answer, "the catch-up asked", async () => {
+          await timers.advance(SYNC_MS);
+          await tick();
+        });
+        // The turn ends now, live, while the list (taken when it still ran) is on its way.
+        daemon.notify("turn/completed", { threadId: session, turn: { id: "turn-1", status: "completed", completedAt: 1793264603, items: [{ type: "agentMessage", id: "a1", text: "done", phase: "final_answer" }] } });
+        await tick();
+        answer({ data: [{ id: "turn-1", status: "inProgress", startedAt: 1793264597, items: [userItem("u1", "Fix it")] }], nextCursor: null });
+        await connected(stream, timers);
+        drain();
+        const a = findSession(threadId).activity;
+        assert.deepEqual([a.turn, a.runStatus, a.messages.at(-1).text], [1, "completed", "done"]);
+        stream.stop();
+      }),
+    );
+  });
+
+  it("reads back page by page to the last turn it reported, so no turn ended while it was away is lost", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(6);
+        const threadId = threadIdOf(session);
+        recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "busy" });
+        const turns = Array.from({ length: 12 }, (_, i) => ({ id: `turn-${i + 1}`, status: "completed", startedAt: 1793264597 + i, completedAt: 1793264598 + i, items: [userItem(`u${i + 1}`, `step ${i + 1}`), { type: "agentMessage", id: `a${i + 1}`, text: `did ${i + 1}`, phase: "final_answer" }] }));
+        const asked = [];
+        daemon.handlers["thread/turns/list"] = (p) => {
+          asked.push(p.cursor ?? null);
+          const newest = [...turns].reverse();
+          return p.cursor === "page-2" ? { data: newest.slice(10), nextCursor: null } : { data: newest.slice(0, 10), nextCursor: "page-2" };
+        };
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        stream.start();
+        await connected(stream, timers);
+        drain();
+        assert.deepEqual(asked, [null, "page-2"]);
+        const a = findSession(threadId).activity;
+        assert.deepEqual([a.turn, a.runStatus, a.messages.at(-1).text], [12, "completed", "did 12"]);
+        stream.stop();
+      }),
+    );
+  });
+});
+
+describe("Codex --wait", () => {
+  it("after a send the daemon refused, the retry's prompt is still found (the session numbers it by its own count)", async () => {
+    let refuse = true;
+    const daemon = await startFakeDaemon({
+      handlers: {
+        "thread/resume": () => ({ thread: { status: { type: "idle" } } }),
+        "thread/turns/list": () => ({ data: [] }),
+        "turn/start": () => {
+          if (refuse) {
+            refuse = false;
+            throw new Error("busy");
+          }
+          return { turn: { id: "turn-1", status: "inProgress" } };
+        },
+      },
+    });
+    try {
+      await withHome(newHome(), () =>
+        withCodexHome(daemon, async () => {
+          const session = codexUuid(8);
+          const threadId = threadIdOf(session);
+          recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "idle" });
+          const worker = openWorker({ bot: BOT, backend: codexBackend });
+          await assert.rejects(worker.turns.send(threadId, "Fix it", {}), /busy/);
+          const sent = await worker.turns.send(threadId, "Fix it", {});
+          assert.equal(sent.messageId, `${promptDigest("Fix it")}#2`);
+          // What the watcher records from the daemon: the session's first prompt of these words, then its end.
+          writeHookEvent({ backend: "codex", event: "prompt-submitted", sessionId: session, prompt: "Fix it" });
+          writeHookEvent({ backend: "codex", event: "turn-ended", sessionId: session, message: "Fixed." });
+          for (let i = 0; i < 3; i++) ingestHookEvents("codex");
+          const turn = await worker.turns.wait(threadId, { timeoutSec: 10 });
+          assert.deepEqual([turn.lastRunId, turn.lastRunStatus, turn.lastAssistantMessage], [`${threadId}:turn:1`, "completed", "Fixed."]);
+        }),
+      );
+    } finally {
+      await daemon.close();
+    }
   });
 });
 
