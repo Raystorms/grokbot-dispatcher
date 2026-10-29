@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { classifyNewUserMessages, readTakeovers, updateTakeover } from "../lib/takeover.js";
+import { classifyNewUserMessages } from "../lib/takeover.js";
+import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { createWatcherCore, STEPPED_IN_BACKOFF_MS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
@@ -72,6 +73,8 @@ function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, n
   const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "gd-takeover-")), "takeover.json");
   const holder = { projection, fetchGate };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: state ?? { createdAt: T0, threads: {} },
     baseline: false,
     persist: () => {},

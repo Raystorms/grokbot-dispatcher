@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createWatcherCore, MAX_DELIVERY_ROUNDS, PERSIST_COALESCE_MS } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { formatLogLine, LOG_KEEP, makeLogger } from "../lib/watcher/logger.js";
 import { isReplaceableBy, makeStatusWriter, readPidFile } from "../lib/watcher/supervisor.js";
 import { THREAD_ID } from "./fixtures.js";
@@ -39,6 +40,9 @@ function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, resp
   const writes = [];
   const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    pendingWork,
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline,
     persist: () => writes.push(structuredClone(st)),
@@ -140,14 +144,14 @@ describe("watcher core: completed wake held for a delegated task", () => {
     await core.evaluate();
     await new Promise((r) => setImmediate(r));
     assert.equal(posts.length, 0);
-    assert.equal(logs.filter((l) => l.event === "hold-delegated-task").length, 1);
+    assert.equal(logs.filter((l) => l.event === "hold-pending-work").length, 1);
     await core.evaluate(); // polled again: still one log line
-    assert.equal(logs.filter((l) => l.event === "hold-delegated-task").length, 1);
+    assert.equal(logs.filter((l) => l.event === "hold-pending-work").length, 1);
     // The task ended (e.g. cancelled) and the thread did not restart: now it is done.
     core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: thread("a", { pendingBackgroundTasks: [] }) }]);
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
-    assert.ok(logs.some((l) => l.event === "release-delegated-task"));
+    assert.ok(logs.some((l) => l.event === "release-pending-work"));
   });
 
   it("never sends the held completion when the task's result starts the next run; that run's end wakes", async () => {
@@ -212,17 +216,22 @@ describe("watcher core: completed wake held for a delegated task", () => {
 });
 
 describe("watcher core: once per state change", () => {
-  it("sends a completion even when the next run starts in the same chunk", async () => {
-    const { core, posts } = setup();
+  it("drops a completion the thread moved past before it went out (the next run started in the same chunk); that run's end wakes", async () => {
+    const { core, posts, logs } = setup();
     core.applyHttpSnapshot({ threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
     core.applyStreamValues([
       { kind: "thread.updated", location: "active", thread: thread("a") },
       {
         kind: "thread.updated",
         location: "active",
-        thread: thread("a", { status: "running", latestRunId: "run_next", latestRunCompletedAt: null }),
+        thread: thread("a", { status: "running", latestRunId: "run_next", activeRunId: "run_next", latestRunCompletedAt: null }),
       },
     ]);
+    await new Promise((r) => setImmediate(r));
+    await core.evaluate();
+    assert.deepEqual(posts, []);
+    assert.ok(logs.some((l) => l.event === "skip-moved-on" && l.status === "completed"));
+    core.applyStreamValues([{ kind: "thread.updated", location: "active", thread: thread("a", { latestRunId: "run_next" }) }]);
     await new Promise((r) => setImmediate(r));
     await core.evaluate();
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
@@ -267,7 +276,7 @@ describe("watcher core: once per state change", () => {
     assert.equal(state.threads.a.key, "completed:run_a");
   });
 
-  it("still sends a state reached during a delivery after the thread has moved on", async () => {
+  it("drops a state reached during a delivery once the thread has moved past it", async () => {
     let release;
     const gate = new Promise((r) => (release = r));
     const state = { createdAt: T0, threads: {} };
@@ -287,8 +296,8 @@ describe("watcher core: once per state change", () => {
     ]);
     release();
     await first;
-    assert.deepEqual(posts.map((p) => p.status), ["approval-pending", "completed"]);
-    assert.equal(state.threads.a.key, "completed:run_a");
+    assert.deepEqual(posts.map((p) => p.status), ["approval-pending"], "run_2 started: its end is the wake");
+    assert.equal(state.threads.a.key, "approval:req_1");
   });
 
   it("drops a queued state when the thread was settled before it could be sent", async () => {
@@ -300,6 +309,7 @@ describe("watcher core: once per state change", () => {
     const running = { status: "running", latestRunCompletedAt: null };
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a")] });
     const first = core.evaluate(); // completed:run_a in flight
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); // its POST has started
     core.applyStreamValues([
       { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a", { ...running, latestRunId: "run_2", pendingRuntimeRequest: { id: "rq", kind: "user_input", createdAt: AFTER } }) },
     ]);
@@ -487,6 +497,46 @@ describe("watcher core: state-file writes", () => {
     core.flushPersist();
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].busyRuns, { a: "run_a" });
+  });
+
+  it("strips payload.result from stored records to keep the state file small", async () => {
+    const { core, posts, writes } = setup({
+      fetchResultProjection: async () => ({ visibleTurnItems: [], messages: [] }),
+    });
+    core.applyHttpSnapshot({ threads: [thread("a")] });
+    await core.evaluate();
+    assert.equal(posts.length, 1, "wake was sent");
+    assert.ok("result" in posts[0], "result goes out in the POST");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].threads.a?.payload?.result, undefined, "result not stored in state");
+    assert.equal(writes[0].threads.a?.payload?.status, "completed", "rest of payload is kept");
+  });
+
+  it("skips the state-file write when nothing changed (same-bytes check in runtime persist)", () => {
+    const writes = [];
+    let lastWritten = null;
+    const st = { createdAt: T0, threads: {} };
+    const core = createWatcherCore({
+      wakeDefaults: { wakePolicy: "all" },
+      state: st,
+      baseline: false,
+      persist: () => {
+        const text = JSON.stringify(st);
+        if (text === lastWritten) return;
+        lastWritten = text;
+        writes.push(structuredClone(st));
+      },
+      readTracked: () => [],
+      readConfig: () => ({ bots: { CoreBot: ENTRY } }),
+      post: async () => ({ ok: true, status: 200, attempts: 1 }),
+      log: () => {},
+      now: () => Date.parse(AFTER) + 60_000,
+    });
+    core.applyHttpSnapshot({ threads: [] });
+    core.flushPersist();
+    const after = writes.length;
+    core.flushPersist();
+    assert.equal(writes.length, after, "identical state: no second write");
   });
 });
 

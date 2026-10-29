@@ -51,11 +51,18 @@ describe("failure codes", () => {
   it("KNOWN_ERROR_CODES lists the codes callers may branch on", () => {
     assert.deepEqual([...KNOWN_ERROR_CODES].sort(), [
       "already-answered",
+      "auth-renew-failed",
       "auth-required",
+      "bad-base",
       "no-reset-time",
       "not-limited",
       "unknown-backend",
       "unsupported-capability",
+      "worktree-branch-busy",
+      "worktree-branch-checked-out",
+      "worktree-branch-mismatch",
+      "worktree-dirty",
+      "worktree-not-fast-forward",
     ]);
   });
 });

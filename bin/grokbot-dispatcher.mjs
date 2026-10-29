@@ -2,6 +2,7 @@
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { commandHelp } from "../lib/cli/help.js";
 import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/cli/output.js";
+import { redactSecrets } from "../lib/redact.js";
 import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 
@@ -32,10 +33,13 @@ async function main() {
   } catch (e) {
     // A launch that failed after grokbot-dispatcher prepared a worktree: name it and how to retry into it.
     const prepared = e?.preparedWorktree ?? {};
-    if (e?.code === "t3-auth") {
-      fail(e, 1, { code: "auth-required", ...prepared });
-    }
-    fail(e, 1, { ...(KNOWN_ERROR_CODES.has(e?.code) ? { code: e.code } : {}), ...prepared });
+    const known = KNOWN_ERROR_CODES.has(e?.code);
+    fail(e, 1, {
+      ...(known ? { code: e.code } : {}),
+      ...(known && typeof e.hint === "string" ? { hint: redactSecrets(e.hint) } : {}),
+      ...(known && typeof e.worktreePath === "string" ? { worktreePath: e.worktreePath } : {}),
+      ...prepared,
+    });
   }
 }
 

@@ -94,6 +94,25 @@ describe("background jobs: the completed wake waits for them", () => {
     assert.ok(logs.some((l) => l.event === "release-background-jobs" && l.reason === "moved-on"));
   });
 
+  it("the held turn is folded into the next turn's wake with the time it ended, not when it was held", async () => {
+    const { core, posts, env, clock } = setup();
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    const next = "run:thread:a:ordinal:4";
+    clock.now = DONE_MS + 5 * MIN;
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "running", latestRunId: next, activeRunId: next, latestRunStartedAt: at(4 * MIN), latestRunCompletedAt: null }) }]);
+    await core.evaluate();
+    await flush();
+    env.procs = withoutJobs;
+    clock.now = DONE_MS + 20 * MIN;
+    core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ latestRunId: next, latestRunStartedAt: at(4 * MIN), latestRunCompletedAt: at(19 * MIN) }) }]);
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.deepEqual(posts[0].foldedEnds, [{ status: "completed", runId: RUN, at: T_DONE }]);
+  });
+
   it("is not held without a worktree, nor for a failed turn", async () => {
     const plain = setup();
     plain.core.applyHttpSnapshot({ threads: [shell({ worktreePath: null })] });

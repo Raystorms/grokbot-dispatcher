@@ -6,14 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readJsonSafe, updateJsonFile, withFileLock, writeAtomic, writeJsonAtomic } from "../lib/json-store.js";
-import { readAutoResumeOptOuts } from "../lib/limit-resume.js";
+import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { readNotifyState, readTrackedThreads } from "../lib/state/notify-state-store.js";
-import { readTakeovers } from "../lib/takeover.js";
-import { readActiveWorktreeClaims } from "../lib/worktree-claims.js";
-import { readWorktreeOptions } from "../lib/worktree-options.js";
-import { readSentLog } from "../lib/sent-log.js";
-import { readThreadLog } from "../lib/thread-log.js";
-import { readReadState } from "../lib/backend/t3/thread-read.js";
+import { readTakeovers } from "../lib/state/takeover-store.js";
+import { readActiveWorktreeClaims } from "../lib/state/worktree-claims.js";
+import { readWorktreeOptions } from "../lib/state/worktree-options.js";
+import { readSentLog } from "../lib/state/sent-log.js";
+import { readThreadLog } from "../lib/state/thread-log.js";
+import { readReadState } from "../lib/state/read-state-store.js";
 
 const LIB = (name) => pathToFileURL(path.join(import.meta.dirname, "..", "lib", name)).href;
 
@@ -38,9 +38,9 @@ describe("json store", () => {
     const WRITERS = 16;
     const PER = 8;
     const code = `
-      const { recordSentMessage } = await import(${JSON.stringify(LIB("sent-log.js"))});
-      const { appendThreadRecord } = await import(${JSON.stringify(LIB("thread-log.js"))});
-      const { saveReadCursor } = await import(${JSON.stringify(LIB("backend/t3/thread-read.js"))});
+      const { recordSentMessage } = await import(${JSON.stringify(LIB("state/sent-log.js"))});
+      const { appendThreadRecord } = await import(${JSON.stringify(LIB("state/thread-log.js"))});
+      const { saveReadCursor } = await import(${JSON.stringify(LIB("state/read-state-store.js"))});
       const [w, per, files] = [Number(process.argv[1]), Number(process.argv[2]), JSON.parse(process.argv[3])];
       for (let i = 0; i < per; i++) {
         const thread = "t" + (i % 2);
@@ -57,6 +57,17 @@ describe("json store", () => {
     assert.equal(readThreadLog("TestBot", files).length, WRITERS * PER, "every thread record kept");
     assert.equal(Object.keys(readReadState("TestBot", files).readAt).length, WRITERS * PER, "every read kept");
     assert.deepEqual(readdirSync(dir).filter((n) => /\.(lock|tmp)$/.test(n)), [], "no lock or temp files left");
+  });
+
+  it("skips the write when fn does not change the data", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "noop.json");
+    writeJsonAtomic(file, { a: 1 });
+    const before = statSync(file).mtimeMs;
+    updateJsonFile(file, () => {});
+    assert.equal(statSync(file).mtimeMs, before, "mtime unchanged when data unchanged");
+    updateJsonFile(file, (d) => { d.b = 2; });
+    assert.ok(statSync(file).mtimeMs > before, "mtime updated when data changes");
   });
 
   it("refuses to overwrite a file it cannot parse instead of wiping its records", () => {
@@ -79,6 +90,18 @@ describe("json store", () => {
     assert.equal(withFileLock(file, () => 2, { lockWaitMs: 50 }), 2);
   });
 
+  it("treats an empty lock older than 1 s as stale (crash between open and write)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "empty-lock.json");
+    writeFileSync(`${file}.lock`, "", "utf8");
+    // Back-date the mtime so it looks like it has been sitting there.
+    const { utimesSync } = process.getBuiltinModule("node:fs");
+    const stale = new Date(Date.now() - 2_000);
+    utimesSync(`${file}.lock`, stale, stale);
+    // Should break the empty stale lock and succeed.
+    assert.equal(withFileLock(file, () => 42, { lockWaitMs: 50 }), 42);
+  });
+
   it("retries a rename Windows refuses for a moment and cleans up the temp file when it can't", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "z.json");
@@ -93,6 +116,17 @@ describe("json store", () => {
     assert.equal(calls, 3);
     assert.throws(() => writeAtomic(file, "2", { renameSync: () => { throw Object.assign(new Error("nope"), { code: "ENOSPC" }); } }), /nope/);
     assert.deepEqual(readdirSync(dir), ["z.json"]);
+  });
+
+  it("a durable write gives the same file (mode included) and leaves no temp file, also when it fails", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
+    const file = path.join(dir, "k.token");
+    writeAtomic(file, "one\n", { durable: true, mode: 0o600 });
+    assert.equal(readFileSync(file, "utf8"), "one\n");
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.throws(() => writeAtomic(file, "two\n", { durable: true, renameSync: () => { throw Object.assign(new Error("nope"), { code: "ENOSPC" }); } }), /nope/);
+    assert.equal(readFileSync(file, "utf8"), "one\n");
+    assert.deepEqual(readdirSync(dir), ["k.token"]);
   });
 });
 

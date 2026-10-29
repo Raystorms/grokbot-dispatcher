@@ -3,14 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  buildReadView,
-  parseLast,
-  readReadState,
-  saveReadCursor,
-  stepTitle,
-  USER_TEXT_MAX,
-} from "../lib/backend/t3/thread-read.js";
+import { buildReadView, stepTitle, USER_TEXT_MAX } from "../lib/backend/t3/thread-read.js";
+import { parseLast } from "../lib/cli/flag-values.js";
+import { readReadState, saveReadCursor } from "../lib/state/read-state-store.js";
 
 function item(id, type, extra = {}) {
   return { id, type, status: "completed", startedAt: "2026-10-21T00:00:00Z", completedAt: "2026-10-21T00:00:01Z", ...extra };

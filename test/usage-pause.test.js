@@ -8,7 +8,7 @@ import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { pauseDispatchMode } from "../lib/usage/pause/dispatch-mode.js";
 import { COMPACT_WAIT_MS, lowUsage, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
-import { parseNotifyConfig } from "../lib/notify-config.js";
+import { parseNotifyConfig } from "../lib/state/notify-config.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const START = Date.parse("2026-10-27T08:00:00.000Z");
@@ -115,6 +115,8 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
   const recorded = [];
   const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline: false,
     persist: () => {},

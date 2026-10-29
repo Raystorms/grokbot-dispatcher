@@ -7,7 +7,7 @@ import path from "node:path";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { setLimitAutoResume } from "../lib/usage/limits.js";
-import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/limit-resume.js";
+import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/state/auto-resume-store.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const AFTER = "2026-10-27T08:00:00.000Z";
@@ -37,6 +37,8 @@ function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, u
   const env = { optOuts: {}, armFails: 0, disarmFails: 0, armGate: null, projGate: null, refuse: null, runs: [], projection: {} };
   const state = given ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state,
     baseline: false,
     persist: () => persist(state),
@@ -662,6 +664,48 @@ describe("limit auto-resume, on by default", () => {
     await real.core.evaluate();
     await flush();
     assert.deepEqual(real.arms, [{ threadId: "a", off: false }]);
+  });
+});
+
+describe("Finding 20: at most one limit post per run even if T3 flips the recovery flag", () => {
+  it("sends exactly one limit wake regardless of how many times T3 toggles the recovery flag", async () => {
+    // Finding 20: limitChangeHolds could produce up to 3 `limit` posts if T3 flipped the flag.
+    // The single-wake rule in delivery.js (one wake per key per run) caps it at one.
+    const { core, posts, arms } = setup();
+    const armedFor = (runId = "run_1", resetAt = RESET) => ({ limitRecovery: { runId, resetAt, autoResume: true } });
+    const offFor = (runId = "run_1", resetAt = RESET) => ({ limitRecovery: { runId, resetAt, autoResume: false } });
+    core.applyHttpSnapshot({ threads: [limited()] });
+    await core.evaluate();
+    await flush();
+    // First: armed. Wake goes out.
+    assert.equal(posts.length, 1, "one wake after first evaluation");
+    assert.equal(posts[0].status, "limit");
+    // T3 flips the flag off then back on: no additional wakes for the same run end.
+    core.applyHttpSnapshot({ threads: [limited(offFor())] });
+    await core.evaluate();
+    await flush();
+    core.applyHttpSnapshot({ threads: [limited(armedFor())] });
+    await core.evaluate();
+    await flush();
+    assert.equal(posts.length, 1, "still exactly one limit wake for this run");
+  });
+
+  it("a cancelled correction does not count against the MAX_CORRECTIONS budget", async () => {
+    // With corrections already at 2 (one slot left), a cancelled attempt must not fill that slot.
+    // Before: corrections was incremented before the send, so a cancelled attempt wasted a slot.
+    const armLimitResume = async () => {
+      throw Object.assign(new Error("cancelled"), { code: "cancelled" });
+    };
+    // corrections: 2 means one more disarm is allowed before the budget is exhausted.
+    const state = { createdAt: T0, threads: {}, limitArms: { a: { runId: "run_1", resetAt: RESET, sentArm: true, sentDisarm: true, ack: "arm", corrections: 2, at: AFTER } } };
+    const { core } = setup({ state, armLimitResume });
+    // Shell shows it was disarmed externally: watcher should try to re-arm (a correction).
+    const offFor = (runId = "run_1", resetAt = RESET) => ({ limitRecovery: { runId, resetAt, autoResume: false } });
+    core.applyHttpSnapshot({ threads: [limited(offFor())] });
+    await core.evaluate();
+    await flush();
+    // The attempt was cancelled: corrections must still be 2, not 3.
+    assert.equal(state.limitArms?.a?.corrections ?? 0, 2, "cancelled attempt must not consume a correction slot");
   });
 });
 

@@ -48,7 +48,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Launching threads and worktrees**
 - Start a T3 Code thread on any T3 project, with the account (instance), model and effort you choose; the bot's name is put in front of the title.
-- Work in the project folder (optionally on a branch) or in a worktree of the bot's own. Free worktrees are reused only when they are clean, merged (squash merges included) and no thread holds them. Nothing is ever force-cleaned or discarded.
+- Work in the project folder (optionally on a branch) or in a worktree of the bot's own. Free worktrees are reused only when they are clean, merged (squash merges included) and no thread holds them. Nothing is ever force-cleaned, reset or discarded: a `--branch` that already exists is used as it is (a branch only on `origin` is tracked, as for a PR) and only ever fast-forwarded, in a clean tree, to `--base` or `origin/<branch>`; the output says what was done.
 - `--skip-lfs` worktrees for reading big repos without downloading LFS files.
 - Register a folder as a T3 project.
 
@@ -61,9 +61,10 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 **Wake-ups through the watcher and webhooks**
 - The watcher posts to the bot's Grok Bot webhook routine when a thread completes, fails, is interrupted, asks a question, waits on an approval, hits a usage limit, or sits idle and unsettled for a day.
 - Each wake carries a short result (last message, PR links, branch, diff size) and the usage left on each account, so the bot often doesn't need to `read`.
-- A completed wake waits while the turn's delegated task or background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
+- A completed wake waits while work the turn waits on is still out (a delegated task, a background command the agent waits on, a pull-request watch for up to 10 minutes) or its background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
 - When you type into a bot's thread yourself, the bot is told once and its notifications pause until you hand the thread back.
-- Unread wakes are re-sent, and a restarted watcher catches up on what it missed.
+- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <name> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).
+- Unread questions and approvals are re-sent, and a restarted watcher catches up on what it missed.
 
 **Usage limits**
 - A thread that stops on a usage limit is resumed by T3 when the limit resets (auto-resume, on by default, can be turned off per thread).
@@ -74,7 +75,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Safety**
 - Session tokens and webhook keys are never printed. Webhook keys are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
-- All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
+- All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). T3 keys last 30 days: the watcher renews it 5 days ahead, a command T3 refuses it for gets a new one and retries, and the old key is revoked only once the new one works. If renewal fails, every bot gets an `auth-failing` wake; `grokbot-dispatcher auth --renew` fixes it. Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
 - Full-access runtime is refused unless asked for explicitly.
 
 ## Backends

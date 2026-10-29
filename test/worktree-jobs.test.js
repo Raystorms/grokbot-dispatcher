@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseNotifyConfig } from "../lib/notify-config.js";
+import { parseNotifyConfig } from "../lib/state/notify-config.js";
 import {
   cleanCmd,
   DEFAULT_JOB_HOLD_MS,

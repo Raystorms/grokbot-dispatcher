@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deriveNotifyState, hasDelegatedTaskPending, IDLE_UNSETTLED_MS, planNotifications } from "../lib/watcher/core/planning.js";
+import { deriveNotifyState as deriveBare, IDLE_UNSETTLED_MS, planNotifications } from "../lib/watcher/core/planning.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { readNotifyState, readTrackedThreads, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { postNotify } from "../lib/notify-send.js";
 import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher/supervisor.js";
@@ -23,32 +24,57 @@ function shellThread(overrides = {}) {
   };
 }
 
+/** deriveNotifyState with the thread's pending work as the T3 backend reports it. */
+const deriveNotifyState = (t, nowMs, options = {}) => deriveBare(t, nowMs, { pendingWork: pendingWork(t), ...options });
+
 const tracked = [{ bot: "CoreBot", threadId: "th_1" }];
 const yes = () => true;
 
 const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
 
 describe("deriveNotifyState", () => {
-  it("holds a completed run while a delegated task (subagent) is pending, and only that", () => {
+  it("holds a completed run while awaited work is pending (a subagent, or work the agent waits on), and only that", () => {
     const done = { status: "completed", latestRunCompletedAt: "2026-10-21T07:00:00.000Z" };
     const soon = Date.parse(done.latestRunCompletedAt) + 60_000; // inside the stall window
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon), null);
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }, SUBAGENT] }), soon), null);
-    // Released when the task is gone, and never held for tasks that don't hand a result back.
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c", awaited: true }] }), soon), null);
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "background_task", taskId: "b" }] }), soon), null);
+    // Released when the work is gone, and never held for work the agent doesn't wait on (a dev server left running).
     for (const pendingBackgroundTasks of [[], undefined, null, [{ kind: "command", taskId: "c" }], [{ kind: "monitor", taskId: "pull-request-watch:1" }]]) {
       assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks }), soon)?.key, "completed:run_1");
     }
-    // Only a completed run waits: a failure or an interrupt is not followed by the task's result.
+    // Only a completed run waits: a failure or an interrupt of a run that started is not followed by the work's end.
     for (const status of ["failed", "interrupted", "cancelled"]) {
-      assert.equal(deriveNotifyState(shellThread({ status, pendingBackgroundTasks: [SUBAGENT] }), soon)?.key, `${status}:run_1`);
+      assert.equal(deriveNotifyState(shellThread({ status, latestRunStartedAt: done.latestRunCompletedAt, pendingBackgroundTasks: [SUBAGENT] }), soon)?.key, `${status}:run_1`);
     }
     // The handback path can still see the held state.
-    assert.equal(
-      deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon, { ignoreDelegatedHold: true })?.key,
-      "completed:run_1",
-    );
-    assert.equal(hasDelegatedTaskPending({ pendingBackgroundTasks: [SUBAGENT] }), true);
-    assert.equal(hasDelegatedTaskPending(null), false);
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon, { ignoreHold: true })?.key, "completed:run_1");
+    // Without the backend's list nothing is held.
+    assert.equal(deriveBare(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon)?.key, "completed:run_1");
+  });
+
+  it("a follow-up stopped before it started while work is out is held too, and decided once the work ends", () => {
+    const stopped = { status: "cancelled", latestRunId: "run_2", latestRunStartedAt: null, latestRunRequestedAt: "2026-10-21T07:00:00.000Z", latestRunCompletedAt: "2026-10-21T07:00:01.000Z" };
+    const soon = Date.parse(stopped.latestRunCompletedAt) + 60_000;
+    assert.equal(deriveNotifyState(shellThread({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }), soon), null);
+    assert.equal(deriveNotifyState(shellThread({ ...stopped, pendingBackgroundTasks: [SUBAGENT] }), soon + 20 * 60_000)?.status, "stalled");
+    assert.equal(deriveNotifyState(shellThread({ ...stopped, pendingBackgroundTasks: [] }), soon)?.key, "cancelled:run_2");
+  });
+
+  it("watches alone (a pull-request watch) hold only for the monitor cap, then the end goes out listing them", () => {
+    const watch = { taskId: "pull-request-watch:github.com/acme/app#7", kind: "monitor", description: "Watching pull request #7", awaited: true };
+    const done = { status: "completed", latestRunCompletedAt: "2026-10-21T07:00:00.000Z", pendingBackgroundTasks: [watch] };
+    const end = Date.parse(done.latestRunCompletedAt);
+    assert.equal(deriveNotifyState(shellThread(done), end + 9 * 60_000), null);
+    assert.equal(deriveNotifyState(shellThread(done), end + 10 * 60_000)?.key, "completed:run_1", "default cap: 10 minutes, never a stall");
+    assert.equal(deriveNotifyState(shellThread(done), end + 3 * 60_000, { monitorHoldMs: 2 * 60_000 })?.key, "completed:run_1");
+    // Even a short stall window doesn't turn a watch into a stall: the cap ends it.
+    assert.equal(deriveNotifyState(shellThread(done), end + 5 * 60_000, { stallMs: 60_000 }), null);
+    // A subagent next to the watch: held until the stall window, as for the subagent alone.
+    const both = shellThread({ ...done, pendingBackgroundTasks: [watch, SUBAGENT] });
+    assert.equal(deriveNotifyState(both, end + 15 * 60_000), null);
+    assert.equal(deriveNotifyState(both, end + 20 * 60_000)?.status, "stalled");
   });
 
   it("a delegated task that never ends is stalled after the window, then covered by the idle reminder", () => {

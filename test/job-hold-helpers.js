@@ -1,5 +1,6 @@
 // Shared fixtures for the background-job, final-wake and stall-coverage watcher tests.
 import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 
 export const MIN = 60_000;
 export const T_DONE = "2026-10-21T08:00:00.000Z";
@@ -83,6 +84,9 @@ export function setup({ state, procs = () => processTable(), stallMs, jobHoldMs,
   const st = state ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
   const env = { procs, scans: 0 };
   const core = createWatcherCore({
+    pendingWork,
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakeDefaults: { wakePolicy: "all" },
     state: st,
     baseline,
     persist: () => {},

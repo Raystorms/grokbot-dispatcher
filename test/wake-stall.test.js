@@ -1,10 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseNotifyConfig } from "../lib/notify-config.js";
-import { DEFAULT_STALL_MS, deriveNotifyState, isCoveredBy, resolveStallMs } from "../lib/watcher/core/planning.js";
+import { parseNotifyConfig } from "../lib/state/notify-config.js";
+import { DEFAULT_STALL_MS, deriveNotifyState as deriveBare, isCoveredBy, resolveStallMs } from "../lib/watcher/core/planning.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { wakeReason } from "../lib/wake/statuses.js";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { T_DONE, at, MIN, SUBAGENT, SUBAGENT_2, RUN, flush, shell, projection, setup } from "./wake-helpers.js";
+
+/** deriveNotifyState with the thread's pending work as the T3 backend reports it. */
+const deriveNotifyState = (t, nowMs, options = {}) => deriveBare(t, nowMs, { pendingWork: pendingWork(t), ...options });
 
 describe("stall window config", () => {
   it("env wins over notify.json, values are clamped, and nothing can switch the window off", () => {
@@ -42,7 +46,9 @@ describe("deriveNotifyState: stalled", () => {
     assert.equal(deriveNotifyState(shell(q), done + MIN)?.status, "question-pending");
     const ap = { pendingRuntimeRequest: { id: "ap1", kind: "command", createdAt: T_DONE } };
     assert.equal(deriveNotifyState(shell(ap), done + MIN)?.status, "approval-pending");
-    for (const status of ["failed", "interrupted", "cancelled"]) assert.equal(deriveNotifyState(shell({ status }), done + MIN)?.status, status);
+    for (const status of ["failed", "interrupted", "cancelled"]) assert.equal(deriveNotifyState(shell({ status, latestRunStartedAt: T_DONE }), done + MIN)?.status, status);
+    // A follow-up stopped before it started is no turn of its own: the turn before it is still held.
+    for (const status of ["interrupted", "cancelled"]) assert.equal(deriveNotifyState(shell({ status }), done + MIN), null);
     assert.equal(deriveNotifyState(shell({ pendingBackgroundTasks: [] }), done + MIN)?.status, "completed");
     // No timestamps at all: wake rather than hold with nothing to count from.
     assert.equal(deriveNotifyState(shell({ latestRunCompletedAt: null }), done)?.status, "stalled");
@@ -63,7 +69,7 @@ describe("watcher: stalled wake", () => {
     await core.evaluate();
     await flush();
     assert.equal(posts.length, 0, "held");
-    assert.ok(logs.some((l) => l.event === "hold-delegated-task" && l.stallMin === 20));
+    assert.ok(logs.some((l) => l.event === "hold-pending-work" && l.stallMin === 20));
     assert.equal(timers.length, 1, "a re-check is scheduled for the deadline");
     await tick(18 * MIN);
     assert.equal(posts.length, 0);
