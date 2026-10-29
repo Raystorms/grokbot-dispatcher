@@ -190,13 +190,12 @@ describe("session registry", () => {
     });
   });
 
-  it("drops a stopped session a month after it stopped", async () => {
+  it("keeps a stopped session however long ago it stopped (no session retires on a timer)", async () => {
     await withHome(newHome(), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "stopped" });
-      updateSessions(() => {}, { now: () => Date.now() + 29 * 24 * 3600_000 });
-      assert.ok(findSession(THREAD));
       updateSessions(() => {}, { now: () => Date.now() + 31 * 24 * 3600_000 });
-      assert.equal(findSession(THREAD), null);
+      updateSessions(() => {}, { now: () => Date.now() + 400 * 24 * 3600_000 });
+      assert.ok(findSession(THREAD));
     });
   });
 });
