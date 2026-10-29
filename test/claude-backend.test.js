@@ -14,15 +14,14 @@ import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
 import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
 import { launchSession, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
 import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
-import { reconcileEvents } from "../lib/backend/claude/reconcile.js";
+import { createClaudeStream, reconcileEvents } from "../lib/backend/claude/reconcile.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
 import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
 import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
-import { findSession, recordSession } from "../lib/state/session-registry.js";
+import { findSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { readSentLog, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
-import { promptDigest } from "../lib/sessions/hook-events.js";
-import { HOOK_EVENTS } from "../lib/sessions/hook-events.js";
+import { HOOK_EVENTS, claimHookEvents, promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 
 const FIX = fileURLToPath(new URL("./fixtures/claude-2.1.312/", import.meta.url));
 const fixture = (name) => readFileSync(path.join(FIX, name), "utf8");
@@ -170,7 +169,7 @@ describe("the session's transcript", () => {
       const file = transcriptPath({ sessionId: CLAUDE_SESSION_UUID, cwd: worktree });
       const lines = readFileSync(file, "utf8").trim().split("\n");
       const last = JSON.parse(lines.filter((l) => l.includes('"type":"user"') && l.includes("BRANCH-B"))[0]);
-      const leaked = { ...last, uuid: "uuid-9001", parentUuid: JSON.parse(lines.filter((l) => l.includes('"text":"BRANCH-B"'))[0]).uuid, message: { role: "user", content: "use key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA now" } };
+      const leaked = { ...last, uuid: "uuid-9001", parentUuid: JSON.parse(lines.filter((l) => l.includes('"text":"BRANCH-B"'))[0]).uuid, message: { role: "user", content: `use key sk-ant-api03-${"A".repeat(40)} now` } };
       // A huge line before the session's lines, half cut by the tail read, and junk among them.
       const padded = `${"x".repeat(TRANSCRIPT_TAIL_MAX)}\n${lines.join("\n")}\nnot json\n{"type":"brand-new-kind","uuid":"u"}\n${JSON.stringify(leaked)}\n`;
       writeFileSync(file, padded);
@@ -312,13 +311,30 @@ describe("a follow-up", () => {
     });
   });
 
-  it("stops and removes a copy the CLI started instead, and says nothing was sent", async () => {
+  it("stops and removes a copy the CLI started instead, says nothing was sent, and takes the prompt's id back", async () => {
     await inHome({}, async ({ worktree }) => {
       recorded(worktree, { state: "stopped" });
-      const { calls, deps } = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null }, copy: true });
-      await assert.rejects(sendPrompt(BOT, THREAD, "Next", {}, deps), /started a copy \(c0a70001\)/);
-      assert.deepEqual(calls.slice(1).map((c) => c.args), [["stop", "c0a70001"], ["rm", "c0a70001"]]);
+      const cli = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null }, copy: true });
+      // As `send` does: the id goes into the sent log before anything is run.
+      const record = { beforeDispatch: (id) => recordSentMessage(BOT, THREAD, id) };
+      await assert.rejects(sendPrompt(BOT, THREAD, "Next", record, cli.deps), /started a copy \(c0a70001\)/);
+      assert.deepEqual(cli.calls.slice(1).map((c) => c.args), [["stop", "c0a70001"], ["rm", "c0a70001"]]);
       assert.ok(CLAUDE_COPY_UUID.startsWith("c0a70001"));
+      assert.deepEqual(readSentLog(BOT).threads[THREAD].messages, []);
+      // The retry is the session's first "Next", so a "Next" the user types later is the second: not the bot's.
+      cli.state.copy = false;
+      assert.equal((await sendPrompt(BOT, THREAD, "Next", record, cli.deps)).messageId, promptDigest("Next"));
+    });
+  });
+
+  it("takes the prompt's id back when the CLI refuses the resume", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "stopped" });
+      const cli = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null } });
+      const run = cli.deps.run;
+      cli.deps.run = async (args, opts) => (args[0] === "--resume" ? { code: 1, stdout: "", stderr: "Error: session busy elsewhere", timedOut: false } : run(args, opts));
+      await assert.rejects(sendPrompt(BOT, THREAD, "Next", { beforeDispatch: (id) => recordSentMessage(BOT, THREAD, id) }, cli.deps), /failed \(exit 1\)/);
+      assert.deepEqual(readSentLog(BOT).threads[THREAD].messages, []);
     });
   });
 });
@@ -367,6 +383,22 @@ describe("stop, wait and read", () => {
     });
   });
 
+  it("read knows the bot's prompt by its text as sent, also when a secret in it is redacted for the view", async () => {
+    await inHome({}, ({ worktree }) => {
+      const rec = recorded(worktree, { state: "idle" });
+      const file = transcriptPath({ sessionId: CLAUDE_SESSION_UUID, cwd: worktree });
+      const lines = readFileSync(file, "utf8").trim().split("\n");
+      const leaf = JSON.parse(lines.filter((l) => l.includes('"text":"BRANCH-B"'))[0]);
+      const prompt = `Deploy with api_key=sk-${"q".repeat(40)} now`;
+      const user = { ...JSON.parse(lines.find((l) => l.includes('"type":"user"'))), uuid: "uuid-9100", parentUuid: leaf.uuid, message: { role: "user", content: prompt } };
+      writeFileSync(file, `${lines.join("\n")}\n${JSON.stringify(user)}\n`);
+      recordSentMessage(BOT, THREAD, promptDigest(prompt));
+      const { view } = buildSessionReadView(rec, null, { last: 1, sent: sentByThread(THREAD) });
+      assert.equal(view.items[0].from, BOT);
+      assert.doesNotMatch(view.items[0].text, /sk-q{20}/);
+    });
+  });
+
   it("read falls back to the last message the hooks reported when the transcript can't be read", async () => {
     await inHome({ transcript: false }, ({ worktree }) => {
       const rec = { ...recorded(worktree, { state: "idle" }), activity: { runStatus: "completed", messages: [{ runId: `${THREAD}:turn:1`, text: "All green.", at: T0 }] } };
@@ -397,6 +429,49 @@ describe("what claude agents shows that the hooks didn't", () => {
     assert.deepEqual(reconcileEvents([], { now: Date.parse(T0) + 5_000, sessions: [rec({})] }), []);
     const idleDone = rec({ state: "idle", activity: { turn: 3, runStatus: "completed" } });
     assert.deepEqual(reconcileEvents([{ sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 1 }], { now: later, sessions: [idleDone] }), []);
+  });
+});
+
+describe("the watcher's claude agents check", () => {
+  it("writes nothing when a hook fired while claude agents was being asked", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree);
+      updateSessions((sessions) => {
+        sessions[THREAD].activity = { turn: 1, runStatus: "running", runStartedAt: T0 };
+      });
+      const timers = [];
+      const fakeTimers = { setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
+      // While the (slow) listing runs, the turn's Stop hook lands; the listing then says the process is idle.
+      const listAgents = async () => {
+        writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "Done." });
+        return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 }];
+      };
+      const logs = [];
+      const stream = createClaudeStream({ onValues: () => {}, log: (event) => logs.push(event), timers: fakeTimers, reconcileMs: 15_000, now: () => Date.now() + 60_000, listAgents });
+      stream.start();
+      await timers.find((t) => t.ms === 15_000).fn();
+      stream.stop();
+      assert.deepEqual(claimHookEvents("claude").events.map((e) => [e.event, e.message ?? null]), [["turn-ended", "Done."]], "only the hook's own event");
+      assert.equal(logs.includes("session-reconciled"), false);
+    });
+  });
+
+  it("ends the turn when the listing still shows the process idle and nothing else came", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree);
+      updateSessions((sessions) => {
+        sessions[THREAD].activity = { turn: 1, runStatus: "running", runStartedAt: "2030-01-01T00:00:00.000Z" };
+      });
+      const timers = [];
+      const fakeTimers = { setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
+      const listAgents = async () => [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 }];
+      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, reconcileMs: 15_000, now: () => Date.now() + 60_000, listAgents });
+      stream.start();
+      await timers.find((t) => t.ms === 15_000).fn();
+      stream.stop();
+      // No reply of this turn's own in the transcript (all of it is older than the turn): none is made up.
+      assert.deepEqual(claimHookEvents("claude").events.map((e) => [e.event, e.message ?? null]), [["turn-ended", null]]);
+    });
   });
 });
 
