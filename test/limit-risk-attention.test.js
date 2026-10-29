@@ -180,7 +180,7 @@ describe("risk hint", () => {
     assert.deepEqual(approvalTexts(projection, projection.runtimeRequests[0]), ["Push the branch", "git push --force origin main"]);
     assert.deepEqual(approvalBlock({ projection, requestId: "req_1", kind: "command" }), {
       kind: "command",
-      detail: "Push the branch",
+      detail: "Push the branch | git push --force origin main",
       risk: "high",
       riskReasons: ["force push"],
       answerable: true,

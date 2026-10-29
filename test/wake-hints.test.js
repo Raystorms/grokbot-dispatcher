@@ -191,6 +191,31 @@ describe("wake hints: the result and request blocks", () => {
     assert.equal(approvalBlock({ projection: long, requestId: "req_1" }).truncated, true);
   });
 
+  it("keeps what each question option means, not only its label", () => {
+    const projection = {
+      turnItems: [{ type: "user_input_request", requestId: "q1", questions: [{ question: "Which deployment?", options: [{ label: "A", description: "Production" }, { label: "B", description: "Staging" }] }] }],
+    };
+    assert.deepEqual(questionBlock({ projection, requestId: "q1" }).questions[0].options, [
+      { label: "A", description: "Production" },
+      { label: "B", description: "Staging" },
+    ]);
+  });
+
+  it("shows the command an approval is about when its prompt is generic", () => {
+    const projection = {
+      runtimeRequests: [{ id: "req_1", kind: "command", status: "pending", nativeRequestRef: { nativeId: "toolu_1" } }],
+      turnItems: [
+        { type: "command_execution", nativeItemRef: { nativeId: "toolu_1" }, input: "rm -rf build" },
+        { type: "approval_request", requestId: "req_1", prompt: "Allow this command?" },
+      ],
+    };
+    const block = approvalBlock({ projection, requestId: "req_1" });
+    assert.equal(block.detail, "Allow this command? | rm -rf build");
+    assert.equal(sent({ status: "approval-pending", approval: block }).readNeeded, false);
+    const same = { ...projection, turnItems: [projection.turnItems[0], { type: "approval_request", requestId: "req_1", prompt: "Run rm -rf build" }] };
+    assert.equal(approvalBlock({ projection: same, requestId: "req_1" }).detail, "Run rm -rf build", "not repeated when the prompt says it");
+  });
+
   it("carries the questions a question wake asks, redacted and bounded", () => {
     const projection = {
       runtimeRequests: [{ id: "q1", kind: "user_input", status: "pending" }],
@@ -203,7 +228,7 @@ describe("wake hints: the result and request blocks", () => {
       ],
     };
     const block = questionBlock({ projection, requestId: "q1" });
-    assert.deepEqual(block.questions[0].options, ["main", "next"]);
+    assert.deepEqual(block.questions[0].options, [{ label: "main" }, { label: "next" }]);
     assert.equal(block.questions[0].id, "pick");
     assert.equal(block.questions[0].question.includes("abcdefghijklmnopqrstuvwxyz0123456789"), false, "no secret in the wake");
     assert.equal(block.partial, undefined);
@@ -221,7 +246,7 @@ describe("wake hints: the result and request blocks", () => {
     await t.show(done(R(1), 0, { status: "running", activeRunId: R(1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: at(0) } }));
     assert.equal(t.posts.length, 1);
     const wake = sent(t.posts[0]);
-    assert.deepEqual(wake.question.questions, [{ id: "go", question: "Merge now?", options: ["yes", "no"] }]);
+    assert.deepEqual(wake.question.questions, [{ id: "go", question: "Merge now?", options: [{ label: "yes" }, { label: "no" }] }]);
     assert.equal(wake.readNeeded, false);
     assert.equal(wake.next, "question: answer");
   });
@@ -349,6 +374,26 @@ describe("approvals only the user can answer", () => {
       await t.show(waiting());
     }
     assert.equal(t.posts.length, 1, "not re-sent, even under resend: all");
+  });
+
+  it("is not re-sent when it comes back as the thread's state after another request (a duplicate record)", async () => {
+    const t = setup({
+      projection: () => ({
+        runtimeRequests: [{ id: "req_1", kind: "command", status: "pending", responseCapability: { type: "not_resumable" } }],
+        turnItems: [{ type: "approval_request", requestId: "req_1", prompt: "npm install left-pad" }],
+      }),
+      wake: { wakePolicy: "all" },
+    });
+    await t.show(waiting("req_1"));
+    assert.equal(t.posts[0].approval.needs, "user");
+    await t.show(waiting("req_2"));
+    await t.show(waiting("req_1"));
+    assert.equal(t.state.threads.a.outcome, "duplicate");
+    for (let i = 0; i < 3; i++) {
+      t.clock.now += RESEND_FIRST_MS + RESEND_EVERY_MS;
+      await t.show(waiting("req_1"));
+    }
+    assert.deepEqual(t.posts.map((p) => p.resend), [undefined, undefined], "req_1 once and req_2 once, no re-send of req_1");
   });
 
   it("one the bot can answer is still re-sent while unread", async () => {
