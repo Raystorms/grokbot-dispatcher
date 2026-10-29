@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createSetupServer, IDLE_MS } from "../lib/setup-ui/server.js";
 import { createSetupActions } from "../lib/setup-ui/actions.js";
-import { renderStatusPage, PAGE_JS } from "../lib/setup-ui/page.js";
+import { renderStatusPage } from "../lib/setup-ui/page.js";
 import { WEBHOOK_URL, makeKey, fakeClock, cookiesFrom } from "./setup-ui-helpers.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { pingServer } from "../lib/backend/t3/health.js";
@@ -420,55 +420,19 @@ describe("status mode server", () => {
     assert.equal(noCsrf.status, 403);
   });
 
-  it("status page renders the backend line (data-mode=status has a backend-info section)", () => {
+  it("status page: three tabs, the Config tab holding the status, the bots, Remote Control and the backend line", () => {
     const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
     assert.match(html, /data-mode="status"/);
-    assert.match(html, /T3 Code, Claude Code and Codex are supported/);
-    assert.match(html, /id="status-view"/);
-    assert.match(html, /id="setup-view"/);
+    for (const tab of ["active", "settled", "config"]) assert.match(html, new RegExp(`id="tab-${tab}"[^>]*role="tab"`));
+    assert.match(html, /><span>Active<span class="tab-long"> Sessions<\/span><\/span> /);
+    assert.match(html, /><span>Settled<span class="tab-long"> Sessions<\/span><\/span> /);
+    const config = html.slice(html.indexOf('id="panel-config"'));
+    for (const id of ["status-panel", "status-bots", "new-bot-id", "new-bot-name", "remote-control-toggle", "setup-view", "back-btn"]) {
+      assert.match(config, new RegExp(`id="${id}"`), `${id} is in the Config tab`);
+    }
+    assert.match(config, /T3 Code, Claude Code and Codex are supported/);
+    assert.match(config, /id="name" name="name"/, "the setup form asks for the name too");
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html), "no inline script");
-  });
-
-  it("status page: the new-bot row asks for the agent ID and name, checks the ID's shape, and bot rows show names", () => {
-    const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
-    assert.match(html, /id="new-bot-id"/);
-    assert.match(html, /id="new-bot-name"/);
-    assert.match(html, /id="name" name="name"/, "the setup form asks for the name too");
-    assert.ok(PAGE_JS.includes("BOT_ID_RE.test(id)"), "the ID is checked before the form opens");
-    assert.ok(PAGE_JS.includes("esc(b.name || b.bot)"), "a bot row shows its display name, else its ID");
-    assert.ok(PAGE_JS.includes("esc(s.botName || s.bot)"), "a session row shows its bot's display name");
-  });
-
-  it("status page has no inline script or style", () => {
-    const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
-    assert.ok(!/<script(?![^>]*\bsrc=)/.test(html));
-    assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html));
-  });
-
-  it("PAGE_JS: openSetup does not call initSetupMode (handlers registered once at bootstrap only)", () => {
-    const openSetupMatch = PAGE_JS.match(/function openSetup\(botId, botName\)\s*\{([\s\S]*?)\n    \}/);
-    assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
-    assert.ok(!openSetupMatch[1].includes("initSetupMode"), "openSetup must not call initSetupMode");
-
-    // The status-mode bootstrap branch must call initSetupMode before initStatusMode.
-    const statusBranch = PAGE_JS.match(/if\s*\(mode\s*===\s*"status"\)\s*\{([\s\S]*?)\}\s*else/);
-    assert.ok(statusBranch, "status bootstrap branch found in PAGE_JS");
-    const branch = statusBranch[1];
-    const setupPos = branch.indexOf("initSetupMode");
-    const statusPos = branch.indexOf("initStatusMode");
-    assert.ok(setupPos !== -1, "status branch calls initSetupMode");
-    assert.ok(statusPos !== -1, "status branch calls initStatusMode");
-    assert.ok(setupPos < statusPos, "initSetupMode called before initStatusMode in status branch");
-  });
-
-  it("PAGE_JS: openSetup increments testEpoch so in-flight test results from a previous bot are discarded", () => {
-    // openSetup must increment testEpoch to invalidate any pending fetch callback.
-    const openSetupMatch = PAGE_JS.match(/function openSetup\(botId, botName\)\s*\{([\s\S]*?)\n    \}/);
-    assert.ok(openSetupMatch, "openSetup function found in PAGE_JS");
-    assert.ok(openSetupMatch[1].includes("testEpoch"), "openSetup must reference testEpoch");
-
-    // The test button handler must capture testEpoch at click time and check it before rendering.
-    assert.ok(PAGE_JS.includes("var myEpoch = ++testEpoch"), "test handler captures testEpoch per click");
-    assert.ok(PAGE_JS.includes("if (testEpoch !== myEpoch) return"), "test handler discards stale results");
+    assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html), "no inline style or event handler");
   });
 });

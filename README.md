@@ -77,7 +77,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments. Files are checked first, so a bad file fails the command before any message goes out.
 
 **Watching sessions**
-- Nothing a bot runs is hidden. `sessions` lists every thread or session your bots are running, on any backend, with its status and the exact command to open it live; the same list is in the local setup page's Sessions section, with a copy button for each command.
+- Nothing a bot runs is hidden. `sessions` lists every thread or session your bots are running, on any backend, with its status and the exact command to open it live; the local setup page shows every bot's threads in **Active Sessions** and **Settled Sessions** tabs, with one search box (title, thread ID, branch, PR, bot), a **Copy thread ID** button on each row and a copy button for each open command; its **Config** tab holds the webhooks and settings.
 - Every thread a bot started is kept in one thread store, Active or Settled (done; kept for good so a bot can reuse it, and never polled). `store --search <text>` finds one by title, id, branch, PR or bot, and `store --check` counts them per bot and backend. The first command after an update moves the threads older versions kept into it, with a backup (see [the thread store](docs/reference.md#the-thread-store-store---check)).
 - See [Backends](#backends) for how to watch, read and take over a session on each one.
 
@@ -93,10 +93,10 @@ Every backend runs threads or sessions that CLI already shows you, not a run of 
 | Backend | Status |
 |---------|--------|
 | [T3 Code](https://github.com/pingdotgg/t3code) | Supported. Threads show in T3's own sidebar; open one there to watch it live, read its history or take over. |
-| [Claude Code](https://code.claude.com/docs/en/agent-view) | Preview: each thread is one of Claude Code's own background sessions. `claude agents` lists every session a bot is running, and `claude attach <id>` opens one live in a terminal, history included, where you can type, answer an approval or take it over (`←` or Ctrl+Z leaves it running). The Claude apps and claude.ai/code show a bot's session only with **Remote Control** on (a checkbox on the local setup page; off by default). See the [reference](docs/reference.md#claude-code-backend). |
+| [Claude Code](https://code.claude.com/docs/en/agent-view) | Preview: each thread is one of Claude Code's own background sessions. `claude agents` lists every session a bot is running, and `claude attach <id>` opens one live in a terminal, history included, where you can type, answer an approval or take it over (`←` or Ctrl+Z leaves it running). The Claude apps and claude.ai/code show a bot's session only with **Remote Control** on (a checkbox in the local setup page's Config tab; off by default). See the [reference](docs/reference.md#claude-code-backend). |
 | Codex | Preview: macOS and Linux only, on your own Codex CLI. Each launch prints the exact command to watch that thread live — `codex resume --remote unix:// <id>` — which opens it next to the bot with its history, lets you type into it and take it over. The ChatGPT app's Codex section lists a bot's thread after the app restarts; its app link (`codex://threads/<id>`, "Open in app" on the setup page) opens it at once. To continue a thread in the app, have the bot `takeover` it first: that lets the Codex daemon go of it, which the app needs (otherwise it says the thread is open in another app until the daemon lets go, 30 minutes after the bot's last turn). See [how it works](docs/reference.md#in-the-chatgpt-app). |
 
-`grokbot-dispatcher sessions` lists every thread or session across every backend an install has, with the open command for each (and, for Codex, the ChatGPT app link); the same list, with copy buttons, is on the local setup page.
+`grokbot-dispatcher sessions` lists every thread or session across every backend an install has, with the open command for each (and, for Codex, the ChatGPT app link); the same threads, with their status, a search and copy buttons, are on the local setup page's Active Sessions and Settled Sessions tabs.
 
 ## Install
 
