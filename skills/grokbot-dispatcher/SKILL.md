@@ -31,7 +31,7 @@ T3 Code is the default; nothing below changes for it. A bot can also run its thr
 
 ## Watching sessions
 
-`sessions --bot <your-id>` lists every thread or session you're running, on every backend, with its status and the exact `open` command to watch it live (`claude attach <id>`, `cd <worktree> && codex resume --remote unix:// <id>`; T3 has none of its own, so find the thread by its title in the T3 app), and `appLink` where the backend's app has one (Codex: `codex://threads/<id>` opens it in the ChatGPT app). Claude sessions show in the Claude apps and at claude.ai/code only with Remote Control on. The same list, with copy buttons, is on the user's local setup page. Point the user there whenever they ask what you're running or how to watch or join one.
+`sessions --bot <your-id>` lists every thread or session you're running, on every backend, with its status and the exact `open` command to watch it live (`claude attach <id>`, `cd <worktree> && codex resume --remote unix:// <id>`; T3 has none of its own, so find the thread by its title in the T3 app), and `appLink` where the backend's app has one (Codex: `codex://threads/<id>` opens it in the ChatGPT app). Claude sessions show in the Claude apps and at claude.ai/code only with Remote Control on. The user's local setup page (`setup ui --open`) shows the same threads, every bot's, in Active Sessions and Settled Sessions tabs with a search and a Copy thread ID button per row: when the user pastes you a thread ID from there, it is the exact one `read`, `send` and `settle` take. Point the user there whenever they ask what you're running or how to watch or join one.
 
 ## One-time setup
 Done once per bot, as described in `<install-path>/BOT_SETUP.md`:

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CAPABILITIES, registerBackend } from "../lib/backend/index.js";
-import { listSessionOverview, sessionOverviewStatus } from "../lib/sessions/overview.js";
+import { lastRunStatus, listSessionOverview, sessionOverviewStatus } from "../lib/sessions/overview.js";
 import { run as runSessions } from "../lib/cli/commands/sessions.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { withHome } from "./cli-env.js";
@@ -81,6 +81,20 @@ describe("sessionOverviewStatus", () => {
   });
 });
 
+describe("lastRunStatus", () => {
+  it("how an idle thread's last run ended: its end status, or limit for a usage-limit stop", () => {
+    assert.equal(lastRunStatus({ status: "completed", latestRunId: "r1" }), "completed");
+    assert.equal(lastRunStatus({ status: "failed", latestRunId: "r1" }), "failed");
+    assert.equal(lastRunStatus({ status: "failed", lastErrorClass: "usage_limit", latestRunId: "r1" }), "limit");
+    assert.equal(lastRunStatus({ status: "interrupted" }), "interrupted");
+  });
+  it("no ended run, or no live thread: null", () => {
+    assert.equal(lastRunStatus({ status: "idle" }), null);
+    assert.equal(lastRunStatus({ status: "running" }), null);
+    assert.equal(lastRunStatus(null), null);
+  });
+});
+
 describe("listSessionOverview", () => {
   it("merges a bot's logged thread with its backend's live state and the exact open command, under its display name", async () => {
     const home = seedHome({
@@ -144,6 +158,35 @@ describe("listSessionOverview", () => {
         assert.equal(byId["fake-1"].open, "fakecli attach fake-1");
         assert.equal("appLink" in byId["fake-2"], false);
         assert.equal("appLink" in byId["fake-3"], false);
+      });
+    } finally {
+      remove();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("an idle thread's row says how its last run ended (runStatus); a running one has none", async () => {
+    const home = seedHome({
+      bots: { [BOT_ID]: BOT_ENTRY },
+      logs: { [BOT_ID]: [{ threadId: "fake-done", backend: "fakecli" }, { threadId: "fake-limit", backend: "fakecli" }, { threadId: "fake-run", backend: "fakecli" }] },
+    });
+    const remove = registerBackend(
+      fakeBackend("fakecli", {
+        snapshot: {
+          threads: [
+            { id: "fake-done", status: "completed", latestRunId: "r1" },
+            { id: "fake-limit", status: "failed", lastErrorClass: "usage_limit", latestRunId: "r2" },
+            { id: "fake-run", status: "running", activeRunId: "r3" },
+          ],
+          archivedThreads: [],
+        },
+      }),
+    );
+    try {
+      await withHome(home, async () => {
+        const { rows } = await listSessionOverview({});
+        const byId = Object.fromEntries(rows.map((r) => [r.threadId, [r.status, r.runStatus]]));
+        assert.deepEqual(byId, { "fake-done": ["idle", "completed"], "fake-limit": ["idle", "limit"], "fake-run": ["running", undefined] });
       });
     } finally {
       remove();

@@ -527,7 +527,8 @@ describe("thread store: the setup page's list", () => {
     settleThreads([{ threadId: CLAUDE_THREAD }], deps);
     const clock = fakeClock();
     const start = async (bot) => {
-      const actions = createSetupActions({ bot }, { configFile: path.join(deps.dir, "notify.json"), listThreads: (filter) => listThreads(filter, deps) });
+      // No backend is asked for live state here (setup-ui-page.test.js covers that merge).
+      const actions = createSetupActions({ bot }, { configFile: path.join(deps.dir, "notify.json"), dir: deps.dir, takeoverFile: path.join(deps.dir, "takeover.json"), readLiveThreads: async () => new Map() });
       const srv = createSetupServer({ bot, mode: bot ? "setup" : "status", actions }, { now: clock.now, timers: clock.timers });
       const info = await srv.start();
       const res = await fetch(info.url, { redirect: "manual" });
