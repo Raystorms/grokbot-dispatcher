@@ -58,9 +58,12 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Answer questions and approvals as separate commands, so answering a question can never approve something. Already-answered requests are detected and not answered twice.
 - Switch model between turns, compact, interrupt, stop, rename, fork, settle and archive.
 
+**Landing pull requests**
+- `merge --bot <id> --pr <n>` is the lead bot's one call to land a thread's PR: it runs a read-only gate (head pushed, up to date with the base, clean tree, privacy scan, the full test run, no leftover test processes, GitHub says mergeable), merges exactly the gated commit, settles the thread that owned the branch and fast-forwards the checkouts you name. `gate` and `sync` run those parts alone. Nothing deletes a branch or a worktree, and a thread can never merge its own PR. See [Landing a PR](docs/reference.md#landing-a-pr-gate-sync-merge).
+
 **Wake-ups through the watcher and webhooks**
 - The watcher posts to the bot's Grok Bot webhook routine when a thread completes, fails, is interrupted, asks a question, waits on an approval, hits a usage limit, or sits idle and unsettled for a day.
-- Each wake carries the turn's result (its final message, PR links, branch, diff size), the questions or approval waiting, and the usage left on each account. `readNeeded` says whether the bot still has to `read` the thread (and why), and `next` hints at what to do (`pr-ready: review and merge`, `question: answer`, …).
+- Each wake carries the turn's result (its whole final message, never the agent's thinking; PR links, branch, diff size), the questions or approval waiting, and the usage left on each account. `readNeeded` says whether the bot still has to `read` the thread (and why), and `next` hints at what to do (`pr-ready: review and merge`, `question: answer`, …).
 - A completed wake waits while work the turn waits on is still out (a delegated task, a background command the agent waits on, a pull-request watch for up to 10 minutes) or its background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
 - When you type into a bot's thread yourself, the bot is told once and its notifications pause until you hand the thread back.
 - A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself, a compaction the bot asked for, and a usage-limit stop or low-usage pause that resumes by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <id> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).

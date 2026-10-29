@@ -44,6 +44,8 @@ async function main() {
       ...(known ? { code: e.code } : {}),
       ...(known && typeof e.hint === "string" ? { hint: redactSecrets(e.hint) } : {}),
       ...(known && typeof e.worktreePath === "string" ? { worktreePath: e.worktreePath } : {}),
+      // A refusal's own fields (gate's checks, sync's holders), JSON the command built; never free text from elsewhere.
+      ...(known && e.details && typeof e.details === "object" && !Array.isArray(e.details) ? e.details : {}),
       ...prepared,
     });
   }
