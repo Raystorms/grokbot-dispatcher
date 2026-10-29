@@ -16,6 +16,7 @@ import { launchSession, sendPrompt, stopSession, validateModel, waitForTurn, ses
 import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
 import { createClaudeStream, reconcileEvents } from "../lib/backend/claude/reconcile.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
+import { applyHookEvent } from "../lib/sessions/session-feed.js";
 import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
 import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
@@ -327,6 +328,52 @@ describe("a follow-up", () => {
     });
   });
 
+  it("two sends of the same text go one after the other, so the one that got in keeps the session's number", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "stopped" });
+      const cli = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null }, copy: true });
+      const record = { beforeDispatch: (id) => recordSentMessage(BOT, THREAD, id) };
+      // The first one's resume wakes a copy (it fails); the second one's goes in.
+      const run = cli.deps.run;
+      let resumes = 0;
+      cli.deps.run = async (args, opts) => {
+        if (args[0] === "--resume" && ++resumes === 2) cli.state.copy = false;
+        if (args[0] === "--resume" && resumes === 1) await new Promise((r) => setTimeout(r, 30));
+        return run(args, opts);
+      };
+      const [a, b] = await Promise.allSettled([sendPrompt(BOT, THREAD, "Go", record, cli.deps), sendPrompt(BOT, THREAD, "Go", record, cli.deps)]);
+      assert.equal(a.status, "rejected");
+      assert.equal(b.value.messageId, promptDigest("Go"), "the session's first \"Go\"");
+      assert.deepEqual(readSentLog(BOT).threads[THREAD].messages, [promptDigest("Go")]);
+    });
+  });
+
+  it("keeps the prompt's id when the CLI was ended by a signal (the prompt may be in), and takes it back when it can't start", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "stopped" });
+      const cli = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null } });
+      const record = { beforeDispatch: (id) => recordSentMessage(BOT, THREAD, id) };
+      cli.deps.run = async () => ({ code: null, stdout: "", stderr: "", timedOut: false });
+      await assert.rejects(sendPrompt(BOT, THREAD, "Signal", record, cli.deps));
+      assert.deepEqual(readSentLog(BOT).threads[THREAD].messages, [promptDigest("Signal")]);
+      cli.deps.run = async () => {
+        throw Object.assign(new Error("spawn failed"), { code: "not-installed" });
+      };
+      await assert.rejects(sendPrompt(BOT, THREAD, "Spawn", record, cli.deps), /spawn failed/);
+      assert.deepEqual(readSentLog(BOT).threads[THREAD].messages, [promptDigest("Signal")]);
+    });
+  });
+
+  it("sends nothing into a session whose folder is gone", async () => {
+    await inHome({}, async ({ home }) => {
+      recorded(path.join(home, "work", "gone"), { state: "stopped" });
+      const cli = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", state: "stopped", pid: null } });
+      const ids = [];
+      await assert.rejects(sendPrompt(BOT, THREAD, "Next", { beforeDispatch: (id) => ids.push(id) }, cli.deps), /is gone/);
+      assert.deepEqual([cli.calls, ids], [[], []]);
+    });
+  });
+
   it("takes the prompt's id back when the CLI refuses the resume", async () => {
     await inHome({}, async ({ worktree }) => {
       recorded(worktree, { state: "stopped" });
@@ -399,6 +446,27 @@ describe("stop, wait and read", () => {
     });
   });
 
+  it("read numbers a prompt as the session does, also when its earlier ones are not in the transcript read", async () => {
+    await inHome({}, ({ worktree }) => {
+      // The bot sent "Reply with exactly: PONG-1" twice: once before what the transcript holds (cut off by the tail
+      // read, or rewound away), then again; the session counted both.
+      const digest = promptDigest("Reply with exactly: PONG-1");
+      updateSessions((sessions, nowIso) => {
+        sessions[THREAD] = { threadId: THREAD, bot: BOT, backend: "claude", sessionId: CLAUDE_SESSION_UUID, worktree, state: "idle", stateAt: nowIso };
+      });
+      const prompt = { id: "p1", event: "prompt-submitted", at: T0, promptId: digest };
+      let rec = findSession(THREAD);
+      rec = applyHookEvent(applyHookEvent(rec, prompt), { ...prompt, id: "p2" });
+      recordSentMessage(BOT, THREAD, digest);
+      // Only the first is the bot's in this test: the one the transcript shows is the session's second.
+      const { view } = buildSessionReadView(rec, null, { all: true, sent: sentByThread(THREAD) });
+      assert.equal(view.items.find((i) => i.text === "Reply with exactly: PONG-1").from, "user");
+      recordSentMessage(BOT, THREAD, `${digest}#2`);
+      const again = buildSessionReadView(rec, null, { all: true, sent: sentByThread(THREAD) });
+      assert.equal(again.view.items.find((i) => i.text === "Reply with exactly: PONG-1").from, BOT);
+    });
+  });
+
   it("read falls back to the last message the hooks reported when the transcript can't be read", async () => {
     await inHome({ transcript: false }, ({ worktree }) => {
       const rec = { ...recorded(worktree, { state: "idle" }), activity: { runStatus: "completed", messages: [{ runId: `${THREAD}:turn:1`, text: "All green.", at: T0 }] } };
@@ -453,6 +521,30 @@ describe("the watcher's claude agents check", () => {
       stream.stop();
       assert.deepEqual(claimHookEvents("claude").events.map((e) => [e.event, e.message ?? null]), [["turn-ended", "Done."]], "only the hook's own event");
       assert.equal(logs.includes("session-reconciled"), false);
+    });
+  });
+
+  it("writes nothing when a hook was applied while claude agents was being asked (an older listing)", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree);
+      updateSessions((sessions) => {
+        sessions[THREAD].activity = { turn: 1, runStatus: "running", runStartedAt: T0 };
+      });
+      const timers = [];
+      const fakeTimers = { setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
+      // The listing was taken while idle; meanwhile the turn ended and the bot's next prompt started a new one, and
+      // the stream already applied both (the inbox is empty again when the listing returns).
+      const listAgents = async () => {
+        updateSessions((sessions, nowIso) => {
+          sessions[THREAD].activity = { ...sessions[THREAD].activity, turn: 2, runStatus: "running", runStartedAt: nowIso };
+        });
+        return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 }];
+      };
+      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, reconcileMs: 15_000, now: () => Date.now() + 60_000, listAgents });
+      stream.start();
+      await timers.find((t) => t.ms === 15_000).fn();
+      stream.stop();
+      assert.deepEqual(claimHookEvents("claude").events, []);
     });
   });
 
