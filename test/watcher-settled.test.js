@@ -31,7 +31,7 @@ const shell = (id, o = {}) => ({
 });
 
 /** A core on a fake clock with its Settled section in memory; `writes` counts the section's writes. */
-function setup({ tracked = ["a"], state: given, settled: givenSettled } = {}) {
+function setup({ tracked = ["a"], state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {} } = {}) {
   const clock = { now: DONE_MS + 10_000 };
   const posts = [];
   const logs = [];
@@ -43,8 +43,11 @@ function setup({ tracked = ["a"], state: given, settled: givenSettled } = {}) {
     wakeDefaults: { wakePolicy: "all" },
     state,
     settled,
-    persistSettled: () => writes.settled++,
-    persist: () => {},
+    persistSettled: () => {
+      writes.settled++;
+      onPersistSettled(settled);
+    },
+    persist: () => onPersist(state),
     readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
     post: async (_e, payload) => {
@@ -148,6 +151,51 @@ describe("the Settled section", () => {
     await s.pass();
     assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
     assert.equal(s.settled.threads.a.record.key, "completed:run_a_1");
+  });
+});
+
+describe("the Settled section across a restart", () => {
+  it("a settled thread whose next turn ended while no watcher ran still gets that turn's final wake", async () => {
+    // Run 1's wake went out and the thread settled (moved); while no watcher ran, it was reused for run 2, which ended
+    // after the last watcher last heard from T3, and settled again.
+    const state = { createdAt: "2026-10-21T07:00:00.000Z", lastSeenAt: at(HOUR), threads: {} };
+    const settled = { threads: { a: { bot: "CoreBot", settledAt: at(MIN), record: { bot: "CoreBot", key: "completed:run_a_1", status: "completed", at: T_DONE, outcome: "notified" } } } };
+    const s = setup({ state, settled });
+    s.clock.now = DONE_MS + 3 * HOUR;
+    s.core.applyHttpSnapshot({ threads: [shell("a", { latestRunId: "run_a_2", latestRunStartedAt: at(2 * HOUR), latestRunCompletedAt: at(2 * HOUR + MIN), settledAt: at(2 * HOUR + 2 * MIN) })] });
+    await s.pass();
+    await s.pass();
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+    assert.equal(s.settled.threads.a.record.key, "completed:run_a_2", "decided, it went back with that wake");
+    assert.ok(s.logs.some((l) => l.event === "thread-final-owed"));
+  });
+
+  it("a wake record moving either way is always in one of the two files", async () => {
+    const files = { state: {}, settled: {} };
+    const check = () => {
+      const has = Boolean(files.state.a) || Boolean(files.settled.a?.record);
+      assert.ok(has, "a crash now would lose the record");
+    };
+    const s = setup({
+      onPersist: (state) => {
+        files.state = structuredClone(state.threads);
+        check();
+      },
+      onPersistSettled: (settled) => {
+        files.settled = structuredClone(settled.threads);
+        check();
+      },
+    });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    s.core.flushPersist();
+    assert.ok(files.settled.a && !files.state.a);
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.flushPersist();
+    assert.ok(files.state.a && !files.settled.a);
   });
 });
 

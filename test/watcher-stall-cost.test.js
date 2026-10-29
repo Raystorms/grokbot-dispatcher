@@ -149,6 +149,21 @@ describe("worktree signals (lib/worktree/signals.js)", () => {
     assert.equal(calls.lsof, 2, "scanned again once the table is old");
   });
 
+  it("a dirty worktree whose process scan failed can't tell (null), so it isn't kept as clean", async () => {
+    const lsofFails = fakeExec({ dirty: new Set([WT("th_1")]) });
+    const failing = async (cmd, args) => {
+      if (cmd === "lsof") throw new Error("lsof timed out");
+      return lsofFails.exec(cmd, args);
+    };
+    assert.equal(await createWorktreeSignals({ exec: failing, platform: "darwin", cwdTable: () => readCwdTable({ exec: failing }) })({ worktreePath: WT("th_1") }), null);
+    const psFails = fakeExec({ dirty: new Set([WT("th_1")]), procs: new Map([[42, WT("th_1")]]) });
+    const noPs = async (cmd, args) => {
+      if (cmd === "ps") throw new Error("ps failed");
+      return psFails.exec(cmd, args);
+    };
+    assert.equal(await createWorktreeSignals({ exec: noPs, platform: "darwin", cwdTable: () => readCwdTable({ exec: noPs }) })({ worktreePath: WT("th_1") }), null);
+  });
+
   it("the backend's own processes are filtered out", async () => {
     const { exec } = fakeExec({ dirty: new Set([WT("th_1")]), procs: new Map([[42, WT("th_1")], [43, WT("th_1")]]) });
     const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: () => readCwdTable({ exec }), filter: async (ps) => ps.filter((p) => p.pid !== 42) });
