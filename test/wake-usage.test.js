@@ -8,13 +8,13 @@ import {
   buildUsageBlock,
   createUsageReader,
   providerKey,
-  readUsageAccounts,
   threadInstanceId,
   USAGE_MAX_BYTES,
   USAGE_MAX_INSTANCES,
   USAGE_MAX_WINDOWS,
 } from "../lib/wake/usage.js";
-import { summarizeProvider } from "../lib/usage/read.js";
+// The accounts come from T3's provider caches, as the t3 backend's wake reader reads them.
+import { readUsageAccounts, usageAccount } from "../lib/backend/t3/usage.js";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 
 const NOW = Date.parse("2026-10-24T00:00:00.000Z");
@@ -57,7 +57,7 @@ const CODEX = cacheFile({
 });
 const UNSUPPORTED = cacheFile({ instanceId: "claudeAgent_personal", driver: "claudeAgent", unavailable: { reason: "unsupported" } });
 
-const accountsOf = (...files) => files.map((f) => summarizeProvider(f, f.instanceId));
+const accountsOf = (...files) => files.map((f) => usageAccount(f, f.instanceId));
 
 describe("wake usage block", () => {
   it("keys instances by provider with percent left and ISO 8601 UTC resets, and points at the thread's own", () => {
@@ -67,7 +67,7 @@ describe("wake usage block", () => {
     assert.deepEqual(block.claude.claudeAgent, {
       name: "Claude",
       email: "me@example.com",
-      checkedAt: null,
+      checkedAt: "2026-10-23T23:59:00.000Z",
       minPercentLeft: 38,
       windows: [
         { id: "five_hour", label: "Session", kind: "session", percentLeft: 48, resetsAt: FUTURE },
@@ -166,13 +166,26 @@ describe("wake usage block", () => {
     assert.deepEqual(entry.windows.map((w) => w.id), ["w0", "w1", "w2", "w4"], "kept in their original order");
   });
 
-  it("maps drivers to stable provider keys", () => {
-    assert.equal(providerKey("claudeAgent"), "claude");
-    assert.equal(providerKey("codex"), "codex");
+  it("maps T3 drivers to stable provider keys", () => {
+    const keyOf = (driver) => providerKey(usageAccount(cacheFile({ instanceId: "x", driver }), "x").provider);
+    assert.equal(keyOf("claudeAgent"), "claude");
+    assert.equal(keyOf("codex"), "codex");
+    assert.equal(keyOf("cur$sor"), "cursor");
+    assert.equal(keyOf(""), null);
+    assert.equal(keyOf(undefined), null);
+    assert.equal(keyOf("self"), null);
+  });
+
+  it("keys any backend's accounts by their provider, as a safe payload key", () => {
+    assert.equal(providerKey("claude"), "claude");
     assert.equal(providerKey("cur$sor"), "cursor");
-    assert.equal(providerKey(""), null);
-    assert.equal(providerKey(undefined), null);
-    assert.equal(providerKey("self"), null);
+    assert.equal(providerKey("more"), null, "never a field of the block");
+    const block = buildUsageBlock(
+      [{ instanceId: "main", provider: "claude", displayName: "Main", limitsAvailable: true, windows: [{ id: "5h", remainingPercent: 40, resetsAt: FUTURE }] }],
+      { instanceId: "main", nowMs: NOW },
+    );
+    assert.deepEqual(block.self, { instanceId: "main", provider: "claude" });
+    assert.equal(block.claude.main.minPercentLeft, 40);
   });
 
   it("finds the thread's instance on the shell thread, else its model selection, else the launch log", () => {
