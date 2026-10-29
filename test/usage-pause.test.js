@@ -363,6 +363,27 @@ describe("low-usage pause: the watcher", () => {
     assert.equal(t.posts[0].result.runId, "run_1", "the paused turn's result");
   });
 
+  it("under the act policy, drops an overdue pause wake when the thread resumed while its usage was read", async () => {
+    const usageGate = {};
+    const t = setup({ wakeDefaults: { wakePolicy: "act", settleSeconds: 0 }, failResume: true, usageGate });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS + NOTICE_GRACE_MS + 60_000 - t.now());
+    let open;
+    usageGate.promise = new Promise((r) => (open = r));
+    // Overdue: its delivery waits on the usage read.
+    await t.glance(ended("run_2", "completed", endMs + 30_000));
+    // Meanwhile the thread goes on (a follow-up started a turn).
+    await t.glance(running("run_3"));
+    open();
+    usageGate.promise = null;
+    await t.flush();
+    assert.deepEqual(t.posts, [], "no resumeMissed wake for a running thread");
+  });
+
   it("does not ask again for the same run after a pause was dropped", async () => {
     const t = setup();
     await t.show(running("run_1"));

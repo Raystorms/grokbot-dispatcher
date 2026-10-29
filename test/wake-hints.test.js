@@ -114,6 +114,12 @@ describe("wake hints: readNeeded and next", () => {
     assert.equal(wakeHints({ status: "completed", result: result(), foldedEnds: [...quiet, turn] }).readReason, READ_REASONS.folded);
   });
 
+  it("counts a folded turn as unread on a question or approval wake too", () => {
+    const turn = { status: "completed", runId: "r5", at: T1 };
+    assert.equal(wakeHints({ status: "question-pending", question: { questions: [{ question: "A or B?" }] }, foldedEnds: [turn] }).readReason, READ_REASONS.folded);
+    assert.equal(wakeHints({ status: "approval-pending", approval: { kind: "command", detail: "npm test" }, foldedEnds: [turn] }).readReason, READ_REASONS.folded);
+  });
+
   it("derives next from the state, never from the agent's text", () => {
     assert.equal(nextHint({ status: "limit", autoResume: true, resumeAt: "2026-10-21T13:00:00.000Z" }), "limit: wait until 2026-10-21T13:00:00.000Z");
     assert.equal(nextHint({ status: "limit", autoResume: false, resetAt: "2026-10-21T13:00:00.000Z" }), "limit: resume after 2026-10-21T13:00:00.000Z");
@@ -295,6 +301,23 @@ describe("wake folding: a limit stop T3 resumes by itself", () => {
     assert.equal(wake.resumeMissed, true);
     assert.equal(wake.next, "limit: auto-resume missed, resume the thread");
     assert.equal(t.state.threads.a.outcome, "notified");
+  });
+
+  it("goes out at once when its resume is turned off before the reset", async () => {
+    const t = setup({ projection });
+    await t.show(limited());
+    assert.equal(t.posts.length, 0);
+    t.clock.now += 30 * MIN;
+    // The recovery is turned off (the bot's `auto-resume --off`, or the user in T3).
+    await t.show(limited({ limitRecovery: { autoResume: false, runId: R(1), resetAt: RESET } }));
+    assert.equal(t.posts.length, 1);
+    const wake = sent(t.posts[0]);
+    assert.equal(wake.status, "limit");
+    assert.equal(wake.autoResume, false);
+    assert.equal(wake.resumeMissed, undefined);
+    assert.equal(wake.next, `limit: resume after ${RESET}`);
+    await t.show(limited({ limitRecovery: { autoResume: false, runId: R(1), resetAt: RESET } }));
+    assert.equal(t.posts.length, 1, "once");
   });
 
   it("wakes at once when nothing will resume it", async () => {
