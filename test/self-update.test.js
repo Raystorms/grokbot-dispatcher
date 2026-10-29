@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
 import { createSelfUpdater, HANDOFF_MAX_AGE_MS, spawnRestarter, takeUpdateHandoff, updateInstall } from "../lib/watcher/self-update.js";
+import { EventEmitter } from "node:events";
 import { readJsonSafe } from "../lib/json-store.js";
 
 const free = { holders: async () => ({ holders: [], warnings: [] }) };
@@ -29,11 +30,20 @@ function updater(r, extra = {}) {
   const written = [];
   const restarts = [];
   const logs = [];
+  const timers = [];
   const u = createSelfUpdater(
     { status, writeStatus: () => written.push(structuredClone(status.update)), log: (event, fields = {}) => logs.push({ event, ...fields }) },
-    { installDir: r.app, handoffFile, spawnRestart: () => (restarts.push(Date.now()), 4242), ...free, ...extra },
+    {
+      installDir: r.app,
+      handoffFile,
+      spawnRestart: async () => (restarts.push(Date.now()), 4242),
+      // The restart watchdog never fires on its own here (`timers` lets a test fire it).
+      later: (fn) => (timers.push(fn), null),
+      ...free,
+      ...extra,
+    },
   );
-  return { u, status, written, restarts, logs, handoffFile };
+  return { u, status, written, restarts, logs, timers, handoffFile };
 }
 
 describe("tray Update", () => {
@@ -149,7 +159,7 @@ describe("tray Update", () => {
     // The checkout's code is newer than the running watcher's from here on (runtime.js compares code stamps).
     const t = updater(r, {
       isStale: () => true,
-      spawnRestart: () => {
+      spawnRestart: async () => {
         throw new Error("spawn EACCES");
       },
     });
@@ -160,6 +170,37 @@ describe("tray Update", () => {
     // A later click tries the restart again: the checkout is up to date, but the running code is behind it.
     assert.equal((await t.u.run()).state, "failed");
     assert.equal(t.logs.filter((l) => l.event === "update-restart-failed").length, 2);
+  });
+});
+
+describe("tray Update: a restart that doesn't happen", () => {
+  it("a restarter that can't start (spawn's async error) ends as failed, and Update is offered again", async () => {
+    const r = makeRepos();
+    const landed = landOnMain(r);
+    // The real spawnRestarter, with a Node that isn't there: spawn reports ENOENT only through its error event.
+    const t = updater(r, { isStale: () => true, spawnRestart: () => spawnRestarter({ execPath: path.join(r.root, "no-such-node") }) });
+    const out = await t.u.run();
+    assert.equal(out.state, "failed");
+    assert.match(out.message, new RegExp(`^Updated to ${short(landed)}, but the restart failed: `));
+    assert.match(t.logs.find((l) => l.event === "update-restart-failed").error, /ENOENT/);
+    assert.equal(existsSync(t.handoffFile), false);
+    assert.equal((await t.u.run()).state, "failed", "not stuck as restarting: the next click runs");
+    assert.equal(t.logs.filter((l) => l.event === "update-start").length, 2);
+  });
+
+  it("a restarter that starts but never stops this watcher: after the timeout it is failed, and Update is offered again", async () => {
+    const r = makeRepos();
+    const landed = landOnMain(r);
+    const t = updater(r, { isStale: () => true });
+    assert.equal((await t.u.run()).state, "restarting");
+    assert.equal((await t.u.run()).state, "restarting", "busy while the restart may still come");
+    assert.equal(t.timers.length, 1);
+    t.timers[0]();
+    assert.equal(t.status.update.state, "failed");
+    assert.match(t.status.update.message, new RegExp(`^Updated to ${short(landed)}, but the restart failed: this watcher is still running`));
+    assert.equal(existsSync(t.handoffFile), false, "no stale note for a later watcher");
+    assert.equal((await t.u.run()).state, "restarting", "the next click tries again");
+    assert.equal(t.restarts.length, 2);
   });
 });
 
@@ -198,12 +239,11 @@ describe("after the restart", () => {
     }
   });
 
-  it("the restart runs `watch --restart` from this install's bin, detached", () => {
+  it("the restart runs `watch --restart` from this install's bin, detached", async () => {
     const calls = [];
-    const pid = spawnRestarter({
-      spawn: (cmd, args, opts) => (calls.push({ cmd, args, opts }), { pid: 77, on() {}, unref() {} }),
-    });
-    assert.equal(pid, 77);
+    const child = Object.assign(new EventEmitter(), { pid: 77, unref() {} });
+    const started = spawnRestarter({ spawn: (cmd, args, opts) => (calls.push({ cmd, args, opts }), setImmediate(() => child.emit("spawn")), child) });
+    assert.equal(await started, 77);
     assert.equal(calls[0].cmd, process.execPath);
     assert.match(calls[0].args[0], /bin[\\/]grokbot-dispatcher\.mjs$/);
     assert.deepEqual(calls[0].args.slice(1), ["watch", "--restart"]);

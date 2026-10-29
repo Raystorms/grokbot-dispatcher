@@ -719,7 +719,7 @@ On Windows and macOS the watcher shows a tray (menu bar) icon while it runs, so 
 | `restarting` | **Restarting on `<sha>`…**, greyed out, until the new watcher's tray replaces it |
 | `updated` / `restarted` | `Updated to <sha>` / `Restarted on <sha>`, shown by the new watcher (a note older than 10 minutes, or for another commit, is dropped) |
 | `refused` | why, e.g. `Not updated: uncommitted changes`, `Not updated: main has diverged from origin/main`, `Not updated: on <branch>, not main` (the full reason is in `watch.log`, `update-done`) |
-| `failed` | `Update failed: …`, or `Updated to <sha>, but the restart failed: …` |
+| `failed` | `Update failed: …`, or `Updated to <sha>, but the restart failed: …` (the restarter couldn't start, or this watcher is still running a minute after it did); Update is offered again, and restarts on the new code |
 
 A second click while one runs is ignored. A dry-run watcher has no tray, so no Update.
 
