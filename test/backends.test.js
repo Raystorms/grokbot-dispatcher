@@ -12,7 +12,6 @@ import {
   backendName,
   BACKEND_ENV,
   CAPABILITIES,
-  DEFAULT_BACKEND,
   knownBackends,
   openWorker,
   registerBackend,
@@ -20,6 +19,7 @@ import {
   supportedCapabilities,
   UnsupportedCapabilityError,
 } from "../lib/backend/index.js";
+import { DEFAULT_BACKEND } from "../lib/backend/default.js";
 import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
@@ -67,7 +67,7 @@ describe("backend contract", () => {
 
   it("refuses a group supported only in part, and an unknown group", () => {
     const partial = { name: "x", connect() {}, threads: { list() {}, get() {} } };
-    assert.throws(() => assertBackend(partial), /supports threads only in part \(missing snapshot, resolveId\)/);
+    assert.throws(() => assertBackend(partial), /supports threads only in part \(missing snapshot, resolveId, owns\)/);
     assert.throws(() => assertBackend({ name: "x", connect() {}, telepathy: {} }), /unknown capability group "telepathy"/);
   });
 
@@ -367,6 +367,8 @@ describe("the t3 backend through the contract (fake T3)", () => {
             projectId: "p",
             title: "grok · two",
             createdAt: "2026-10-01T00:00:00Z",
+            // The one field added since: the record's backend (an old record that names none is t3's).
+            backend: "t3",
             status: "completed",
             liveTitle: "grok · two",
             settled: false,
@@ -500,7 +502,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
 
   /** The CLI (bin and every file under lib/cli) and the watcher. */
   const commandFiles = () => {
-    const files = ["bin/grokbot-dispatcher.mjs", "lib/watcher/runtime.js", "lib/watcher/supervisor.js", "lib/watcher/logger.js"];
+    const files = ["bin/grokbot-dispatcher.mjs", "lib/watcher/runtime.js", "lib/watcher/lane.js", "lib/watcher/supervisor.js", "lib/watcher/logger.js"];
     const walk = (dir) => {
       for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
         const rel = `${dir}/${e.name}`;

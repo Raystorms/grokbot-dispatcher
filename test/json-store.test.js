@@ -211,7 +211,8 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     writeJsonAtomic(file("sent.json"), { threads: { th_1: { messages: ["m1"] } } });
     assert.deepEqual(readSentLog("TestBot", { sentLogFile: file("sent.json") }), { threads: { th_1: { messages: ["m1"] } } });
     writeJsonAtomic(file("threads.json"), { threads: [{ threadId: "th_1", title: "t", createdAt: at }] });
-    assert.deepEqual(readThreadLog("TestBot", { threadLogFile: file("threads.json") }), [{ threadId: "th_1", title: "t", createdAt: at }]);
+    // A record written before records named their backend is the default backend's (t3).
+    assert.deepEqual(readThreadLog("TestBot", { threadLogFile: file("threads.json") }), [{ threadId: "th_1", title: "t", createdAt: at, backend: "t3" }]);
     writeJsonAtomic(file("takeover.json"), { threads: { th_1: { state: "paused" } } });
     assert.deepEqual(readTakeovers({ takeoverFile: file("takeover.json") }), { threads: { th_1: { state: "paused" } } });
     writeJsonAtomic(file("claims.json"), { claims: [{ path: "/w/a", claimedAt: at }] });
@@ -248,8 +249,8 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     writeFileSync(path.join(dir, "GuideBot.threads.json"), "null", "utf8");
     writeJsonAtomic(path.join(dir, "KitBot.threads.json"), { threads: [{ threadId: "th_1" }, { threadId: "th_2", pauseAt: 10 }] });
     assert.deepEqual(readTrackedThreads({ botsDir: dir }), [
-      { bot: "KitBot", threadId: "th_1" },
-      { bot: "KitBot", threadId: "th_2", pauseAt: 10 },
+      { bot: "KitBot", threadId: "th_1", backend: "t3" },
+      { bot: "KitBot", threadId: "th_2", backend: "t3", pauseAt: 10 },
     ]);
   });
 });
