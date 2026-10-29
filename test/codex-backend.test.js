@@ -1086,6 +1086,38 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
+  it("a takeover handed back while its release is under way keeps the thread", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(16, "idle");
+        daemon.handlers["thread/goal/get"] = () => {
+          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          return { goal: null };
+        };
+        const out = await takeover(threadId);
+        assert.equal(out.release.released, false);
+        assert.equal(out.release.reason, "handed-back");
+        assert.equal(daemon.callsOf("thread/archive").length, 0);
+      }),
+    );
+  });
+
+  it("a stopped session is stopped at once, and a catch-up still under way reports nothing into it", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const session = codexUuid(17);
+        const threadId = seed(17, "busy");
+        const out = await stopSession({ bot: BOT }, threadId, { stopReleaseWaitMs: 0 });
+        assert.equal(out.stopped, true);
+        assert.equal(findSession(threadId).state, "stopped", "before the watcher drains anything");
+        const late = turnsEvents(session, [{ id: "turn-9", status: "completed", startedAt: 1_793_268_000, completedAt: 1_793_268_010, items: [{ type: "userMessage", id: "u9", clientId: null, content: [{ type: "text", text: "late" }] }] }], () => false);
+        assert.equal(report(late), 0);
+        ingestHookEvents("codex");
+        assert.equal(findSession(threadId).state, "stopped");
+      }),
+    );
+  });
+
   it("stop says so when the thread was archived to let go of it but not unarchived again", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
