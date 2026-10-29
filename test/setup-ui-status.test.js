@@ -1,4 +1,4 @@
-// Over 400 lines: the setup page's status view, from gathering the status to the served page, against one set of injected watcher, config and T3 fakes.
+// Over 400 lines: the setup page's status view, from gathering the status to the served page, against one set of injected watcher, config and backend fakes.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +9,8 @@ import { createSetupServer, IDLE_MS } from "../lib/setup-ui/server.js";
 import { createSetupActions } from "../lib/setup-ui/actions.js";
 import { renderStatusPage, PAGE_JS } from "../lib/setup-ui/page.js";
 import { WEBHOOK_URL, makeKey, fakeClock, cookiesFrom } from "./setup-ui-helpers.js";
+import { pingServer } from "../lib/backend/t3/health.js";
+import { t3Backend } from "../lib/backend/t3/backend.js";
 
 /** Fake watcher status for injection. */
 function fakeWatcherStatus(overrides = {}) {
@@ -58,6 +60,18 @@ function fakeFetchT3Timeout() {
   };
 }
 
+/**
+ * The t3 backend's health check, against a fake T3 runtime file and fetch (its other groups left out:
+ * the status view uses only the ping). `pings` collects the options each ping got.
+ */
+function t3With({ readServerRuntime = fakeRtInstalled, fetch = fakeFetchT3Up(200), pings = [] } = {}) {
+  return {
+    name: "t3",
+    connect: async () => ({}),
+    health: { ping: (_session, opts) => (pings.push(opts), pingServer(opts, { readServerRuntime, fetch })) },
+  };
+}
+
 // ── gatherStatus unit tests ───────────────────────────────────────────────────
 
 describe("gatherStatus", () => {
@@ -69,39 +83,63 @@ describe("gatherStatus", () => {
     const deps = {
       configFile: path.join(dir, "notify.json"),
       watcherStatus: opts.watcherStatus ?? fakeWatcherStatus(),
-      readServerRuntime: opts.readServerRuntime ?? fakeRtInstalled,
-      fetch: opts.fetch ?? fakeFetchT3Up(200),
-      t3TimeoutMs: 500,
+      backend: opts.backend ?? t3With(opts),
+      backendTimeoutMs: 500,
     };
     return createSetupActions({}, deps);
   }
 
   it("T3 reachable: returns { reachable: true, status }", async () => {
-    const actions = makeActions({ fetch: fakeFetchT3Up(401) });
+    const pings = [];
+    const actions = makeActions({ fetch: fakeFetchT3Up(401), pings });
     const out = await actions.gatherStatus();
-    assert.equal(out.t3.reachable, true);
-    assert.equal(out.t3.status, 401);
+    assert.deepEqual(out.backend, { name: "t3", label: "T3", reachable: true, status: 401 });
+    assert.deepEqual(pings, [{ timeoutMs: 500 }], "pinged once, with the page's timeout");
+  });
+
+  it("the t3 backend has the health check the page uses", () => {
+    assert.equal(typeof t3Backend.health?.ping, "function");
+  });
+
+  it("a backend without a health check: shown as unsupported, by its name", async () => {
+    const actions = makeActions({ backend: { name: "quiet", connect: async () => ({}) } });
+    const out = await actions.gatherStatus();
+    assert.deepEqual(out.backend, { name: "quiet", label: "quiet", reachable: false, error: "unsupported" });
+  });
+
+  it("a ping that throws: shown as unreachable, and the rest of the status still comes", async () => {
+    const boom = { name: "flaky", connect: async () => ({}), health: { ping: async () => { throw new Error("socket hang up"); } } };
+    const out = await makeActions({ backend: boom }).gatherStatus();
+    assert.deepEqual(out.backend, { name: "flaky", label: "flaky", reachable: false, error: "unreachable" });
+    assert.equal(out.watcher.running, true);
+  });
+
+  it("an unknown backend selected: says so instead of failing the page", async () => {
+    const deps = { configFile: path.join(dir, "notify.json"), watcherStatus: fakeWatcherStatus(), env: { GROKBOT_DISPATCHER_BACKEND: "nope" } };
+    const out = await createSetupActions({}, deps).gatherStatus();
+    assert.equal(out.backend.reachable, false);
+    assert.equal(out.backend.error, "unknown-backend");
   });
 
   it("T3 unreachable (connection refused): returns { reachable: false, error: 'unreachable' }", async () => {
     const actions = makeActions({ fetch: fakeFetchT3Down() });
     const out = await actions.gatherStatus();
-    assert.equal(out.t3.reachable, false);
-    assert.equal(out.t3.error, "unreachable");
+    assert.equal(out.backend.reachable, false);
+    assert.equal(out.backend.error, "unreachable");
   });
 
   it("T3 timeout: returns { reachable: false, error: 'timeout' }", async () => {
     const actions = makeActions({ fetch: fakeFetchT3Timeout() });
     const out = await actions.gatherStatus();
-    assert.equal(out.t3.reachable, false);
-    assert.equal(out.t3.error, "timeout");
+    assert.equal(out.backend.reachable, false);
+    assert.equal(out.backend.error, "timeout");
   });
 
   it("T3 not installed: returns { reachable: false, error: 'not-installed' }", async () => {
     const actions = makeActions({ readServerRuntime: fakeRtNotInstalled });
     const out = await actions.gatherStatus();
-    assert.equal(out.t3.reachable, false);
-    assert.equal(out.t3.error, "not-installed");
+    assert.equal(out.backend.reachable, false);
+    assert.equal(out.backend.error, "not-installed");
   });
 
   it("T3 reachability fetch uses redirect:manual so a redirect response is not followed and is counted as reachable", async () => {
@@ -118,8 +156,8 @@ describe("gatherStatus", () => {
     // It must be treated as reachable because T3 did respond.
     const actions = makeActions({ fetch: fakeFetchT3Up(0) });
     const out = await actions.gatherStatus();
-    assert.equal(out.t3.reachable, true);
-    assert.equal(out.t3.status, 0);
+    assert.equal(out.backend.reachable, true);
+    assert.equal(out.backend.status, 0);
   });
 
   it("no bots: returns empty bots array", async () => {
@@ -209,9 +247,8 @@ describe("status mode server", () => {
       configFile: path.join(dir, "notify.json"),
       secureSecretFile: () => {},
       watcherStatus: opts.watcherStatus ?? fakeWatcherStatus(),
-      readServerRuntime: opts.readServerRuntime ?? fakeRtInstalled,
-      fetch: opts.fetch ?? fakeFetchT3Up(200),
-      t3TimeoutMs: 100,
+      backend: t3With(opts),
+      backendTimeoutMs: 100,
     };
     const actions = createSetupActions({}, deps);
     srv = createSetupServer(
@@ -261,7 +298,7 @@ describe("status mode server", () => {
     assert.equal(res.status, 403);
   });
 
-  it("/api/status returns watcher, t3, bots without key", async () => {
+  it("/api/status returns watcher, backend, bots without key", async () => {
     const key = makeKey();
     const secretPart = key.split(" ")[1];
     await startStatusServer();
@@ -276,7 +313,7 @@ describe("status mode server", () => {
     assert.equal(data.ok, true);
     assert.ok(data.status);
     assert.ok(typeof data.status.watcher === "object");
-    assert.ok(typeof data.status.t3 === "object");
+    assert.equal(data.status.backend.label, "T3");
     assert.ok(Array.isArray(data.status.bots));
     assert.equal(data.status.bots.length, 1);
     assert.equal(data.status.bots[0].bot, "CoreBot");
@@ -290,7 +327,7 @@ describe("status mode server", () => {
     const session = await login();
     const data = await (await fetch(`${base}/api/status`, { headers: { Cookie: session.cookie } })).json();
     assert.equal(data.ok, true);
-    assert.equal(data.status.t3.reachable, false);
+    assert.equal(data.status.backend.reachable, false);
   });
 
   it("/api/status with no bots configured returns empty bots array", async () => {
