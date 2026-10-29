@@ -14,9 +14,9 @@ import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
 import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
 import { launchSession, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
 import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
-import { createClaudeStream, reconcileEvents } from "../lib/backend/claude/reconcile.js";
+import { createClaudeStream, RECONCILE_IDLE_MS, RECONCILE_MS, reconcileEvents } from "../lib/backend/claude/reconcile.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
-import { applyHookEvent } from "../lib/sessions/session-feed.js";
+import { applyHookEvent, sessionShellThread } from "../lib/sessions/session-feed.js";
 import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
 import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
@@ -457,6 +457,26 @@ describe("stop, wait and read", () => {
     });
   });
 
+  it("stop archives the session (done for the watcher) and reports its end; interrupt doesn't; the next send takes it off", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "idle" });
+      const interrupted = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "busy", pid: 4242 } });
+      await stopSession(THREAD, { interrupt: true }, interrupted.deps);
+      assert.equal(findSession(THREAD).archivedAt, undefined, "an interrupt leaves it as it is");
+      assert.deepEqual(claimHookEvents("claude").events, []);
+
+      const live = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 } });
+      await stopSession(THREAD, {}, live.deps);
+      const rec = findSession(THREAD);
+      assert.ok(rec.archivedAt);
+      assert.equal(sessionShellThread(rec).settledAt, rec.archivedAt, "settled, for the watcher");
+      assert.deepEqual(claimHookEvents("claude").events.map((e) => e.event), ["session-ended"]);
+
+      await sendPrompt(BOT, THREAD, "Continue", {}, live.deps);
+      assert.equal(findSession(THREAD).archivedAt, undefined, "in use again");
+    });
+  });
+
   it("--wait returns once the turn is over, with its last message, or the approval it waits on", async () => {
     await inHome({}, async ({ worktree }) => {
       recorded(worktree, { state: "idle" });
@@ -633,6 +653,44 @@ describe("the watcher's claude agents check", () => {
       // No reply of this turn's own in the transcript (all of it is older than the turn): none is made up.
       assert.deepEqual(claimHookEvents("claude").events.map((e) => [e.event, e.message ?? null]), [["turn-ended", null]]);
     });
+  });
+});
+
+describe("how often the watcher asks claude agents", () => {
+  /** Run the reconcile timer `looks` times, `RECONCILE_MS` apart; returns how many times claude agents was asked. */
+  async function asked(looks, activity, extra = {}) {
+    let n = 0;
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: activity.state ?? "idle", ...extra });
+      updateSessions((sessions) => {
+        sessions[THREAD].activity = activity.activity;
+        if (extra.archivedAt) sessions[THREAD].archivedAt = extra.archivedAt;
+      });
+      const timers = [];
+      const fakeTimers = { setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
+      let clock = Date.parse("2030-01-01T00:00:00.000Z");
+      const listAgents = async () => {
+        n++;
+        return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: activity.state === "busy" ? "busy" : "idle", pid: 4242 }];
+      };
+      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, now: () => clock, listAgents });
+      stream.start();
+      for (let i = 0; i < looks; i++) {
+        clock += RECONCILE_MS;
+        const at = timers.findIndex((t) => t.ms === RECONCILE_MS);
+        await timers.splice(at, 1)[0].fn();
+      }
+      stream.stop();
+    });
+    return n;
+  }
+
+  it("every RECONCILE_MS while a turn runs, every RECONCILE_IDLE_MS otherwise, never for a done session", async () => {
+    // Ten minutes.
+    const looks = (10 * 60_000) / RECONCILE_MS;
+    assert.equal(await asked(looks, { state: "busy", activity: { turn: 1, runStatus: "running", runStartedAt: "2030-01-01T00:00:00.000Z" } }), looks);
+    assert.equal(await asked(looks, { state: "idle", activity: { turn: 1, runStatus: "completed" } }), (10 * 60_000) / RECONCILE_IDLE_MS);
+    assert.equal(await asked(looks, { state: "idle", activity: { turn: 1, runStatus: "completed" } }, { archivedAt: "2030-01-01T00:00:00.000Z" }), 0);
   });
 });
 
