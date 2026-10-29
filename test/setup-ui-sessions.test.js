@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createSetupServer } from "../lib/setup-ui/server.js";
 import { createSetupActions } from "../lib/setup-ui/actions.js";
-import { renderStatusPage } from "../lib/setup-ui/page.js";
+import { PAGE_JS, renderStatusPage } from "../lib/setup-ui/page.js";
 import { fakeClock, cookiesFrom } from "./setup-ui-helpers.js";
 import { readSettings } from "../lib/state/settings.js";
 
@@ -181,5 +181,17 @@ describe("status page markup", () => {
     assert.match(html, /Remote Control/);
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html), "no inline script");
     assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html), "no inline style or event handler");
+  });
+});
+
+describe("the Sessions section's copy button", () => {
+  it("only reports success when the clipboard write actually succeeded", () => {
+    // A failed (or unavailable) clipboard write must not land on the same "Copied" text as success.
+    const handler = PAGE_JS.match(/sessionsList\.querySelectorAll\(".copy-btn"\)[\s\S]*?\n {6}\}\);/);
+    assert.ok(handler, "the copy button's click handler is found in PAGE_JS");
+    const body = handler[0];
+    assert.ok(!/\.then\(\s*(\w+)\s*,\s*\1\s*\)/.test(body), "the same callback must not be used for both resolve and reject");
+    assert.match(body, /\.then\(function[\s\S]*?"Copied"/, "success shows Copied");
+    assert.match(body, /Copy failed/, "failure says so instead of claiming success");
   });
 });
