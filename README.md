@@ -7,7 +7,7 @@
 
 <br>
 
-**Let your Grok Bot hand coding work to T3 Code agents on your computer, and get woken the moment a thread needs it.**
+**Let your Grok Bot hand coding work to worker agents on your computer — T3 Code, Claude Code or Codex — and get woken the moment one needs it.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node >= 22](https://img.shields.io/badge/node-%3E%3D22-339933.svg?logo=node.js&logoColor=white)](package.json)
@@ -29,15 +29,15 @@
 
 ## Why I built this
 
-Working with agents has turned me into more of a product owner. I use Grok Bot as my team of leads, and they delegate the actual coding to worker agents. I built this so my leads can hand work to T3 Code agents on my computer, keep track of every thread, and get woken up the moment a thread finishes, gets stuck or needs an answer, without me relaying messages between them.
+Working with agents has turned me into more of a product owner. I use Grok Bot as my team of leads, and they delegate the actual coding to worker agents. I built this so my leads can hand work to worker agents on my computer, keep track of every thread or session, and get woken up the moment one finishes, gets stuck or needs an answer, without me relaying messages between them. I never wanted a hidden run of my own in the way: every worker runs where its own CLI already shows it, so I can always watch, read or take over.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     You["You<br/>(product owner)"] -->|goals, decisions| Lead["Grok Bot<br/>(lead)"]
-    Lead -->|"launch / send / answer<br/>via grokbot-dispatcher"| T3["T3 Code threads<br/>(workers)"]
-    T3 -->|state changes| Watcher["Watcher<br/>(on your computer)"]
+    Lead -->|"launch / send / answer<br/>via grokbot-dispatcher"| Workers["Worker threads/sessions<br/>(T3, Claude Code, Codex)"]
+    Workers -->|state changes| Watcher["Watcher<br/>(on your computer)"]
     Watcher -->|"webhook wake:<br/>completed, question,<br/>approval, limit, ..."| Lead
     Lead -->|reports, asks when needed| You
 ```
@@ -73,6 +73,10 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 **Attachments**
 - Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments. Files are checked first, so a bad file fails the command before any message goes out.
 
+**Watching sessions**
+- Nothing a bot runs is hidden. `sessions` lists every thread or session your bots are running, on any backend, with its status and the exact command to open it live; the same list is in the local setup page's Sessions section, with a copy button for each command.
+- See [Backends](#backends) for how to watch, read and take over a session on each one.
+
 **Safety**
 - Session tokens and webhook keys are never printed. Webhook keys are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
 - All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). T3 keys last 30 days: the watcher renews it 5 days ahead, a command T3 refuses it for gets a new one and retries, and the old key is revoked only once the new one works. If renewal fails, every bot gets an `auth-failing` wake; `grokbot-dispatcher auth --renew` fixes it. Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
@@ -80,18 +84,22 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 ## Backends
 
+Every backend runs threads or sessions that CLI already shows you, not a run of ours.
+
 | Backend | Status |
 |---------|--------|
-| [T3 Code](https://github.com/pingdotgg/t3code) | Supported |
-| Claude Code | Coming soon |
-| Codex | Coming soon |
+| [T3 Code](https://github.com/pingdotgg/t3code) | Supported. Threads show in T3's own sidebar; open one there to watch it live, read its history or take over. |
+| [Claude Code](https://code.claude.com/docs/en/agent-view) | Preview: each thread is one of Claude Code's own background sessions. `claude agents` lists every session a bot is running, and `claude attach <id>` opens one live in a terminal, history included, where you can type, answer an approval or take it over (`←` or Ctrl+Z leaves it running). The Claude apps and claude.ai/code show a bot's session only with **Remote Control** on (a checkbox on the local setup page; off by default). See the [reference](docs/reference.md#claude-code-backend). |
+| Codex | Preview: macOS and Linux only, on your own Codex CLI. Each launch prints the exact command to watch that thread live — `codex resume --remote unix:// <id>` — which opens it next to the bot with its history, lets you type into it and take it over. The ChatGPT app's Codex section lists a bot's thread after the app restarts; its app link (`codex://threads/<id>`, "Open in app" on the setup page) opens it at once. To continue a thread in the app, have the bot `takeover` it first: that lets the Codex daemon go of it, which the app needs (otherwise it says the thread is open in another app until the daemon lets go, 30 minutes after the bot's last turn). See [how it works](docs/reference.md#in-the-chatgpt-app). |
+
+`grokbot-dispatcher sessions` lists every thread or session across every backend an install has, with the open command for each (and, for Codex, the ChatGPT app link); the same list, with copy buttons, is on the local setup page.
 
 ## Install
 
 You need, on the computer the agents will run on:
 
 - **Node 22+** and **Git**.
-- A **backend** for the worker agents, installed and running. Today that is [T3 Code](https://github.com/pingdotgg/t3code); Claude Code and Codex are coming soon (see [Backends](#backends)).
+- A **backend** for the worker agents, installed and running. Today that is [T3 Code](https://github.com/pingdotgg/t3code), or Claude Code or Codex in preview (Codex on macOS and Linux; see [Backends](#backends)).
 
 Neither install method installs these for you: the bot only checks what's there and, if something is missing, gives you the install page and waits.
 
@@ -101,7 +109,7 @@ Give your Grok Bot the repo URL and say "set this up":
 
 > https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
 
-The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs itself in to T3, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
+The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs in to the backend you chose, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
 
 ### Manual install
 

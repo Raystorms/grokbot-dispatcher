@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { buildNotifyPayload, deriveNotifyState } from "../lib/watcher/core/planning.js";
-import { setLimitAutoResume } from "../lib/usage/limits.js";
+import { setLimitAutoResume } from "../lib/backend/t3/limits.js";
 import { riskHint, approvalTexts } from "../lib/wake/risk-hint.js";
 import { approvalBlock } from "../lib/wake/result.js";
 import { awaitingFromProjection, awaitingFromShell, endsWithQuestion } from "../lib/thread-attention.js";

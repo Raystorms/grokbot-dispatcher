@@ -1,0 +1,20 @@
+[
+ {
+  "id": "5e550001",
+  "cwd": "/Users/me/work/app-wt-CoreBot-1",
+  "kind": "background",
+  "startedAt": 1793264505930,
+  "sessionId": "session-0001",
+  "name": "CoreBot-probe-one",
+  "state": "stopped"
+ },
+ {
+  "pid": 4242,
+  "cwd": "/Users/me/work/other",
+  "kind": "interactive",
+  "startedAt": 1793264171990,
+  "sessionId": "uuid-0082",
+  "name": "other-9a",
+  "status": "busy"
+ }
+]

@@ -61,6 +61,8 @@ export const RULES = [
  */
 export const ALLOWLIST = [
   { rule: "uuid", file: "test/launch-retry.test.js", text: "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", why: "WebSocket handshake GUID (RFC 6455)" },
+  { rule: "uuid", file: "lib/backend/codex/ws-socket.js", text: "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", why: "WebSocket handshake GUID (RFC 6455)" },
+  { rule: "uuid", file: "test/helpers/fake-codex-daemon.js", text: "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", why: "WebSocket handshake GUID (RFC 6455)" },
   { rule: "home-path", file: "test/project-add.test.js", text: "/home/x", why: "placeholder path" },
   // Made-up secrets the redaction tests check are hidden.
   { rule: "bearer", file: "test/limit-risk-attention.test.js", text: "Bearer abcdefghijklmnopqrstuvwxyz0123456789" },

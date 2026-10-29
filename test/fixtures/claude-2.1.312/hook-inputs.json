@@ -1,0 +1,284 @@
+[
+ {
+  "hook": "SessionStart",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "hook_event_name": "SessionStart",
+   "source": "startup",
+   "model": "claude-haiku-5-5",
+   "session_title": "CoreBot-probe-one"
+  }
+ },
+ {
+  "hook": "UserPromptSubmit",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0003",
+   "permission_mode": "acceptEdits",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "Reply with exactly: PONG-1",
+   "session_title": "CoreBot-probe-one"
+  }
+ },
+ {
+  "hook": "Stop",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0003",
+   "permission_mode": "acceptEdits",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "Stop",
+   "stop_hook_active": false,
+   "last_assistant_message": "PONG-1",
+   "background_tasks": [],
+   "session_crons": []
+  }
+ },
+ {
+  "hook": "SessionEnd",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0003",
+   "hook_event_name": "SessionEnd",
+   "reason": "other"
+  }
+ },
+ {
+  "hook": "SessionStart",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "hook_event_name": "SessionStart",
+   "source": "resume",
+   "session_title": "CoreBot-probe-one",
+   "seconds_since_last_response": 40,
+   "context_tokens": 43381,
+   "prompt_cache_likely_expired": false,
+   "estimated_cache_write_usd": 0.0087
+  }
+ },
+ {
+  "hook": "UserPromptSubmit",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0022",
+   "permission_mode": "acceptEdits",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "Reply with exactly: PONG-2",
+   "session_title": "CoreBot-probe-one"
+  }
+ },
+ {
+  "hook": "Stop",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0022",
+   "permission_mode": "acceptEdits",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "Stop",
+   "stop_hook_active": false,
+   "last_assistant_message": "PONG-2",
+   "background_tasks": [],
+   "session_crons": []
+  }
+ },
+ {
+  "hook": "SessionEnd",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0022",
+   "hook_event_name": "SessionEnd",
+   "reason": "other"
+  }
+ },
+ {
+  "hook": "SessionStart",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "hook_event_name": "SessionStart",
+   "source": "resume",
+   "session_title": "CoreBot-probe-one",
+   "seconds_since_last_response": 31,
+   "context_tokens": 43700,
+   "prompt_cache_likely_expired": false,
+   "estimated_cache_write_usd": 0.0087
+  }
+ },
+ {
+  "hook": "UserPromptSubmit",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0031",
+   "permission_mode": "acceptEdits",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "Use the Bash tool to run exactly this command: node -e \"console.log(41+1)\" and then tell me the output.",
+   "session_title": "CoreBot-probe-one"
+  }
+ },
+ {
+  "hook": "PermissionRequest",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0031",
+   "permission_mode": "acceptEdits",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "PermissionRequest",
+   "tool_name": "Bash",
+   "tool_input": {
+    "command": "node -e \"console.log(41+1)\"",
+    "description": "Run node command that prints 41+1"
+   },
+   "permission_suggestions": [
+    {
+     "type": "addRules",
+     "rules": [
+      {
+       "toolName": "Bash",
+       "ruleContent": "node -e \"console.log(41+1)\""
+      }
+     ],
+     "behavior": "allow",
+     "destination": "localSettings"
+    }
+   ]
+  }
+ },
+ {
+  "hook": "Notification",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0031",
+   "hook_event_name": "Notification",
+   "message": "Claude needs your permission",
+   "notification_type": "permission_prompt"
+  }
+ },
+ {
+  "hook": "Stop",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0031",
+   "permission_mode": "acceptEdits",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "Stop",
+   "stop_hook_active": false,
+   "last_assistant_message": "The output is **42**.",
+   "background_tasks": [],
+   "session_crons": []
+  }
+ },
+ {
+  "hook": "UserPromptSubmit",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0043",
+   "permission_mode": "acceptEdits",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "Reply with exactly: TYPED-BY-USER",
+   "session_title": "CoreBot-probe-one"
+  }
+ },
+ {
+  "hook": "Stop",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0043",
+   "permission_mode": "acceptEdits",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "Stop",
+   "stop_hook_active": false,
+   "last_assistant_message": "TYPED-BY-USER",
+   "background_tasks": [],
+   "session_crons": []
+  }
+ },
+ {
+  "hook": "SessionEnd",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0043",
+   "hook_event_name": "SessionEnd",
+   "reason": "other"
+  }
+ },
+ {
+  "hook": "SessionStart",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "hook_event_name": "SessionStart",
+   "source": "resume",
+   "session_title": "CoreBot-probe-one",
+   "seconds_since_last_response": 220,
+   "context_tokens": 46534,
+   "prompt_cache_likely_expired": false,
+   "estimated_cache_write_usd": 0.0093
+  }
+ },
+ {
+  "hook": "SessionStart",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0054",
+   "hook_event_name": "SessionStart",
+   "source": "compact",
+   "model": "claude-haiku-5-5",
+   "session_title": "CoreBot-probe-one"
+  }
+ },
+ {
+  "hook": "SessionEnd",
+  "input": {
+   "session_id": "session-0001",
+   "transcript_path": "/Users/me/.claude/projects/-Users-me-work-app-wt-CoreBot-1/session-0001.jsonl",
+   "cwd": "/Users/me/work/app-wt-CoreBot-1",
+   "prompt_id": "uuid-0054",
+   "hook_event_name": "SessionEnd",
+   "reason": "other"
+  }
+ }
+]

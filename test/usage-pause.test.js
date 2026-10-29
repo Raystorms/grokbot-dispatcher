@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
-import { pauseDispatchMode } from "../lib/usage/pause/dispatch-mode.js";
+// The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
+import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
 import { COMPACT_WAIT_MS, lowUsage, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
 import { parseNotifyConfig } from "../lib/state/notify-config.js";
 
@@ -104,7 +105,11 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
   };
 }
 
-function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false } = {}) {
+/**
+ * A watcher core with one tracked thread, sending through T3's pause messages; `messages` replaces them
+ * with another backend's ({ messageIds, deliveryFor, sendMessage }).
+ */
+function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -137,7 +142,10 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
       if (gate) await gate.promise;
       return projectionFor(live, { steer, runs: pastRuns });
     },
-    dispatchCommand: async (command) => {
+    messageIds: pauseMessageIds,
+    deliveryFor: async (projection) => pauseDelivery(projection),
+    sendMessage: async (threadId, message) => {
+      const command = pauseMessageCommand(threadId, message);
       if (failCompact && command.text === "/compact") throw new Error("This provider does not support context compaction.");
       if (hangCompact && command.text === "/compact") {
         dispatched.push(command);
@@ -152,6 +160,7 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
       dispatched.push(command);
       return { sequence: dispatched.length };
     },
+    ...messages,
     recordSent: (bot, threadId, messageId) => recorded.push(messageId),
     readSent: () => ({ messages: new Map(recorded.map((id) => [id, "CoreBot"])) }),
     readTakeovers: () => ({ threads: takeovers }),
@@ -194,6 +203,46 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
 const texts = (dispatched) => dispatched.map((c) => c.text);
 
 describe("low-usage pause: the watcher", () => {
+  it("sends through any backend: its own ids, and its delivery handed back as it came", async () => {
+    let n = 0;
+    const sent = [];
+    const projections = [];
+    const t = setup({
+      messages: {
+        messageIds: () => ({ commandId: `cmd-${++n}`, messageId: `msg-${n}` }),
+        deliveryFor: async (projection) => (projections.push(projection), { mode: "queue", delivery: { after: "turn" } }),
+        sendMessage: async (threadId, message) => sent.push({ threadId, ...message }),
+      },
+    });
+    await t.show(running("run_1"));
+    assert.equal(projections.length, 1, "asked how to reach the turn, with the thread's projection");
+    assert.deepEqual(sent, [{ threadId: "a", text: PAUSE_MESSAGE, commandId: "cmd-1", messageId: "msg-1", delivery: { after: "turn" } }]);
+    assert.deepEqual(t.recorded, ["msg-1"], "in the sent log first");
+    assert.equal(t.state.pauses.a.asked, "queue");
+    await t.show(ended("run_1", "completed", t.now()));
+    assert.deepEqual(sent[1], { threadId: "a", text: "/compact", commandId: "cmd-2", messageId: "msg-2" }, "no delivery: it starts a turn now");
+  });
+
+  it("asks nothing while the backend holds the message back, and nothing when its turn can't take one", async () => {
+    let mode = "held";
+    const sent = [];
+    const t = setup({
+      messages: {
+        messageIds: () => ({ commandId: "c", messageId: "m" }),
+        deliveryFor: async () => ({ mode }),
+        sendMessage: async (threadId, message) => sent.push(message),
+      },
+    });
+    await t.show(running("run_1"));
+    assert.deepEqual(sent, []);
+    assert.equal(t.state.pauses.a.asked, undefined, "still to ask");
+    mode = "none";
+    t.advance(60_000);
+    await t.show(running("run_1"));
+    assert.deepEqual(sent, []);
+    assert.equal(t.state.pauses.a.asked, "cannot-deliver");
+  });
+
   it("forgets a thread's last usage look once the thread is gone, so one that comes back is looked at again at once", async () => {
     let reads = 0;
     const t = setup({
@@ -393,17 +442,28 @@ describe("low-usage pause: the watcher", () => {
   it("never steers into a provider whose steering cuts off a running tool, and never restarts a turn", () => {
     const live = running("run_1");
     const caps = (turns) => ({ ...projectionFor(live), providerSessions: [{ id: "ps", capabilities: { turns } }] });
-    assert.deepEqual(pauseDispatchMode(caps({ supportsActiveSteering: true, supportsQueuedMessages: true })), {
+    assert.deepEqual(pauseDelivery(caps({ supportsActiveSteering: true, supportsQueuedMessages: true })), {
       mode: "steer",
-      dispatchMode: { type: "steer_active", targetRunId: "run_1" },
+      delivery: { type: "steer_active", targetRunId: "run_1" },
     });
     // Claude as T3 reports it: steering interrupts the running tool, so the message is queued.
-    assert.deepEqual(pauseDispatchMode(caps({ supportsActiveSteering: true, activeSteeringInterruptsTools: true, supportsQueuedMessages: true })), {
+    assert.deepEqual(pauseDelivery(caps({ supportsActiveSteering: true, activeSteeringInterruptsTools: true, supportsQueuedMessages: true })), {
       mode: "queue",
-      dispatchMode: { type: "queue_after_active" },
+      delivery: { type: "queue_after_active" },
     });
-    assert.deepEqual(pauseDispatchMode(caps({ supportsSteeringByInterruptRestart: true })), { mode: "none" });
-    assert.deepEqual(pauseDispatchMode({ runs: [] }), { mode: "idle" });
+    assert.deepEqual(pauseDelivery(caps({ supportsSteeringByInterruptRestart: true })), { mode: "none" });
+    assert.deepEqual(pauseDelivery({ runs: [] }), { mode: "idle" });
+    // A pending question or approval: nothing goes in (a message would answer it), even to an idle thread.
+    const asking = { ...caps({ supportsActiveSteering: true }), runtimeRequests: [{ id: "q1", status: "pending" }] };
+    assert.deepEqual(pauseDelivery(asking), { mode: "held" });
+    assert.deepEqual(pauseDelivery({ runs: [], runtimeRequests: [{ id: "q1", status: "pending" }] }), { mode: "held" });
+    // The command each delivery becomes; none given: the message starts a turn at once (the compaction, the resume).
+    const ids = pauseMessageIds();
+    assert.deepEqual(pauseMessageCommand("a", { text: "hi", ...ids }), {
+      type: "message.dispatch", commandId: ids.commandId, createdBy: "user", creationSource: "mcp",
+      threadId: "a", messageId: ids.messageId, text: "hi", attachments: [], dispatchMode: { type: "start_immediately" },
+    });
+    assert.deepEqual(pauseMessageCommand("a", { text: "hi", ...ids, delivery: { type: "queue_after_active" } }).dispatchMode, { type: "queue_after_active" });
   });
 
   it("never retries the ask into a question or approval that came up after a failed attempt", async () => {

@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
 import { codeDirs, codeStamp, killTrayOf, readPidFile, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
-import { readSettings } from "../lib/state/settings.js";
+import { claudeRemoteControlEnabled, readSettings, setClaudeRemoteControl } from "../lib/state/settings.js";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
 
@@ -250,6 +250,43 @@ describe("settings.json", () => {
       writeFileSync(file, "[1]");
       assert.deepEqual(readSettings(file), {});
       writeFileSync(file, "{nope");
+      assert.deepEqual(readSettings(file), {});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the claude backend's Remote Control opt-in", () => {
+  it("off unless settings.json's claude.remoteControl is true", () => {
+    assert.equal(claudeRemoteControlEnabled({}), false);
+    assert.equal(claudeRemoteControlEnabled({ claude: {} }), false);
+    assert.equal(claudeRemoteControlEnabled({ claude: { remoteControl: false } }), false);
+    assert.equal(claudeRemoteControlEnabled({ claude: { remoteControl: true } }), true);
+    assert.equal(claudeRemoteControlEnabled(undefined), false, "reads settings.json itself when none is given");
+  });
+
+  it("setClaudeRemoteControl turns it on and off, leaving the rest of settings.json alone", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-settings-rc-"));
+    try {
+      const file = path.join(dir, "settings.json");
+      writeFileSync(file, '{"tray": false}');
+      assert.equal(setClaudeRemoteControl(true, { settingsFile: file }), true);
+      assert.deepEqual(readSettings(file), { tray: false, claude: { remoteControl: true } });
+      assert.equal(claudeRemoteControlEnabled(readSettings(file)), true);
+
+      assert.equal(setClaudeRemoteControl(false, { settingsFile: file }), false);
+      assert.deepEqual(readSettings(file), { tray: false }, "turning it off removes the key instead of leaving remoteControl: false");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("turning it off on a file that never had it set is a no-op", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-settings-rc-"));
+    try {
+      const file = path.join(dir, "settings.json");
+      assert.equal(setClaudeRemoteControl(false, { settingsFile: file }), false);
       assert.deepEqual(readSettings(file), {});
     } finally {
       rmSync(dir, { recursive: true, force: true });

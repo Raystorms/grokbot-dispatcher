@@ -308,9 +308,9 @@ describe("notify state files", () => {
     writeFileSync(path.join(dir, "broken.threads.json"), "{nope");
     writeFileSync(path.join(dir, "CoreBot.token"), "x");
     assert.deepEqual(readTrackedThreads({ botsDir: dir }), [
-      { bot: "CoreBot", threadId: "a" },
-      { bot: "CoreBot", threadId: "b" },
-      { bot: "scribebot", threadId: "c" },
+      { bot: "CoreBot", threadId: "a", backend: "t3" },
+      { bot: "CoreBot", threadId: "b", backend: "t3" },
+      { bot: "scribebot", threadId: "c", backend: "t3" },
     ]);
   });
 
