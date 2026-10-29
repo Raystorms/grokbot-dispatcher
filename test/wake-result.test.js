@@ -69,7 +69,8 @@ describe("watcher: result block in the wake", () => {
     assert.equal(r.lastMessage.text.length, RESULT_TEXT_MAX);
     assert.equal(r.lastMessage.chars, big.length);
     assert.deepEqual(r.prUrls, ["https://github.com/o/r/pull/1"], "links past the cut are still found");
-    assert.ok(Buffer.byteLength(JSON.stringify(posts[0])) < 8_000);
+    // The cut message and a little else.
+    assert.ok(Buffer.byteLength(JSON.stringify(posts[0])) < RESULT_TEXT_MAX + 4_000);
   });
 
   it("a settle while the result is being built stops the wake", async () => {
@@ -190,7 +191,7 @@ describe("buildWakeResult", () => {
     await flush();
     assert.equal(posts.length, 1);
     assert.ok(posts[0].title.length <= 300);
-    assert.ok(JSON.stringify(posts[0]).length < 20_000, String(JSON.stringify(posts[0]).length));
+    assert.ok(JSON.stringify(posts[0]).length < RESULT_TEXT_MAX_BYTES + 8_000, String(JSON.stringify(posts[0]).length));
   });
 });
 

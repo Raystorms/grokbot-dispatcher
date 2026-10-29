@@ -9,6 +9,7 @@ import { readNotifyState, readTrackedThreads, writeNotifyState } from "../lib/st
 import { postNotify } from "../lib/notify-send.js";
 import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher/supervisor.js";
 import { pickTestThread } from "../lib/cli/commands/notify.js";
+import { withHints } from "../lib/wake/hints.js";
 
 function shellThread(overrides = {}) {
   return {
@@ -359,7 +360,8 @@ describe("postNotify", () => {
     });
     assert.equal(res.ok, true);
     assert.equal(seen.init.headers.Authorization, "Bearer k");
-    assert.equal(seen.init.body, '{"a":1}');
+    // The payload as given, plus the hints every wake carries (lib/wake/hints.js).
+    assert.equal(seen.init.body, JSON.stringify(withHints({ a: 1 })));
   });
 
   it("retries network errors and 5xx, then gives up", async () => {

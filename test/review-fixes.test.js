@@ -138,6 +138,8 @@ describe("watcher review fixes", () => {
     await core.evaluate();
     core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ status: "queued", latestRunId: "r8", activeRunId: "r7", latestRunCompletedAt: null, pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: at(3) } }) }]);
     await core.evaluate();
+    // The stream's own evaluate started the delivery; it reads the question block first.
+    await flush();
     assert.deepEqual(posts.map((p) => p.status), ["question-pending"]);
   });
 

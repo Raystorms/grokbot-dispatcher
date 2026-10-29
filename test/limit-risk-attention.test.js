@@ -180,14 +180,20 @@ describe("risk hint", () => {
     assert.deepEqual(approvalTexts(projection, projection.runtimeRequests[0]), ["Push the branch", "git push --force origin main"]);
     assert.deepEqual(approvalBlock({ projection, requestId: "req_1", kind: "command" }), {
       kind: "command",
-      detail: "Push the branch",
+      detail: "Push the branch | git push --force origin main",
       risk: "high",
       riskReasons: ["force push"],
+      answerable: true,
+      needs: "bot",
+      decisions: ["accept", "acceptForSession", "decline", "cancel"],
     });
     assert.deepEqual(approvalBlock({ projection: null, requestId: "req_1", kind: "file-read" }), {
       kind: "file-read",
       risk: "low",
       riskReasons: ["read-only request"],
+      answerable: true,
+      needs: "bot",
+      decisions: ["accept", "acceptForSession", "decline", "cancel"],
       partial: true,
     });
   });
@@ -210,7 +216,7 @@ describe("risk hint", () => {
     const { core, posts } = setup({ fetchResultProjection: async () => { throw new Error("boom"); } });
     core.applyHttpSnapshot({ threads: [shell({ status: "running", latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_1", kind: "command", createdAt: AFTER } })] });
     await core.evaluate();
-    assert.deepEqual(posts[0].approval, { kind: "command", risk: "normal", riskReasons: [], partial: true });
+    assert.deepEqual(posts[0].approval, { kind: "command", risk: "normal", riskReasons: [], answerable: true, needs: "bot", decisions: ["accept", "acceptForSession", "decline", "cancel"], partial: true });
   });
 });
 

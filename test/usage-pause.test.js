@@ -10,6 +10,7 @@ import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-sto
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
 import { COMPACT_WAIT_MS, lowUsage, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
 import { parseNotifyConfig } from "../lib/state/notify-config.js";
+import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const START = Date.parse("2026-10-27T08:00:00.000Z");
@@ -109,7 +110,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * A watcher core with one tracked thread, sending through T3's pause messages; `messages` replaces them
  * with another backend's ({ messageIds, deliveryFor, sendMessage }).
  */
-function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages } = {}) {
+function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -120,8 +121,8 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
   const recorded = [];
   const st = state ?? { createdAt: T0, threads: {} };
   const core = createWatcherCore({
-    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
+    // Today's wake behaviour (every end at once, every unread wake re-sent) unless a test asks for `act`.
+    wakeDefaults,
     state: st,
     baseline: false,
     persist: () => {},
@@ -151,6 +152,7 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
         dispatched.push(command);
         return new Promise(() => {});
       }
+      if (failResume && command.text === RESUME_MESSAGE) throw new Error("socket closed");
       if (command.text === PAUSE_MESSAGE && failAsks > 0) {
         failAsks--;
         throw new Error("socket closed");
@@ -312,6 +314,74 @@ describe("low-usage pause: the watcher", () => {
     assert.ok(t.recorded.length === 3, "every message the watcher sent is in the bot's sent log");
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.equal(t.dispatched.length, 3);
+  });
+
+  it("under the act policy, folds the pause wake into the resumed run's wake", async () => {
+    let left = 12;
+    const t = setup({ wakeDefaults: { wakePolicy: "act", settleSeconds: 0 }, percentLeft: () => left });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts.length, 0, "no pause wake: the watcher resumes the thread itself");
+    assert.equal(t.state.threads.a.outcome, "folded");
+    assert.equal(t.state.threads.a.key, "paused-low-usage:run_1");
+    assert.equal(t.state.threads.a.covers, "completed:run_2", "it still stands for the compaction's end");
+    const resumeAt = new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString();
+    t.advance(Date.parse(resumeAt) - t.now());
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE], "resumed at the reset");
+    left = 90;
+    await t.show(running("run_3"));
+    await t.show(ended("run_3", "completed", t.now() + 60_000));
+    assert.deepEqual(t.posts.map((p) => p.status), ["completed"]);
+    assert.deepEqual(t.posts[0].foldedEnds, [{ status: "paused-low-usage", runId: "run_1", at: new Date(endMs).toISOString(), resetAt: RESET, resumeAt, compacted: true }]);
+  });
+
+  it("under the act policy, sends the folded pause wake after all when the resume never comes", async () => {
+    const t = setup({ wakeDefaults: { wakePolicy: "act", settleSeconds: 0 }, failResume: true });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts.length, 0);
+    const wakeBy = Date.parse(RESET) + RESUME_MARGIN_MS + NOTICE_GRACE_MS;
+    t.advance(wakeBy - 5 * 60_000 - t.now());
+    // The resume fails on every try.
+    for (let i = 0; i < 4; i++) {
+      t.advance(60_000);
+      await t.show(ended("run_2", "completed", endMs + 30_000));
+    }
+    assert.equal(t.posts.length, 0, "not before the grace has passed");
+    for (let i = 0; i < 3; i++) {
+      t.advance(60_000);
+      await t.show(ended("run_2", "completed", endMs + 30_000));
+    }
+    assert.deepEqual(t.posts.map((p) => [p.status, p.resumeMissed]), [["paused-low-usage", true]]);
+    assert.equal(t.posts[0].result.runId, "run_1", "the paused turn's result");
+  });
+
+  it("under the act policy, drops an overdue pause wake when the thread resumed while its usage was read", async () => {
+    const usageGate = {};
+    const t = setup({ wakeDefaults: { wakePolicy: "act", settleSeconds: 0 }, failResume: true, usageGate });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS + NOTICE_GRACE_MS + 60_000 - t.now());
+    let open;
+    usageGate.promise = new Promise((r) => (open = r));
+    // Overdue: its delivery waits on the usage read.
+    await t.glance(ended("run_2", "completed", endMs + 30_000));
+    // Meanwhile the thread goes on (a follow-up started a turn).
+    await t.glance(running("run_3"));
+    open();
+    usageGate.promise = null;
+    await t.flush();
+    assert.deepEqual(t.posts, [], "no resumeMissed wake for a running thread");
   });
 
   it("does not ask again for the same run after a pause was dropped", async () => {
