@@ -68,7 +68,7 @@ describe("worktree safety", () => {
   it("plans create when no reusable worktree", () => {
     const plan = planBotWorktree({
       repoPath: "C:\\dev\\myrepo",
-      botName: "CoreBot",
+      worktreeTag: "CoreBot",
       branch: "feature/new",
       worktreeLines: [],
       porcelain: {},
@@ -89,7 +89,7 @@ describe("worktree safety", () => {
   it("skips occupied index when folder exists with different casing", () => {
     const plan = planBotWorktree({
       repoPath: "D:\\Projects\\Sample-app",
-      botName: "GuideBot",
+      worktreeTag: "GuideBot",
       branch: "feature/x",
       worktreeLines: [],
       porcelain: {},
@@ -105,7 +105,7 @@ describe("worktree safety", () => {
   });
 
   it("checks out an existing local branch without -b, and fast-forwards it when it is behind", () => {
-    const base = { repoPath: "C:\\dev\\myrepo", botName: "CoreBot", branch: "feature/existing", worktreeLines: [], porcelain: {}, mergedBranches: {}, unpushedLog: {}, defaultBranch: "main", busyPaths: new Set() };
+    const base = { repoPath: "C:\\dev\\myrepo", worktreeTag: "CoreBot", branch: "feature/existing", worktreeLines: [], porcelain: {}, mergedBranches: {}, unpushedLog: {}, defaultBranch: "main", busyPaths: new Set() };
     const atTarget = planBotWorktree({ ...base, branchTarget: target({ branch: "feature/existing", localSha: "c1", relation: "equal" }) });
     assert.equal(atTarget.action, "create");
     assert.deepEqual(atTarget.steps.map((st) => st.args), [["add", atTarget.path, "feature/existing"]]);
@@ -122,7 +122,7 @@ describe("worktree safety", () => {
   });
 
   it("keeps an existing branch with commits of its own as it is: ahead is fine, diverged says baseIgnored, and --base refuses", () => {
-    const base = { repoPath: "C:\\dev\\myrepo", botName: "CoreBot", branch: "feature/work", worktreeLines: [], porcelain: {}, mergedBranches: {}, unpushedLog: {}, defaultBranch: "main", busyPaths: new Set() };
+    const base = { repoPath: "C:\\dev\\myrepo", worktreeTag: "CoreBot", branch: "feature/work", worktreeLines: [], porcelain: {}, mergedBranches: {}, unpushedLog: {}, defaultBranch: "main", busyPaths: new Set() };
     const ahead = planBotWorktree({ ...base, branchTarget: target({ branch: "feature/work", localSha: "c2", relation: "ahead" }) });
     assert.deepEqual(ahead.steps.map((st) => st.cmd), ["worktree"]);
     assert.equal(ahead.baseIgnoredReason, undefined);
@@ -140,7 +140,7 @@ describe("worktree safety", () => {
   it("makes a branch that exists only on origin track origin/<branch>", () => {
     const plan = planBotWorktree({
       repoPath: "C:\\dev\\myrepo",
-      botName: "CoreBot",
+      worktreeTag: "CoreBot",
       branch: "feature/pr-42",
       branchTarget: target({ branch: "feature/pr-42", target: "origin/feature/pr-42", targetSha: "c9", remoteRef: "origin/feature/pr-42", remoteSha: "c9", relation: "equal" }),
       worktreeLines: [],
@@ -162,7 +162,7 @@ describe("worktree safety", () => {
       () =>
         planBotWorktree({
           repoPath: "C:\\dev\\myrepo",
-          botName: "CoreBot",
+          worktreeTag: "CoreBot",
           branch: "feature/existing",
           branchTarget: target({ branch: "feature/existing", localSha: "c1", relation: "equal", checkedOutAt: { path: other, clean: null } }),
           worktreeLines: [{ path: other, branch: "refs/heads/feature/existing" }],
@@ -180,7 +180,7 @@ describe("worktree safety", () => {
     for (const relation of ["equal", "ahead", "diverged"]) {
       const plan = planBotWorktree({
         repoPath: "C:\\dev\\myrepo",
-        botName: "CoreBot",
+        worktreeTag: "CoreBot",
         branch: "feature/x",
         branchTarget: target({ branch: "feature/x", localSha: "c0", relation }),
         worktreeLines: [],
@@ -213,7 +213,7 @@ describe("worktree safety", () => {
     const wtPath = "D:\\Projects\\sample-app-wt-GuideBot-1";
     const plan = planBotWorktree({
       repoPath: "D:\\Projects\\Sample-app",
-      botName: "GuideBot",
+      worktreeTag: "GuideBot",
       branch: "feature/next",
       worktreeLines: [{ path: wtPath, branch: "refs/heads/feature/old" }],
       porcelain: { [wtPath]: "" },
@@ -231,7 +231,7 @@ describe("worktree safety", () => {
     const wtPath = "D:\\Projects\\sample-app-wt-GuideBot-1";
     const plan = planBotWorktree({
       repoPath: "D:\\Projects\\Sample-app",
-      botName: "GuideBot",
+      worktreeTag: "GuideBot",
       branch: "feature/next",
       worktreeLines: [
         { path: wtPath, branch: "refs/heads/feature/old" },
@@ -256,7 +256,7 @@ describe("worktree safety", () => {
     const wtPath = "D:\\Projects\\sample-app-wt-GuideBot-1";
     const plan = planBotWorktree({
       repoPath: "D:\\Projects\\Sample-app",
-      botName: "GuideBot",
+      worktreeTag: "GuideBot",
       branch: "feature/next",
       worktreeLines: [{ path: wtPath, branch: "refs/heads/feature/old" }],
       porcelain: { [wtPath]: "" },
@@ -275,7 +275,7 @@ describe("worktree safety", () => {
     const wtPath = "D:\\Projects\\sample-app-wt-GuideBot-1";
     const input = (branch, branchTarget) => ({
       repoPath: "D:\\Projects\\Sample-app",
-      botName: "GuideBot",
+      worktreeTag: "GuideBot",
       branch,
       branchTarget,
       worktreeLines: [{ path: wtPath, branch: "refs/heads/feature/old" }],
@@ -303,7 +303,7 @@ describe("worktree safety", () => {
     const wtPath = "D:\\Projects\\sample-app-wt-GuideBot-1";
     const plan = planBotWorktree({
       repoPath: "D:\\Projects\\Sample-app",
-      botName: "GuideBot",
+      worktreeTag: "GuideBot",
       branch: "fix/old",
       worktreeLines: [{ path: wtPath, branch: "refs/heads/feature/old" }],
       porcelain: { [wtPath]: "" },

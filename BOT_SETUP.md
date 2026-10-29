@@ -4,7 +4,7 @@ If you're a bot asked to set up this repo, follow this file.
 
 You are a Grok Bot setting up grokbot-dispatcher on the user's computer, for yourself. When you're done, you can launch threads there on the backend the user picks (T3 Code, Claude Code or Codex), follow them up, and get woken through a webhook routine when one of them finishes or needs something. Do the steps in order, run each command yourself through your Shell tool on the chosen computer, and tell the user in plain words what you are doing and what you need from them.
 
-In the commands below, `<bot>` is your own bot name (for example `CoreBot`) and `<install-path>` is the folder the repo is cloned into.
+In the commands below, `<bot-id>` is your own Grok Bot **agent ID**, `<bot-name>` your name (for example `CoreBot`) and `<install-path>` the folder the repo is cloned into. Every Grok Bot has a fixed agent ID, a UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) you can read as yourself; it never changes when you are renamed, and it is **not a secret** (it's fine in commands, files and chat). `--bot` always takes the ID; your name is only shown, in thread titles and on the user's setup page, and you give it with `--bot-name` (it is kept; give it again after a rename). If you were set up before IDs, by name, see [Moving from a bot name to an ID](#moving-from-a-bot-name-to-an-id).
 
 ## Safety rules
 
@@ -123,7 +123,7 @@ grokbot-dispatcher auth
 This makes sure the one key all bots share exists (`~/.grokbot-dispatcher/t3-shared.token`, readable only by the user), minting one with T3's own CLI (`npx t3@latest auth session issue`, so npm fetches T3's CLI package the first time; that is part of the tool, not an app you install) if needed. It prints the file path and when the key expires (`expiresAt`), never the key; the watcher renews it before then. `--bot` is optional here. Then check that T3 answers (this is the first command that talks to the running T3; if it can't connect, ask the user to open T3 Code and wait):
 
 ```powershell
-grokbot-dispatcher projects --bot <bot>
+grokbot-dispatcher projects --bot <bot-id>
 ```
 
 **Claude Code** and **Codex** need no step here: both are signed in to their own CLI already, checked in step 2 above. grokbot-dispatcher never mints or stores a key for either; `GROKBOT_DISPATCHER_BACKEND=claude` or `=codex` is all a launch needs to use them.
@@ -145,10 +145,10 @@ The routine panel shows a **Webhook URL** and an **Authorization header** with a
 The key must go from the routine panel straight to the user's browser, never through you. Run the local setup page on the user's computer:
 
 ```powershell
-grokbot-dispatcher setup ui --bot <bot>
+grokbot-dispatcher setup ui --bot <bot-id> --bot-name <bot-name>
 ```
 
-This prints a one-time link like `http://127.0.0.1:<port>/s/<token>`. The link is local to that computer and works once. Send it to the user and say:
+This keeps your name and prints a one-time link like `http://127.0.0.1:<port>/s/<token>`. The link is local to that computer and works once. Send it to the user and say:
 
 > I started the setup page on your computer. Open this link in your browser: `<link>` — it's a one-time page, local to your machine. Paste the routine's **Webhook URL** in the first field and its **Authorization header** in the second field, then click **Save**. The key goes directly into the tool and I never see it. You can close the tab afterwards. Please don't paste the key in our chat.
 
@@ -157,16 +157,16 @@ If the page can't be used (for example on a headless server or over SSH where `1
 - **Windows:**
 
   ```powershell
-  Start-Process powershell -ArgumentList @('-NoExit','-Command','Set-Location ''<install-path>''; .\grokbot-dispatcher.cmd notify set --bot <bot>')
+  Start-Process powershell -ArgumentList @('-NoExit','-Command','Set-Location ''<install-path>''; .\grokbot-dispatcher.cmd notify set --bot <bot-id>')
   ```
 
 - **macOS:**
 
   ```sh
-  osascript -e 'tell application "Terminal" to do script "<install-path>/bin/grokbot-dispatcher.mjs notify set --bot <bot>"'
+  osascript -e 'tell application "Terminal" to do script "<install-path>/bin/grokbot-dispatcher.mjs notify set --bot <bot-id>"'
   ```
 
-- **Linux:** ask the user to open a terminal and run `<install-path>/bin/grokbot-dispatcher.mjs notify set --bot <bot>`.
+- **Linux:** ask the user to open a terminal and run `<install-path>/bin/grokbot-dispatcher.mjs notify set --bot <bot-id>`.
 
 Then tell the user: "A terminal window opened. Paste the routine's **Webhook URL** at the first prompt and press Enter, then paste its **Authorization header** at the second prompt (the key stays hidden while you type) and press Enter. Please don't paste the key in our chat."
 
@@ -188,24 +188,24 @@ grokbot-dispatcher notify list
 
 2. Launch a tiny test thread or session, on whichever backend the user chose.
 
-   **T3 Code:** run `projects --bot <bot>` and ask the user which project to use for a quick read-only test, or offer to register the clone itself (`grokbot-dispatcher project add --bot <bot> --path <install-path>`). Ask which T3 account (instance) and a cheap model to use, offering T3's default from `~/.t3/userdata/settings.json`. Then:
+   **T3 Code:** run `projects --bot <bot-id>` and ask the user which project to use for a quick read-only test, or offer to register the clone itself (`grokbot-dispatcher project add --bot <bot-id> --path <install-path>`). Ask which T3 account (instance) and a cheap model to use, offering T3's default from `~/.t3/userdata/settings.json`. Then:
 
    ```powershell
-   grokbot-dispatcher launch --bot <bot> --project <project> --instance <instance> --model <model> --local `
+   grokbot-dispatcher launch --bot <bot-id> --bot-name <bot-name> --project <project> --instance <instance> --model <model> --local `
      --title "Setup test" --prompt "Reply with the single word ready. Don't edit anything." --wait --timeout 300
    ```
 
    **Claude Code:** no project or instance; `--local` needs `--project <folder>` naming a plain path (the clone itself works):
 
    ```powershell
-   GROKBOT_DISPATCHER_BACKEND=claude grokbot-dispatcher launch --bot <bot> --model haiku --local --project <install-path> `
+   GROKBOT_DISPATCHER_BACKEND=claude grokbot-dispatcher launch --bot <bot-id> --bot-name <bot-name> --model haiku --local --project <install-path> `
      --title "Setup test" --prompt "Reply with the single word ready. Don't edit anything." --wait --timeout 300
    ```
 
    **Codex:** no project or instance, and no `--local`; it needs a worktree (the clone itself works as the repo):
 
    ```powershell
-   GROKBOT_DISPATCHER_BACKEND=codex grokbot-dispatcher launch --bot <bot> --model gpt-6.1-sol --worktree --repo-path <install-path> `
+   GROKBOT_DISPATCHER_BACKEND=codex grokbot-dispatcher launch --bot <bot-id> --bot-name <bot-name> --model gpt-6.1-sol --worktree --repo-path <install-path> `
      --title "Setup test" --prompt "Reply with the single word ready. Don't edit anything." --wait --timeout 300
    ```
 
@@ -214,19 +214,30 @@ grokbot-dispatcher notify list
 3. Settle the test thread, so the watcher stops tracking it. Not supported on Codex (`settle` fails with `unsupported-capability`): use `stop` there instead, which ends the test turn and lets the watcher stop following the thread until you send into it again (the thread itself stays, and the user can still reopen it).
 
    ```powershell
-   grokbot-dispatcher settle --bot <bot> --thread <thread id>
+   grokbot-dispatcher settle --bot <bot-id> --thread <thread id>
    # Codex only:
-   grokbot-dispatcher stop --bot <bot> --thread <thread id>
+   grokbot-dispatcher stop --bot <bot-id> --thread <thread id>
    ```
 
 4. Test the webhook. `notify test` builds a wake for your newest thread (the test thread) and posts it to your routine once:
 
    ```powershell
-   grokbot-dispatcher notify test --bot <bot>
+   grokbot-dispatcher notify test --bot <bot-id>
    ```
 
    Expect `"ok": true` and `"http": 200`. If you get 401 or 403, the key was pasted wrong: open the window from step 6 again and have the user paste both values again. If it says no webhook is configured for the bot, `notify set` didn't finish. Your routine then runs once for this test wake, finds the thread settled (or stopped, on Codex) and stays quiet.
 
 5. Tell the user it's ready: which computer, folder and backend, that the watcher will wake you when your threads finish or need something, and that they can ask you to launch threads from now on. Point them at `grokbot-dispatcher sessions` (or the Sessions section of the setup page they just had open) any time they want to see every thread or session you're running and how to open it live. If they chose Claude Code, mention the **Remote Control** checkbox on that same page: the Claude apps and claude.ai/code show a bot's session only with it on (off by default; it applies to sessions launched after it's turned on). If they chose Codex and use the ChatGPT app, tell them a new thread shows there after the app restarts, or at once through its "Open in app" link, and that you'll `takeover` a thread they want to continue in the app. If you registered the clone as a test project, mention they can remove it in T3 if they don't want it.
+
+## Moving from a bot name to an ID
+
+A bot set up before agent IDs has its threads, webhook and settings kept under its name. Its commands now fail with `bot-id-invalid` until it moves them, once:
+
+```powershell
+grokbot-dispatcher bot list
+grokbot-dispatcher bot migrate --name <old name> --id <bot-id>
+```
+
+`bot list` shows the old names still to move (`legacy`). `bot migrate` stops the watcher for a moment, keeps a backup of every file it changes, moves the name's files, webhook entry, wake settings, sessions and pending wakes to the ID, keeps the name as your display name, and never prints the key. Your threads keep working. Run again, it changes nothing; if the ID already has data of its own it refuses and changes nothing (show the user its `hint`).
 
 Other bots on the same computer reuse this clone: each does step 3's sign-in (T3's `auth`; nothing extra for Claude Code or Codex), saves the skill (step 4), and does steps 5 to 7 for itself.

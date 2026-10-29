@@ -47,7 +47,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 ## Features
 
 **Launching threads and worktrees**
-- Start a T3 Code thread on any T3 project, with the account (instance), model and effort you choose; the bot's name is put in front of the title.
+- Start a T3 Code thread on any T3 project, with the account (instance), model and effort you choose; the bot's name is put in front of the title. Bots are known by their fixed Grok Bot agent ID (`--bot <id>`, not a secret), so renaming a bot keeps its threads, webhook and settings; its name is only shown.
 - Work in the project folder (optionally on a branch) or in a worktree of the bot's own. Free worktrees are reused only when they are clean, merged (squash merges included) and no thread holds them. Nothing is ever force-cleaned, reset or discarded: a `--branch` that already exists is used as it is (a branch only on `origin` is tracked, as for a PR) and only ever fast-forwarded, in a clean tree, to `--base` or `origin/<branch>`; the output says what was done.
 - `--skip-lfs` worktrees for reading big repos without downloading LFS files.
 - Register a folder as a T3 project.
@@ -63,7 +63,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Each wake carries a short result (last message, PR links, branch, diff size) and the usage left on each account, so the bot often doesn't need to `read`.
 - A completed wake waits while work the turn waits on is still out (a delegated task, a background command the agent waits on, a pull-request watch for up to 10 minutes) or its background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
 - When you type into a bot's thread yourself, the bot is told once and its notifications pause until you hand the thread back.
-- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <name> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).
+- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <id> --policy all` keeps every wake (see [Wake policy](docs/reference.md#wake-policy-per-bot)).
 - Unread questions and approvals are re-sent, and a restarted watcher catches up on what it missed.
 
 **Usage limits**
@@ -131,18 +131,20 @@ The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder 
 3. In Grok Bot, create a webhook routine for the bot's wake-ups (see [BOT_SETUP.md](BOT_SETUP.md#5-create-the-wake-up-routine) for a prompt). Then give the bot its webhook URL and key through the local setup page:
 
    ```powershell
-   grokbot-dispatcher setup ui --bot CoreBot
+   grokbot-dispatcher setup ui --bot <bot-id> --bot-name CoreBot
    ```
 
-   This prints a one-time link to a local page at `127.0.0.1`. Open it in your browser, paste the routine's **Webhook URL** and **Authorization header**, and click **Save**. The key is entered directly in your browser and never printed or passed through the bot.
+   `<bot-id>` is the bot's Grok Bot agent ID (a UUID; ask the bot for its own, it isn't a secret); `--bot-name` keeps the name shown in its thread titles. This prints a one-time link to a local page at `127.0.0.1`. Open it in your browser, paste the routine's **Webhook URL** and **Authorization header**, and click **Save**. The key is entered directly in your browser and never printed or passed through the bot.
 
    **Fallback (headless machines or SSH sessions where you can't open the link):** run `notify set` instead, which prompts you to paste both values at the terminal:
 
    ```powershell
-   grokbot-dispatcher notify set --bot CoreBot
+   grokbot-dispatcher notify set --bot <bot-id>
    ```
 
-   Once the bot has launched a thread, `grokbot-dispatcher notify test --bot CoreBot` posts a test wake for it; expect `"http": 200`.
+   Once the bot has launched a thread, `grokbot-dispatcher notify test --bot <bot-id>` posts a test wake for it; expect `"http": 200`.
+
+   A bot set up by name before agent IDs moves its data once with `grokbot-dispatcher bot migrate --name <old name> --id <bot-id>` (see [`bot migrate`](docs/reference.md#bot-migrate---name-old-name---id-agent-id)).
 
 4. Give the bot the skill in [`skills/grokbot-dispatcher/SKILL.md`](skills/grokbot-dispatcher/SKILL.md), with `<install-path>` replaced by your clone's folder.
 
@@ -153,7 +155,7 @@ The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKB
 The bot launches a review thread in a fresh worktree of its own:
 
 ```powershell
-grokbot-dispatcher launch --bot CoreBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
+grokbot-dispatcher launch --bot <bot-id> --bot-name CoreBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
   --title "Review PR 42" --prompt "I want a review of PR #42. Don't edit anything." `
   --worktree --repo-path C:\Users\me\dev\myapp --skip-lfs
 ```
@@ -163,7 +165,7 @@ A few minutes later the watcher wakes the bot's routine:
 
 ```json
 {
-  "bot": "CoreBot", "threadId": "…", "title": "CoreBot · Review PR 42",
+  "bot": "<bot-id>", "threadId": "…", "title": "CoreBot · Review PR 42",
   "status": "completed", "reason": "completed",
   "result": { "lastMessage": { "text": "Two issues found: …" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
   "usage": { "…": "usage left per account" }
@@ -173,7 +175,7 @@ A few minutes later the watcher wakes the bot's routine:
 The bot reports back to you, then closes the thread:
 
 ```powershell
-grokbot-dispatcher settle --bot CoreBot --thread f00dcafe
+grokbot-dispatcher settle --bot <bot-id> --thread f00dcafe
 ```
 
 ## Reference, contributing and license

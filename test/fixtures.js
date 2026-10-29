@@ -43,3 +43,9 @@ export const CLAUDE_COPY_UUID = "c0a70001-0000-4000-8000-000000000003";
 
 /** Ids for the Codex fixtures (test/fixtures/codex-*), which hold `<uuid:N>` where Codex wrote a UUID. */
 export const codexUuid = (n) => `c0de0000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** Grok Bot agent IDs, what `--bot` takes and the bots' files are named after (lib/state/bots.js). */
+export const BOT_ID = "b0700001-0000-4000-8000-000000000001";
+export const OTHER_BOT_ID = "b0700002-0000-4000-8000-000000000002";
+/** The worktree tag a bot with none kept gets: the first 8 characters of its ID (`<repo>-wt-<tag>-<n>`). */
+export const BOT_TAG = BOT_ID.slice(0, 8);

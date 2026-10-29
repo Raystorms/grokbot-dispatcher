@@ -23,6 +23,7 @@ import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { readThreadLog } from "../lib/state/thread-log.js";
 import { cliEnv, withHome } from "./cli-env.js";
+import { BOT_ID, BOT_TAG } from "./fixtures.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
@@ -288,7 +289,7 @@ const WT2 = "C:\\dev\\game-wt-CoreBot-2";
 function resumeInput(overrides = {}, targetOverrides = {}) {
   return {
     repoPath: "C:\\dev\\game",
-    botName: "CoreBot",
+    worktreeTag: "CoreBot",
     branch: "feature/x",
     branchTarget: {
       branch: "feature/x",
@@ -519,7 +520,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
     writeFileSync(path.join(home, ".grokbot-dispatcher", "t3-shared.token"), `${"a".repeat(20)}.${"b".repeat(20)}\n`);
     const env = cliEnv(home);
     const args = [
-      "launch", "--bot", "CoreBot", "--project", "game", "--instance", "codex", "--model", "m1",
+      "launch", "--bot", BOT_ID, "--bot-name", "CoreBot", "--project", "game", "--instance", "codex", "--model", "m1",
       "--title", "t", "--prompt", "p", "--worktree", "--repo-path", repo, "--branch", "feature/x",
     ];
 
@@ -528,7 +529,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(first.code, 1, first.stdout + first.stderr);
       assert.equal(first.json.ok, false);
       const wtPath = first.json.worktreePath;
-      assert.equal(real(wtPath), real(path.join(root, "game-wt-CoreBot-1")));
+      assert.equal(real(wtPath), real(path.join(root, `game-wt-${BOT_TAG}-1`)));
       assert.equal(first.json.branch, "feature/x");
       assert.equal(first.json.retry, `--worktree --worktree-path ${wtPath} --branch feature/x`);
       assert.match(first.json.error, /ticket unavailable/);
@@ -617,7 +618,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
     mkdirSync(home);
     await withHome(home, async () => {
       const err = await runWorktreeCommand(
-        { botName: "CoreBot", repoPath: repo, branch: "feature/x" },
+        { botId: "CoreBot", worktreeTag: "CoreBot", repoPath: repo, branch: "feature/x" },
         {
           addWorktreeClaim: () => {
             throw new Error("claims file is not valid JSON");
@@ -647,7 +648,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     git(repo, "commit", "-qm", "init");
     git(repo, "push", "-q", "origin", "main");
     git(repo, "remote", "set-head", "origin", "main");
-    const wt = path.join(root, "game-wt-CoreBot-1");
+    const wt = path.join(root, `game-wt-${BOT_TAG}-1`);
 
     // Fake T3: the launch request "creates" a thread on the worktree, then the socket drops.
     const threads = [{ id: "older", worktreePath: path.join(root, "elsewhere"), status: "idle" }];
@@ -687,7 +688,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     try {
       const out = await runCli(
         [
-          "launch", "--bot", "CoreBot", "--project", "game", "--instance", "codex", "--model", "m1",
+          "launch", "--bot", BOT_ID, "--bot-name", "CoreBot", "--project", "game", "--instance", "codex", "--model", "m1",
           "--title", "t", "--prompt", "p", "--worktree", "--repo-path", repo, "--branch", "feature/x",
         ],
         env,
@@ -700,7 +701,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       // What was done to the branch: a new one at origin/main.
       const main = git(repo, "rev-parse", "origin/main");
       assert.deepEqual(out.json.checkout, { branch: "feature/x", base: "origin/main", baseSha: main, headSha: main, fastForwarded: false });
-      const records = readThreadLog("CoreBot", { threadLogFile: path.join(home, ".grokbot-dispatcher", "CoreBot.threads.json") });
+      const records = readThreadLog(BOT_ID, { threadLogFile: path.join(home, ".grokbot-dispatcher", `${BOT_ID}.threads.json`) });
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));
     } finally {
       server.close();

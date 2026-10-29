@@ -41,7 +41,7 @@ describe("worktree claims", () => {
     const wt2 = "C:\\dev\\myrepo-wt-grok-2";
     const plan = planBotWorktree({
       repoPath: "C:\\dev\\myrepo",
-      botName: "grok",
+      worktreeTag: "grok",
       branch: "feature/second",
       worktreeLines: [
         { path: wt1, branch: "refs/heads/feature/old" },

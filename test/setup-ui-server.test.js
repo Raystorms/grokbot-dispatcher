@@ -6,7 +6,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createSetupServer, AFTER_SAVE_MS, IDLE_MS, LINK_MS, MAX_BAD_REQUESTS, TEST_RATE_MS } from "../lib/setup-ui/server.js";
-import { createSetupActions, validateBotName, SEND_TEST_TIMEOUT_MS } from "../lib/setup-ui/actions.js";
+import { createSetupActions, pageBotId, SEND_TEST_TIMEOUT_MS } from "../lib/setup-ui/actions.js";
+import { readBots, validateBotName } from "../lib/state/bots.js";
+import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { browserOpener, parseTimeoutMinutes, stopSetupUi } from "../lib/setup-ui/launch.js";
 import { escapeHtml, renderPage } from "../lib/setup-ui/page.js";
 import { WEBHOOK_URL, makeKey, fakeClock, rawRequest, cookiesFrom } from "./setup-ui-helpers.js";
@@ -30,8 +32,8 @@ describe("setup page server", () => {
     };
     srv = createSetupServer(
       {
-        bot: opts.bot === undefined ? "TestBot" : opts.bot,
-        actions: createSetupActions({ bot: opts.bot === undefined ? "TestBot" : opts.bot }, deps),
+        bot: opts.bot === undefined ? BOT_ID : opts.bot,
+        actions: createSetupActions({ bot: opts.bot === undefined ? BOT_ID : opts.bot }, deps),
         log: (event, fields) => logs.push({ event, ...fields }),
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
       },
@@ -80,6 +82,8 @@ describe("setup page server", () => {
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), "gd-setup-"));
+    // The --bot bot's display name, kept next to notify.json (where the page's actions look for it).
+    writeFileSync(path.join(dir, "bots.json"), JSON.stringify({ bots: { [BOT_ID]: { name: "TestBot" } } }));
   });
   afterEach(async () => {
     await srv?.close("test-end");
@@ -194,11 +198,11 @@ describe("setup page server", () => {
     const res = await save(session, { url: WEBHOOK_URL, key: `Authorization: ${key}` });
     assert.equal(res.status, 200);
     const text = await res.text();
-    assert.deepEqual(JSON.parse(text), { ok: true, saved: { bot: "TestBot", urlHost: "hooks.example.com", header: "Authorization", keySet: true } });
+    assert.deepEqual(JSON.parse(text), { ok: true, saved: { bot: BOT_ID, name: "TestBot", urlHost: "hooks.example.com", header: "Authorization", keySet: true } });
     assert.ok(!text.includes(key.split(" ")[1]));
     // Raw read on purpose: the reader fills in the default type, so only the file shows exactly what was saved.
     const stored = JSON.parse(readFileSync(path.join(dir, "notify.json"), "utf8"));
-    assert.deepEqual(stored.bots.TestBot, { url: WEBHOOK_URL, key, header: "Authorization" });
+    assert.deepEqual(stored.bots[BOT_ID], { url: WEBHOOK_URL, key, header: "Authorization" });
     assert.equal(secured.length, 1);
     assert.match(secured[0], /\.tmp$/);
     // Shuts down shortly after the save.
@@ -213,7 +217,7 @@ describe("setup page server", () => {
 
   it("keeps the header a bot already uses", async () => {
     await startServer();
-    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots: { TestBot: { url: WEBHOOK_URL, key: "old", header: "X-Routine-Key" } } }));
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots: { [BOT_ID]: { url: WEBHOOK_URL, key: "old", header: "X-Routine-Key" } } }));
     const session = await login();
     const res = await save(session, { url: WEBHOOK_URL, key: "new-value" });
     assert.equal((await res.json()).saved.header, "X-Routine-Key");
@@ -233,14 +237,35 @@ describe("setup page server", () => {
     assert.ok(!JSON.stringify(logs).includes(key.split(" ")[1]));
   });
 
-  it("without --bot the page asks for the name, and a bad name is refused", async () => {
+  it("without --bot the page asks for the agent ID and name; a bad ID, or a new bot with no name, is refused", async () => {
     await startServer({ bot: null });
     const session = await login();
     const html = await (await fetch(`${base}/`, { headers: { Cookie: session.cookie } })).text();
     assert.match(html, /id="bot" name="bot"/);
-    assert.equal((await save(session, { bot: "../evil", url: WEBHOOK_URL, key: "k" })).status, 400);
-    const ok = await save(session, { bot: "KitBot", url: WEBHOOK_URL, key: "k" });
-    assert.equal((await ok.json()).saved.bot, "KitBot");
+    assert.match(html, /id="name" name="name"/);
+    for (const bot of ["../evil", "KitBot", `${OTHER_BOT_ID}x`]) {
+      const res = await save(session, { bot, name: "KitBot", url: WEBHOOK_URL, key: "k" });
+      assert.equal(res.status, 400, bot);
+      assert.match((await res.json()).error, /agent ID/);
+    }
+    const nameless = await save(session, { bot: OTHER_BOT_ID, url: WEBHOOK_URL, key: "k" });
+    assert.equal(nameless.status, 400);
+    assert.match((await nameless.json()).error, /name is needed/);
+    assert.ok(!existsSync(path.join(dir, "notify.json")), "nothing saved");
+    const ok = await save(session, { bot: OTHER_BOT_ID.toUpperCase(), name: " KitBot ", url: WEBHOOK_URL, key: "k" });
+    assert.deepEqual((await ok.json()).saved, { bot: OTHER_BOT_ID, name: "KitBot", urlHost: "hooks.example.com", header: "Authorization", keySet: true });
+    assert.equal(readBots({ botsFile: path.join(dir, "bots.json") })[OTHER_BOT_ID].name, "KitBot");
+  });
+
+  it("a save with --bot renames the bot when another name is typed", async () => {
+    await startServer();
+    const session = await login();
+    const html = await (await fetch(`${base}/`, { headers: { Cookie: session.cookie } })).text();
+    assert.match(html, /value="TestBot"/, "the kept name is filled in");
+    assert.match(html, new RegExp(BOT_ID));
+    const res = await save(session, { name: "TestBot Two", url: WEBHOOK_URL, key: "k" });
+    assert.equal((await res.json()).saved.name, "TestBot Two");
+    assert.equal(readBots({ botsFile: path.join(dir, "bots.json") })[BOT_ID].name, "TestBot Two");
   });
 
   it("an unused link ends the server when it expires", async () => {
@@ -321,7 +346,7 @@ describe("setup page server", () => {
       // The injected deliver got the right wake and entry.
       assert.equal(deliverArgs.wake.version, 1);
       assert.equal(deliverArgs.wake.payload.status, "test");
-      assert.equal(deliverArgs.wake.payload.bot, "TestBot");
+      assert.equal(deliverArgs.wake.payload.bot, BOT_ID);
       assert.match(deliverArgs.wake.payload.message, /setup page/);
       assert.match(deliverArgs.wake.payload.threadId, /proj_setup_test/);
       assert.equal(deliverArgs.entry.url, `http://127.0.0.1:${webhook.port}/hook`);
@@ -434,7 +459,7 @@ describe("setup page server", () => {
     // A clock that always returns 0 (epoch).
     const zeroClock = { now: () => 0, timers: { setTimeout: (fn, ms) => ({ fn, ms }), clearTimeout: () => {} } };
     srv = createSetupServer(
-      { bot: "TestBot", actions: createSetupActions({ bot: "TestBot" }, { configFile: path.join(dir, "notify.json") }), log: () => {} },
+      { bot: BOT_ID, actions: createSetupActions({ bot: BOT_ID }, { configFile: path.join(dir, "notify.json") }), log: () => {} },
       { now: zeroClock.now, timers: zeroClock.timers, deliver: fakeDeliver },
     );
     info = await srv.start();
@@ -450,7 +475,7 @@ describe("setup page server", () => {
   });
 
   it("send-test: actions.sendTest returns {ok, message} even when the clock throws", async () => {
-    const actions = createSetupActions({ bot: "TestBot" }, { configFile: path.join(dir, "notify.json") });
+    const actions = createSetupActions({ bot: BOT_ID }, { configFile: path.join(dir, "notify.json") });
     const result = await actions.sendTest(
       { url: WEBHOOK_URL, key: makeKey() },
       { now: () => { throw new Error("clock exploded"); } },
@@ -520,21 +545,24 @@ describe("setup page server", () => {
 
 describe("setup page parts", () => {
   it("escapes the bot name in the page", () => {
-    const html = renderPage({ bot: '<img src=x onerror="1">', csrfCookie: "gd_csrf_1" });
+    const html = renderPage({ bot: BOT_ID, botName: '<img src=x onerror="1">', csrfCookie: "gd_csrf_1" });
     assert.ok(!html.includes("<img"));
     assert.match(html, /&lt;img src=x onerror=&quot;1&quot;&gt;/);
     assert.equal(escapeHtml("a&'"), "a&amp;&#39;");
   });
 
   it("the page has no inline script or style", () => {
-    const html = renderPage({ bot: "TestBot", csrfCookie: "gd_csrf_1" });
+    const html = renderPage({ bot: BOT_ID, botName: "TestBot", csrfCookie: "gd_csrf_1" });
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html));
     assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html));
   });
 
-  it("validates a typed bot name", () => {
-    assert.equal(validateBotName(" KitBot "), "KitBot");
-    for (const bad of ["", "..", "../x", "a/b", "a\\b", "-x", "x".repeat(65)]) assert.throws(() => validateBotName(bad));
+  it("validates a typed bot ID and name", () => {
+    assert.equal(pageBotId(null, ` ${BOT_ID.toUpperCase()} `), BOT_ID);
+    assert.equal(pageBotId(BOT_ID, "ignored"), BOT_ID, "--bot wins");
+    for (const bad of ["", "KitBot", "../x", BOT_ID.slice(0, 35)]) assert.throws(() => pageBotId(null, bad), /agent ID/);
+    assert.equal(validateBotName(" Kit Bot "), "Kit Bot");
+    for (const bad of ["", "   ", "a\nb", "Kit · Bot", "x".repeat(65)]) assert.throws(() => validateBotName(bad), (e) => e.code === "bot-name-invalid");
   });
 
   it("parses --timeout", () => {

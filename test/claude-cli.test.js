@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_SESSION_UUID } from "./fixtures.js";
+import { BOT_ID, CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { openWorker } from "../lib/backend/index.js";
@@ -34,7 +34,7 @@ guardChildProcesses();
 const FIX = fileURLToPath(new URL("./fixtures/claude-2.1.312/", import.meta.url));
 const FAKE = fileURLToPath(new URL("./helpers/fake-claude.mjs", import.meta.url));
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
-const BOT = "CoreBot";
+const BOT = BOT_ID;
 const THREAD = threadIdFor(CLAUDE_SESSION_UUID);
 const SHORT = CLAUDE_SESSION_UUID.slice(0, 8);
 const T0 = "2026-10-29T09:00:00.000Z";
@@ -221,7 +221,7 @@ describe("the CLI on the claude backend", { skip: process.platform === "win32" ?
     });
     const calls = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
-    const launched = await runCli(["launch", "--bot", BOT, "--model", "haiku", "--title", "Fix tests", "--prompt", "Fix the failing test", "--local", "--project", project], env);
+    const launched = await runCli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "haiku", "--title", "Fix tests", "--prompt", "Fix the failing test", "--local", "--project", project], env);
     assert.equal(launched.json?.ok, true, JSON.stringify(launched.json));
     assert.equal(launched.json.threadId, THREAD);
     assert.deepEqual(launched.json.session, { sessionId: CLAUDE_SESSION_UUID, id: SHORT, name: "CoreBot-fix-tests", open: `claude attach ${SHORT}`, list: "claude agents" });

@@ -11,6 +11,8 @@ import { listSessionOverview, sessionOverviewStatus } from "../lib/sessions/over
 import { run as runSessions } from "../lib/cli/commands/sessions.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { withHome } from "./cli-env.js";
+import { BOT_ID } from "./fixtures.js";
+import { setBotName } from "../lib/state/bots.js";
 
 /**
  * A backend whose `events.snapshot` and `threads.list` return what's given; `fail` throws from `connect`,
@@ -79,10 +81,10 @@ describe("sessionOverviewStatus", () => {
 });
 
 describe("listSessionOverview", () => {
-  it("merges a bot's logged thread with its backend's live state and the exact open command", async () => {
+  it("merges a bot's logged thread with its backend's live state and the exact open command, under its display name", async () => {
     const home = seedHome({
-      bots: { CoreBot: BOT_ENTRY },
-      logs: { CoreBot: [{ threadId: "fake-1", backend: "fakecli", title: "Fix tests", worktreePath: "/old/path", branch: "main" }] },
+      bots: { [BOT_ID]: BOT_ENTRY },
+      logs: { [BOT_ID]: [{ threadId: "fake-1", backend: "fakecli", title: "Fix tests", worktreePath: "/old/path", branch: "main" }] },
     });
     const remove = registerBackend(
       fakeBackend("fakecli", {
@@ -95,11 +97,13 @@ describe("listSessionOverview", () => {
     );
     try {
       await withHome(home, async () => {
+        setBotName(BOT_ID, "CoreBot");
         const { rows, warnings } = await listSessionOverview({});
         assert.deepEqual(warnings, []);
         assert.deepEqual(rows, [
           {
-            bot: "CoreBot",
+            bot: BOT_ID,
+            botName: "CoreBot",
             backend: "fakecli",
             threadId: "fake-1",
             title: "Fix tests (live)",
@@ -158,6 +162,8 @@ describe("listSessionOverview", () => {
         assert.deepEqual(warnings, []);
         assert.deepEqual(rows[0], {
           bot: "CoreBot",
+          // No display name kept for it.
+          botName: null,
           backend: "fakecli",
           threadId: "fake-gone",
           title: "Logged title",
