@@ -152,7 +152,7 @@ The bot follows [BOT_SETUP.md](BOT_SETUP.md): it asks which computer and folder 
 
 4. Give the bot the skill in [`skills/grokbot-dispatcher/SKILL.md`](skills/grokbot-dispatcher/SKILL.md), with `<install-path>` replaced by your clone's folder.
 
-The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKBOT_DISPATCHER_HOME`). To update, run `git pull` in the clone.
+The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKBOT_DISPATCHER_HOME`). To update, run `git pull` in the clone, or click **Update** in the tray icon's menu (Windows and macOS), which fast-forwards from origin's `main` and restarts the watcher on the new code.
 
 ## Quick example
 

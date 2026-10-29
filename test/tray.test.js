@@ -110,6 +110,25 @@ describe("tray supervisor", () => {
     }
   });
 
+  it("action:update runs the watcher's update, and a failing one is logged, not thrown", async () => {
+    let updates = 0;
+    const t = run("update", {
+      update: async () => {
+        updates++;
+        throw new Error("boom");
+      },
+    });
+    try {
+      await t.waitFor(() => t.logs.some((l) => l.event === "tray-update-failed"), "update");
+      assert.equal(updates, 1);
+      assert.ok(t.logs.some((l) => l.event === "tray-update"));
+      assert.equal(t.tray.status().running, true, "the helper stays up");
+    } finally {
+      t.tray.stop();
+      await exited(t.spawns[0]);
+    }
+  });
+
   it("logs error lines redacted", async () => {
     const t = run("error");
     try {
@@ -333,13 +352,15 @@ describe("watch --status tray field", () => {
     }
   });
 
-  it("watcherStatus includes it", () => {
+  it("watcherStatus includes it, and the last Update", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-status-"));
     try {
       const pidFile = path.join(dir, "watch.pid.json");
       const tray = { running: true, pid: process.pid, reason: null };
-      writeFileSync(pidFile, JSON.stringify({ pid: process.pid, heartbeatAt: new Date().toISOString(), tray }));
+      const update = { state: "up-to-date", message: "Up to date at abc1234", at: new Date().toISOString() };
+      writeFileSync(pidFile, JSON.stringify({ pid: process.pid, heartbeatAt: new Date().toISOString(), tray, update }));
       assert.deepEqual(watcherStatus({ pidFile }).tray, tray);
+      assert.deepEqual(watcherStatus({ pidFile }).update, update, "the tray's last Update");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -4,8 +4,9 @@
 # Keep this file ASCII: PowerShell 5.1 reads a script without a BOM in the ANSI code page.
 #
 # stdout lines (UTF-8, flushed after each): `ready` once the icon is up, `action:open-setup`,
-# `action:stop` (then it exits), `error:<text>`. It reads only `watch.pid.json` in the data folder,
-# never notify.json or keys.
+# `action:update`, `action:stop` (then it exits), `error:<text>`. It reads only `watch.pid.json` in the
+# data folder, never notify.json or keys; its `update` field (the watcher's self-update,
+# lib/watcher/self-update.js) is shown on and under the Update item.
 #
 # It exits 0 by itself once the watcher is gone: it holds a handle to the watcher process from the
 # start (so a reused pid can't fool it) and checks it every second, also while the menu is open;
@@ -30,6 +31,12 @@ $StatusErrorMax = 60
 $TipMax = 63 # NotifyIcon.Text limit on .NET Framework
 $Ellipsis = [string][char]0x2026
 $Dot = [string][char]0x00B7
+# After a click, how long the Update item says Updating... before the watcher's own state shows.
+$UpdatePendingMs = 10000
+# Update states during which the item is greyed out: the watcher is updating, or about to restart.
+$UpdateBusy = @('running', 'restarting')
+# The icons (assets/logo/tray.ico and tray-error.ico; see assets/logo/src/tray.mjs).
+$IconDir = Join-Path (Join-Path (Join-Path $PSScriptRoot '..') '..') (Join-Path 'assets' 'logo')
 
 $script:stdout = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), (New-Object System.Text.UTF8Encoding $false))
 $script:stdout.NewLine = "`n"
@@ -40,6 +47,9 @@ $script:header = $null
 $script:loopRunning = $false
 $script:exitCode = 0
 $script:quitting = $false
+$script:updateItem = $null
+$script:updateLine = $null
+$script:updateClickedAt = [DateTime]::MinValue
 
 function Out-Line([string]$line) {
   try {
@@ -121,66 +131,18 @@ function Get-Field($info, [string]$name) {
 
 function Is-Int($v) { return ($v -is [int] -or $v -is [long]) }
 
-# A filled navy circle with a thin light outline (seen on dark and light taskbars) and a status
-# dot: blue while watching, amber after an error. Built as a 32-bit BMP .ico in memory.
-function New-StatusIcon([System.Drawing.Color]$dotColor) {
-  $sizes = @(16, 20, 24, 32, 48)
-  $images = @()
-  foreach ($s in $sizes) {
-    $bmp = New-Object System.Drawing.Bitmap($s, $s, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
+# The repo's tray icon at the small-icon size (the logo's orb, links and nodes, with a rim that shows
+# on dark and light taskbars); the application icon when the checkout has none.
+function Get-TrayIcon([string]$name) {
+  $file = [System.IO.Path]::GetFullPath((Join-Path $IconDir $name))
+  if ([System.IO.File]::Exists($file)) {
     try {
-      $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-      $g.Clear([System.Drawing.Color]::Transparent)
-      $w = [Math]::Max(1.0, $s / 16.0)
-      $m = $w / 2 + 0.5
-      $navy = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 27, 42, 74))
-      $light = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 226, 232, 240), $w)
-      $g.FillEllipse($navy, $m, $m, $s - 2 * $m, $s - 2 * $m)
-      $g.DrawEllipse($light, $m, $m, $s - 2 * $m, $s - 2 * $m)
-      $d = $s * 0.42
-      $x = $s - $d - $m + 0.5
-      $dot = New-Object System.Drawing.SolidBrush($dotColor)
-      $ring = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 27, 42, 74), $w)
-      $g.FillEllipse($dot, $x, $x, $d, $d)
-      $g.DrawEllipse($ring, $x, $x, $d, $d)
-      $navy.Dispose(); $light.Dispose(); $dot.Dispose(); $ring.Dispose()
-    } finally {
-      $g.Dispose()
+      return New-Object System.Drawing.Icon($file, [System.Windows.Forms.SystemInformation]::SmallIconSize)
+    } catch {
+      Report-Error "could not load $($name): $($_.Exception.Message)"
     }
-    # BITMAPINFOHEADER + bottom-up BGRA rows + an all-zero AND mask (alpha does the masking).
-    $ms = New-Object System.IO.MemoryStream
-    $bw = New-Object System.IO.BinaryWriter($ms)
-    $maskRow = [int]([Math]::Ceiling($s / 32.0) * 4)
-    $bw.Write([int]40); $bw.Write([int]$s); $bw.Write([int]($s * 2)); $bw.Write([int16]1); $bw.Write([int16]32)
-    $bw.Write([int]0); $bw.Write([int]($s * $s * 4 + $maskRow * $s)); $bw.Write([int]0); $bw.Write([int]0); $bw.Write([int]0); $bw.Write([int]0)
-    for ($y = $s - 1; $y -ge 0; $y--) {
-      for ($x2 = 0; $x2 -lt $s; $x2++) {
-        $c = $bmp.GetPixel($x2, $y)
-        $bw.Write([byte]$c.B); $bw.Write([byte]$c.G); $bw.Write([byte]$c.R); $bw.Write([byte]$c.A)
-      }
-    }
-    $bw.Write((New-Object byte[] ($maskRow * $s)))
-    $bw.Flush()
-    $images += , $ms.ToArray()
-    $bw.Dispose(); $bmp.Dispose()
   }
-  $ico = New-Object System.IO.MemoryStream
-  $iw = New-Object System.IO.BinaryWriter($ico)
-  $iw.Write([int16]0); $iw.Write([int16]1); $iw.Write([int16]$sizes.Count)
-  $offset = 6 + 16 * $sizes.Count
-  for ($i = 0; $i -lt $sizes.Count; $i++) {
-    $s = $sizes[$i]
-    $iw.Write([byte]($s % 256)); $iw.Write([byte]($s % 256)); $iw.Write([byte]0); $iw.Write([byte]0)
-    $iw.Write([int16]1); $iw.Write([int16]32); $iw.Write([int]$images[$i].Length); $iw.Write([int]$offset)
-    $offset += $images[$i].Length
-  }
-  foreach ($img in $images) { $iw.Write($img) }
-  $iw.Flush()
-  $ico.Position = 0
-  $result = New-Object System.Drawing.Icon($ico, [System.Windows.Forms.SystemInformation]::SmallIconSize)
-  $iw.Dispose()
-  return $result
+  return [System.Drawing.SystemIcons]::Application
 }
 
 function Get-Status($info) {
@@ -203,6 +165,35 @@ function Show-Status($info) {
   $script:icon.Text = $st.Tip
   $want = if ($st.Error) { $script:errorIcon } else { $script:okIcon }
   if (-not [object]::ReferenceEquals($script:icon.Icon, $want)) { $script:icon.Icon = $want }
+  Show-Update $(if ($info) { Get-Field $info 'update' } else { $null })
+}
+
+# The Update item and the line under it, from the pid record's `update`. Greyed out as Updating...
+# from a click until the watcher's newer state shows (or $UpdatePendingMs passes).
+function Show-Update($update) {
+  $state = $null
+  $message = ''
+  $at = [DateTime]::MinValue
+  if ($update -is [System.Management.Automation.PSCustomObject]) {
+    $state = [string](Get-Field $update 'state')
+    $m = Get-Field $update 'message'
+    if ($m -is [string]) { $message = One-Line $m $StatusErrorMax }
+    $parsed = [DateTime]::MinValue
+    if ([DateTime]::TryParse([string](Get-Field $update 'at'), [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$parsed)) { $at = $parsed }
+  }
+  $pending = $false
+  if ($script:updateClickedAt -gt [DateTime]::MinValue) {
+    $sinceClick = ([DateTime]::UtcNow - $script:updateClickedAt).TotalMilliseconds
+    $pending = $sinceClick -lt $UpdatePendingMs -and $at -lt $script:updateClickedAt.AddSeconds(-1)
+  }
+  $busy = $pending -or ($UpdateBusy -contains $state)
+  $script:updateItem.Enabled = -not $busy
+  if (-not $busy) { $script:updateItem.Text = 'Update' }
+  elseif ($pending -or -not $message) { $script:updateItem.Text = "Updating$Ellipsis" }
+  else { $script:updateItem.Text = $message.Replace('&', '&&') }
+  $script:updateLine.Text = $message.Replace('&', '&&')
+  $script:updateLine.Available = (-not $busy) -and [bool]$message
 }
 
 try {
@@ -233,14 +224,25 @@ try {
   [System.Windows.Forms.Application]::add_ThreadException({ param($s, $e) Report-Error $e.Exception })
   [System.Windows.Forms.Application]::EnableVisualStyles()
 
-  $script:okIcon = New-StatusIcon ([System.Drawing.Color]::FromArgb(255, 59, 158, 255))
-  $script:errorIcon = New-StatusIcon ([System.Drawing.Color]::FromArgb(255, 245, 166, 35))
+  $script:okIcon = Get-TrayIcon 'tray.ico'
+  $script:errorIcon = Get-TrayIcon 'tray-error.ico'
 
   $menu = New-Object System.Windows.Forms.ContextMenuStrip
   $script:header = New-Object System.Windows.Forms.ToolStripMenuItem('Watcher running')
   $script:header.Enabled = $false
   $open = New-Object System.Windows.Forms.ToolStripMenuItem("Open status / setup$Ellipsis")
   $open.add_Click({ try { Out-Line 'action:open-setup' } catch { Report-Error $_ } })
+  $script:updateItem = New-Object System.Windows.Forms.ToolStripMenuItem('Update')
+  $script:updateItem.add_Click({
+    try {
+      $script:updateClickedAt = [DateTime]::UtcNow
+      Show-Update $null
+      Out-Line 'action:update'
+    } catch { Report-Error $_ }
+  })
+  $script:updateLine = New-Object System.Windows.Forms.ToolStripMenuItem('')
+  $script:updateLine.Enabled = $false
+  $script:updateLine.Available = $false
   $stop = New-Object System.Windows.Forms.ToolStripMenuItem('Stop watcher')
   $stop.add_Click({
     # The supervisor kills this process as soon as it reads the line (TerminateProcess, no cleanup),
@@ -252,6 +254,8 @@ try {
   })
   [void]$menu.Items.Add($script:header)
   [void]$menu.Items.Add($open)
+  [void]$menu.Items.Add($script:updateItem)
+  [void]$menu.Items.Add($script:updateLine)
   [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
   [void]$menu.Items.Add($stop)
 

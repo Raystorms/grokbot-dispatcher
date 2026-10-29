@@ -4,36 +4,31 @@
 
 | File | Use |
 |------|-----|
-| `logo.svg` | Full square logo (ring + orb + nodes) |
+| `logo.svg` | Full square logo (ring + orb + links + nodes) |
 | `logo-wordmark.svg` | Wordmark for light backgrounds (README, docs) |
 | `logo-wordmark-dark.svg` | Wordmark for dark backgrounds |
 | `logo-512.png`, `logo-256.png` | Raster logo at 512 and 256 px |
-| `mark.svg` | Circle mark for standard sizes (32 px and up) |
-| `mark-small.svg` | Circle mark optimised for 16 and 24 px (wider strokes) |
-| `mark-template.svg` | macOS menu-bar template source (black + alpha mask) |
-| `mark-16.png`, `mark-24.png` | Small mark, pixel-hinted by `src/hint.py` |
-| `mark-32.png`, `mark-48.png`, `mark-256.png` | Mark at standard icon sizes |
-| `mark-template.png` | macOS menu-bar template image at 18 px |
-| `mark-template@2x.png` | macOS menu-bar template image at 36 px (Retina) |
-| `icon.ico` | Windows tray icon (16, 24, 32, 48, 256 px, embedded) |
+| `tray-template.png`, `tray-template@2x.png` | macOS menu-bar template image (black + alpha, so it follows the light or dark menu bar), 24 x 18 pt at 1x and 2x |
+| `tray.ico` | Windows notification-area icon (16, 20, 24, 32, 40, 48, 64 px; 32-bit BMP entries) |
+| `tray-error.ico` | The same with amber links and nodes, shown while the watcher's polls fail |
 | `social.png` | Open Graph / social preview card (not shipped in the npm package) |
+
+The tray icons are the logo's own shapes, not the orb alone: the orb with its eyes, and the three links fanning out to their nodes (the dispatching), so the icon isn't mistaken for a Grok Bot's.
 
 ## Rebuilding
 
-Two scripts live in `src/`. Run them from any directory — they always write output to `assets/logo/`.
+The scripts live in `src/`. Run them from any directory — they always write output to `assets/logo/`.
 
-**Regenerate all SVGs** (requires only Python's stdlib):
+**Regenerate the SVGs** (requires only Python's stdlib):
 
 ```sh
 python3 src/gen.py
 ```
 
-**Regenerate pixel-hinted PNGs and the template images** (requires `Pillow`, `numpy`, and `rsvg-convert`):
+**Regenerate the tray icons** (requires only Node):
 
 ```sh
-python3 src/hint.py
+node src/tray.mjs [--preview <dir>]
 ```
 
-`mark-small.svg` is the source for the 16 px and 24 px mark PNGs and for `icon.ico`. Re-exporting `mark-small.svg` alone is not enough to reproduce `mark-16.png`, `mark-24.png`, or `icon.ico` — those need the pixel-hinting pass in `hint.py`.
-
-The Windows `icon.ico` bundles all five sizes (16/24/32/48/256 px) and must be rebuilt with an ICO-aware tool such as `icotool` or Inkscape after updating the relevant PNGs.
+It draws the shapes itself (sampled 16 x 16 per pixel) and encodes the PNG and ICO files, so no image tool is needed. `--preview <dir>` also writes every Windows size as a PNG there, to look at.
