@@ -16,6 +16,25 @@ function writeThreadLog(file, threads) {
 }
 
 describe("worktree busy resolution", () => {
+  it("a worktree this bot logged a thread on another backend for stays held: T3 can't tell whether it is settled", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const logFile = join(dir, "grok.threads.json");
+    writeThreadLog(logFile, [
+      { threadId: "th_t3", worktreePath: "C:\\dev\\myrepo-wt-grok-1", projectId: "p", createdAt: "2020-01-01T00:00:00.000Z" },
+      { threadId: "claude-sess_1", backend: "claude", worktreePath: "C:\\dev\\myrepo-wt-grok-2", createdAt: "2020-01-01T00:00:00.000Z" },
+    ]);
+    const { heldPaths, threadsChecked, pathReasons } = await resolveBusyWorktreePaths("grok", {
+      token: "tok",
+      threadLogFile: logFile,
+      claimsFile: join(dir, "grok.worktree-claims.json"),
+      // Neither is in T3's shell: the T3 one was deleted (frees its worktree), the other is not T3's at all.
+      getShellSnapshot: async () => ({ threads: [], archivedThreads: [] }),
+    });
+    assert.deepEqual([...heldPaths], [normalizePathNative("C:\\dev\\myrepo-wt-grok-2")]);
+    assert.equal(threadsChecked, true);
+    assert.match(pathReasons.get(normalizePathNative("C:\\dev\\myrepo-wt-grok-2")), /logged claude thread claude-sess_1/);
+  });
+
   it("treats idle shell thread as not busy", () => {
     const verdict = isThreadBlockingWorktreeReuse({
       shellThread: { id: "th_1", status: "idle" },

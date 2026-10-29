@@ -35,5 +35,11 @@ export function claimsToken({ sid = KEY_SESSION_ID, iat = 0, exp, tag = "" } = {
   return `${payload}.${"ZmFrZV9zaWduYXR1cmVfZm9yX3Rlc3Rz"}`;
 }
 
+/** Claude Code session ids (the full UUID `--resume` takes; its first 8 characters are the short id `claude agents` shows). */
+export const CLAUDE_SESSION_UUID = "5e550001-0000-4000-8000-000000000001";
+export const OTHER_CLAUDE_SESSION_UUID = "5e550002-0000-4000-8000-000000000002";
+/** A copy the CLI started instead of continuing the session (test/fixtures/claude-2.1.312/bg-copy.txt). */
+export const CLAUDE_COPY_UUID = "c0a70001-0000-4000-8000-000000000003";
+
 /** Ids for the Codex fixtures (test/fixtures/codex-*), which hold `<uuid:N>` where Codex wrote a UUID. */
 export const codexUuid = (n) => `c0de0000-0000-4000-8000-${String(n).padStart(12, "0")}`;

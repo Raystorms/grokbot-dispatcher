@@ -1,0 +1,6 @@
+note: session 5e550001 is already running in the background, so this started a copy as c0a70001. `claude attach 5e550001` opens the original.
+backgrounded · c0a70001
+  claude agents             list sessions
+  claude attach c0a70001    open in this terminal
+  claude logs c0a70001      show recent output
+  claude stop c0a70001      stop this session
