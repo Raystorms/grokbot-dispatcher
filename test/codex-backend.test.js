@@ -5,13 +5,13 @@
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
 import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand } from "../lib/backend/codex/daemon.js";
-import { gitWritableRoots, turnSettings } from "../lib/backend/codex/sandbox.js";
+import { turnSettings } from "../lib/backend/codex/sandbox.js";
+import { launchThread, sendPrompt, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
 import { createCodexStream, SYNC_MS } from "../lib/backend/codex/live.js";
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
@@ -73,20 +73,6 @@ async function withCodexHome(daemon, fn) {
       else process.env[k] = v;
     }
   }
-}
-
-const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-
-/** A repository with one commit and a linked worktree on `feat`. */
-function repoWithWorktree() {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-git-")));
-  const repo = path.join(root, "app");
-  mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "-c", "user.email=bot@example.com", "-c", "user.name=TestBot", "commit", "-q", "--allow-empty", "-m", "init");
-  const wt = path.join(root, "app-wt");
-  git(repo, "worktree", "add", "-q", wt, "-b", "feat");
-  return { root, repo, wt };
 }
 
 describe(`the Codex daemon connection (fixtures from codex ${CODEX_VERSION})`, () => {
@@ -176,21 +162,13 @@ describe(`the Codex daemon connection (fixtures from codex ${CODEX_VERSION})`, (
 });
 
 describe("the Codex sandbox", () => {
-  it("a linked worktree may write the git folders a commit needs, never the repository's config or hooks", () => {
-    const { root, repo, wt } = repoWithWorktree();
-    try {
-      const common = path.join(repo, ".git");
-      assert.deepEqual(gitWritableRoots(wt), [path.join(common, "worktrees", "app-wt"), path.join(common, "objects"), path.join(common, "refs"), path.join(common, "logs")]);
-      assert.deepEqual(gitWritableRoots(repo), [], "a main checkout gets none (its index is in the protected folder)");
-      assert.deepEqual(gitWritableRoots(root), [], "not a checkout");
-      const s = turnSettings({ worktree: wt, model: "gpt-6-luna", effort: "low" });
-      assert.equal(s.approvalPolicy, "on-request");
-      assert.deepEqual({ ...s.sandboxPolicy, writableRoots: undefined }, { type: "workspaceWrite", writableRoots: undefined, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
-      assert.ok(!s.sandboxPolicy.writableRoots.some((p) => /config|hooks/.test(p)));
-      assert.deepEqual([s.model, s.effort], ["gpt-6-luna", "low"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  it("workspace-write without network, approvals on request, and no writable root beyond the worktree", () => {
+    const s = turnSettings({ model: "gpt-6-luna", effort: "low" });
+    assert.equal(s.approvalPolicy, "on-request");
+    // No git folder is made writable: a linked worktree's `commondir` or `config.worktree` would let the agent
+    // choose what git runs next time outside the sandbox, so a commit asks for approval instead.
+    assert.deepEqual(s.sandboxPolicy, { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
+    assert.deepEqual([s.model, s.effort], ["gpt-6-luna", "low"]);
   });
 });
 
@@ -569,6 +547,87 @@ describe("Codex --wait", () => {
     } finally {
       await daemon.close();
     }
+  });
+});
+
+/** A connection that answers each method from `answers` (a function or a value); records what it was sent. */
+function fakeConn(answers, sent = []) {
+  return {
+    sent,
+    connect: async () => ({
+      request: async (method, params) => {
+        sent.push({ method, params });
+        const a = answers[method];
+        return typeof a === "function" ? a(params) : (a ?? {});
+      },
+      respond() {},
+      close() {},
+    }),
+  };
+}
+
+describe("Codex review fixes (round 2)", () => {
+  it("a daemon connection that closes before it is up doesn't throw in the stream; it counts as a failed connect", async () => {
+    const timers = fakeTimers();
+    let failedConnects = 0;
+    const stream = createCodexStream({
+      timers,
+      onValues: () => {},
+      onConnectFailed: () => failedConnects++,
+      readRegistry: () => ({ sequence: 1, sessions: { t: { threadId: "codex-x", bot: BOT, backend: "codex", sessionId: codexUuid(1), state: "busy" } } }),
+      // As the socket does: the close comes from its own event, before initialize's answer.
+      connect: ({ onClose }) =>
+        new Promise((_resolve, reject) =>
+          setImmediate(() => {
+            onClose("closed during initialize");
+            reject(Object.assign(new Error("closed during initialize"), { code: "codex-unreachable" }));
+          }),
+        ),
+    });
+    await withHome(newHome(), async () => {
+      stream.start();
+      await timers.advance(SYNC_MS);
+      await flush();
+    });
+    stream.stop();
+    assert.ok(failedConnects >= 1);
+  });
+
+  it("a first turn whose answer was lost leaves the session followed; one the daemon refused stops it", async () => {
+    const { wt, root } = (() => {
+      const r = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
+      homes.push(r);
+      return { wt: r, root: r };
+    })();
+    assert.ok(root);
+    const spec = { title: "t", modelSelection: { model: "gpt-6-luna" }, workspace: { type: "worktree", path: wt, branch: "feat" }, prompt: "go" };
+    await withHome(newHome(), async () => {
+      const lost = fakeConn({ "thread/start": { thread: { id: codexUuid(11) } }, "turn/start": () => Promise.reject(Object.assign(new Error("no answer"), { outcomeUnknown: true })) });
+      await assert.rejects(launchThread({ bot: BOT }, spec, lost), /may have started/);
+      assert.equal(findSession(threadIdOf(codexUuid(11))).state, "busy");
+      const refused = fakeConn({ "thread/start": { thread: { id: codexUuid(12) } }, "turn/start": () => Promise.reject(new Error("refused")) });
+      await assert.rejects(launchThread({ bot: BOT }, spec, refused), /did not start/);
+      assert.equal(findSession(threadIdOf(codexUuid(12))).state, "stopped");
+    });
+  });
+
+  it("--wait doesn't take an earlier prompt of the same words for the one it sent", async () => {
+    await withHome(newHome(), async () => {
+      const session = codexUuid(13);
+      const threadId = threadIdOf(session);
+      recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "idle" });
+      // The first "Run the tests" turn, seen and ended.
+      recordSentMessage(BOT, threadId, promptDigest("Run the tests"));
+      writeHookEvent({ backend: "codex", event: "prompt-submitted", sessionId: session, prompt: "Run the tests" });
+      writeHookEvent({ backend: "codex", event: "turn-ended", sessionId: session, message: "first run" });
+      for (let i = 0; i < 3; i++) ingestHookEvents("codex");
+      const conn = fakeConn({ "thread/resume": { thread: { status: { type: "idle" } } }, "thread/turns/list": { data: [{ id: "turn-2", status: "completed", items: [{ type: "agentMessage", id: "a2", text: "second run", phase: "final_answer" }] }] } });
+      const sent = await sendPrompt({ bot: BOT }, threadId, "Run the tests", {}, conn);
+      assert.equal(sent.messageId, `${promptDigest("Run the tests")}#2`);
+      // The watcher hasn't seen the second one yet: not the first turn's id, the daemon's turn instead.
+      const turn = await waitForTurn({ bot: BOT }, threadId, { timeoutSec: 10 }, { ...conn, settleMs: 300 });
+      assert.deepEqual([turn.lastRunId, turn.lastAssistantMessage], [null, "second run"]);
+    });
   });
 });
 

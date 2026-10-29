@@ -132,7 +132,7 @@ describe("the codex backend through the CLI", () => {
     assert.equal(turn.approvalPolicy, "on-request");
     assert.equal(turn.sandboxPolicy.type, "workspaceWrite");
     assert.equal(turn.sandboxPolicy.networkAccess, false);
-    assert.deepEqual(turn.sandboxPolicy.writableRoots, ["worktrees/app-wt", "objects", "refs", "logs"].map((p) => path.join(repo, ".git", p)));
+    assert.deepEqual(turn.sandboxPolicy.writableRoots, [], "no git folder made writable");
     assert.deepEqual([turn.model, turn.effort], ["gpt-6-luna", "low"]);
     assert.doesNotMatch(JSON.stringify(daemon.calls), /danger|full-access|"never"/);
     await withHome(home, () => {
