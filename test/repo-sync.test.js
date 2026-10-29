@@ -9,7 +9,7 @@ import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
 import { checkoutHolders, runSync } from "../lib/repo/sync.js";
 import { worktreeHolders } from "../lib/backend/t3/worktree-busy.js";
 import { recordSession } from "../lib/state/session-registry.js";
-import { appendThreadRecord } from "../lib/state/thread-log.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 const free = { holders: async () => ({ holders: [], warnings: [] }) };
 const refusal = async (fn) => {
@@ -112,7 +112,7 @@ describe("which threads hold a checkout", () => {
       assert.deepEqual((await checkoutHolders(r.wt)).holders, []);
       recordSession({ bot: "CoreBot", backend: "claude", threadId: "claude-s1", sessionId: "s1", worktree: r.wt, state: "idle" });
       recordSession({ bot: "GuideBot", backend: "codex", threadId: "codex-s2", sessionId: "s2", worktree: r.wt, state: "stopped" });
-      appendThreadRecord("KitBot", { threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: "KitBot",  threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
       const { holders, warnings } = await checkoutHolders(r.wt);
       assert.deepEqual(holders.map((h) => [h.backend, h.threadId]).sort(), [["claude", "claude-s1"], ["t3", THREAD_ID]]);
       assert.equal(warnings.length, 1, "T3 had no key, so its logged thread counts");
@@ -123,7 +123,7 @@ describe("which threads hold a checkout", () => {
   it("T3 unreachable: a logged thread launched in a project's own folder may be running in a main checkout, not in a worktree", async () => {
     const r = makeRepos();
     await withHome(r.home, async () => {
-      appendThreadRecord("KitBot", { threadId: THREAD_ID, backend: "t3", workspace: "local", branch: "main" });
+      upsertThread({ bot: "KitBot",  threadId: THREAD_ID, backend: "t3", workspace: "local", branch: "main" });
       const main = await worktreeHolders(null, r.app);
       assert.equal(main.checked, false);
       assert.deepEqual(main.holders.map((h) => h.threadId), [THREAD_ID]);

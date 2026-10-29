@@ -12,7 +12,7 @@ import { fakeGh, makeRepos, prFields, quick } from "./repo-helpers.js";
 import { runMerge } from "../lib/repo/merge.js";
 import { insideThread } from "../lib/repo/thread-guard.js";
 import { recordSession } from "../lib/state/session-registry.js";
-import { appendThreadRecord } from "../lib/state/thread-log.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -62,8 +62,8 @@ describe("merge", () => {
     });
     const synced = [];
     await withHome(r.home, async () => {
-      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
-      appendThreadRecord(BOT, { threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: path.join(r.root, "elsewhere"), branch: "other" });
+      upsertThread({ bot: BOT,  threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: BOT,  threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: path.join(r.root, "elsewhere"), branch: "other" });
       const out = await runMerge(
         { bot: BOT, pr: 7, repoPath: r.app, syncPaths: [r.app], restartWatcher: true },
         {
@@ -103,8 +103,8 @@ describe("merge", () => {
       [OTHER_THREAD_ID]: { id: OTHER_THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false },
     });
     await withHome(r.home, async () => {
-      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: other.wt, branch: "feature" });
-      appendThreadRecord(BOT, { threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: BOT,  threadId: THREAD_ID, backend: "t3", worktreePath: other.wt, branch: "feature" });
+      upsertThread({ bot: BOT,  threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
       const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
       assert.deepEqual(out.settled, [OTHER_THREAD_ID]);
       assert.deepEqual(threads.settled, [OTHER_THREAD_ID]);
@@ -117,7 +117,7 @@ describe("merge", () => {
     const { run } = fakeGh(() => prFields(r.head, done ? { state: "MERGED" } : {}), { onMerge: () => ((done = true), { code: 0 }) });
     const threads = fakeThreads({ "claude-s1": { id: "claude-s1", worktreePath: r.wt, branch: "feature", settled: false } });
     await withHome(r.home, async () => {
-      appendThreadRecord(BOT, { threadId: "claude-s1", backend: "claude", workspace: "local" });
+      upsertThread({ bot: BOT,  threadId: "claude-s1", backend: "claude", workspace: "local" });
       const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
       assert.deepEqual(out.settled, ["claude-s1"]);
     });
@@ -130,7 +130,7 @@ describe("merge", () => {
     const run = async (cmd, args, opts) => (done && cmd === "gh" && args[1] === "view" ? { code: 1, stdout: "", stderr: "HTTP 502", timedOut: false, ms: 1 } : gh.run(cmd, args, opts));
     const threads = fakeThreads({ [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false } });
     await withHome(r.home, async () => {
-      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: BOT,  threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
       const out = await runMerge(
         { bot: BOT, pr: 7, repoPath: r.app, syncPaths: [r.app], restartWatcher: true },
         { ...quick, run, env: {}, cwd: r.root, ...threads, sync: async () => assert.fail("no sync"), restart: async () => assert.fail("no restart") },
@@ -158,7 +158,7 @@ describe("merge", () => {
     const { run } = fakeGh(prFields(r.head));
     const threads = fakeThreads({ [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false } });
     await withHome(r.home, async () => {
-      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: BOT,  threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
       const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app, syncPaths: [r.app] }, { ...quick, run, env: {}, cwd: r.root, ...threads, sync: async () => assert.fail("no sync") });
       assert.equal(out.merged, false);
       assert.deepEqual(threads.settled, []);
@@ -171,7 +171,7 @@ describe("merge never runs inside a dispatched thread", () => {
   it("knows a thread by the mark it sets, T3's or Claude Code's session id, or the working directory", async () => {
     const r = makeRepos();
     await withHome(r.home, async () => {
-      appendThreadRecord(BOT, { threadId: THREAD_ID, backend: "t3", worktreePath: path.join(r.root, "t3-wt"), branch: "b" });
+      upsertThread({ bot: BOT,  threadId: THREAD_ID, backend: "t3", worktreePath: path.join(r.root, "t3-wt"), branch: "b" });
       recordSession({ bot: BOT, backend: "claude", threadId: "claude-s1", sessionId: "s1", worktree: path.join(r.root, "cc-wt"), state: "idle" });
       mkdirSync(path.join(r.root, "t3-wt", "src"), { recursive: true });
       const outside = r.root;

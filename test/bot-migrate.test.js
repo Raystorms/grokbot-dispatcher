@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 import { listBots, migrateBot } from "../lib/state/bot-migrate.js";
 import { botDisplayName, botWorktreeTag, readBots } from "../lib/state/bots.js";
 import { findBotConfig, moveBotNotifyEntries, readNotifyConfig } from "../lib/state/notify-config.js";
-import { readThreadLog } from "../lib/state/thread-log.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { readReadState } from "../lib/state/read-state-store.js";
 import { readActiveWorktreeClaims } from "../lib/state/worktree-claims.js";
@@ -18,21 +17,25 @@ import { readWorktreeOptions } from "../lib/state/worktree-options.js";
 import { listSessions } from "../lib/state/session-registry.js";
 import { readTakeovers } from "../lib/state/takeover-store.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
-import { readNotifyState, readTrackedThreads } from "../lib/state/notify-state-store.js";
-import { readSettledThreads } from "../lib/state/settled-store.js";
+import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { listBotWorktrees } from "../lib/worktree/paths.js";
 import { withWatcherStopped } from "../lib/watcher/supervisor.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { makeKey } from "./setup-ui-helpers.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
+import { botThreads, migrateLegacyThreads, settledSection, trackedThreads } from "../lib/state/thread-store.js";
 
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const KEY = makeKey();
 const URL_PATH = "/hooks/migrate-secret-path";
 const NOW = new Date().toISOString();
 
-/** A data folder as a bot named CoreBot left it before agent IDs: every per-bot file and every shared one. */
-function legacyHome({ name = "CoreBot" } = {}) {
+/**
+ * A data folder as a bot named CoreBot left it before agent IDs: every per-bot file and every shared one, its threads
+ * in the thread logs and Settled section of the version before the thread store, already moved into the store as the
+ * first command of this version does (`migrated: false`: left for the command to move).
+ */
+function legacyHome({ name = "CoreBot", migrated = true } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), "gd-migrate-"));
   const dir = path.join(home, ".grokbot-dispatcher");
   mkdirSync(path.join(dir, "watch-dry-run"), { recursive: true });
@@ -76,6 +79,7 @@ function legacyHome({ name = "CoreBot" } = {}) {
   writeFileSync(path.join(dir, "watch-dry-run", "notify-state.json"), JSON.stringify({ version: 1, threads: { th_t3: { bot: name, key: "k" } } }));
   // Another bot's data is left alone.
   w("GuideBot.threads.json", { threads: [{ threadId: "th_g", backend: "t3", title: "GuideBot · x", createdAt: NOW }] });
+  if (migrated) migrateLegacyThreads({ dir });
   return { home, dir };
 }
 
@@ -103,7 +107,7 @@ function snapshot(dir) {
 
 describe("bot migrate", () => {
   it("moves every file, notify.json entry and shared bot field to the ID, keeps a private backup, and prints no secret", async () => {
-    const { home, dir } = legacyHome();
+    const { home, dir } = legacyHome({ migrated: false });
     const before = snapshot(dir);
     const r = await cli(home, ["bot", "migrate", "--name", "corebot", "--id", BOT_ID.toUpperCase()]);
     assert.equal(r.code, 0, r.stdout + r.stderr);
@@ -114,7 +118,7 @@ describe("bot migrate", () => {
     const out = r.json;
     assert.equal(out.bot, BOT_ID);
     assert.equal(out.name, "CoreBot", "the name as its files had it");
-    assert.deepEqual(out.moved.map((m) => m.to).sort(), ["threads", "sent", "read", "worktrees", "worktree-claims"].map((k) => `${BOT_ID}.${k}.json`).sort());
+    assert.deepEqual(out.moved.map((m) => m.to).sort(), ["sent", "read", "worktrees", "worktree-claims"].map((k) => `${BOT_ID}.${k}.json`).sort());
     assert.deepEqual(out.notify.sort(), ["bots", "pauseAt", "wake"]);
     assert.deepEqual(Object.fromEntries(out.updated.map((u) => [u.file, u.count])), {
       "cli-sessions.json": 2,
@@ -122,7 +126,8 @@ describe("bot migrate", () => {
       "auto-resume.json": 1,
       "notify-state.json": 6,
       "notify-state.codex.json": 1,
-      "settled.codex.json": 2,
+      // Its three logged threads and the settled one, which the command moved into the thread store first.
+      "threads.*.json": 4,
       "watch-dry-run/notify-state.json": 1,
     });
     assert.equal(out.watcherStopped, false);
@@ -131,7 +136,12 @@ describe("bot migrate", () => {
     const backup = out.backup;
     assert.ok(backup.startsWith(path.join(dir, "migrate-backup")));
     assert.equal(readFileSync(path.join(backup, "notify.json"), "utf8"), before["notify.json"]);
-    assert.equal(readFileSync(path.join(backup, "CoreBot.threads.json"), "utf8"), before["CoreBot.threads.json"]);
+    assert.ok(readdirSync(backup).includes("threads.active.json"), "the thread store as it was before the move");
+    // The thread store's own migration (the command's first step) kept the old thread files in a backup of its own.
+    const storeBackup = readdirSync(path.join(dir, "migrate-backup")).find((d) => d.endsWith("-thread-store"));
+    for (const f of ["CoreBot.threads.json", "GuideBot.threads.json", "settled.codex.json"]) {
+      assert.equal(readFileSync(path.join(dir, "migrate-backup", storeBackup, f), "utf8"), before[f], f);
+    }
     assert.equal(readFileSync(path.join(backup, "watch-dry-run-notify-state.json"), "utf8"), before[path.join("watch-dry-run", "notify-state.json")]);
     if (process.platform !== "win32") {
       assert.equal(statSync(backup).mode & 0o777, 0o700);
@@ -140,7 +150,7 @@ describe("bot migrate", () => {
 
     await withHome(home, () => {
       // Read back through each store: everything is the ID's now.
-      assert.equal(readThreadLog(BOT_ID).length, 3);
+      assert.equal(botThreads(BOT_ID).length, 4);
       assert.deepEqual(readSentLog(BOT_ID).threads.th_t3.messages, ["m_1"]);
       assert.equal(readReadState(BOT_ID).threads.th_t3, "cursor_1");
       assert.equal(readWorktreeOptions(BOT_ID)["/dev/app-wt-CoreBot-1"].skipLfs, true);
@@ -162,19 +172,21 @@ describe("bot migrate", () => {
       assert.equal(state.pauses.th_t3.bot, BOT_ID);
       assert.equal(state.settling.th_t3.item.payload.bot, BOT_ID);
       assert.equal(readNotifyState({ backend: "codex" }).state.threads["codex-th"].bot, BOT_ID);
-      const settled = readSettledThreads({ backend: "codex" }).threads["codex-old"];
+      const settled = settledSection("codex").threads["codex-old"];
       assert.equal(settled.bot, BOT_ID, "a settled thread comes back as the ID's");
       assert.equal(settled.record.bot, BOT_ID);
       // The watcher tracks the same threads, now under the ID, on every backend.
-      assert.deepEqual(readTrackedThreads().filter((t) => t.bot === BOT_ID).map((t) => [t.threadId, t.backend]), [["th_t3", "t3"], ["th_claude", "claude"], ["codex-th", "codex"]]);
+      assert.deepEqual(trackedThreads().filter((t) => t.bot === BOT_ID && !t.settled).map((t) => [t.threadId, t.backend]), [["th_t3", "t3"], ["th_claude", "claude"], ["codex-th", "codex"]]);
+      // Another bot's threads stay its own (its logged thread, and its session cli-sessions.json had).
+      assert.deepEqual(botThreads("GuideBot").map((r) => r.threadId).sort(), ["th_g", "th_other"]);
       // The name is kept for display, and as the worktree tag: the bot's existing worktrees are still its own.
       assert.equal(botDisplayName(BOT_ID), "CoreBot");
       assert.equal(botWorktreeTag(BOT_ID), "CoreBot");
       assert.deepEqual(listBotWorktrees([{ path: "/dev/app-wt-CoreBot-1" }, { path: "/dev/app-wt-CoreBot-2" }], "/dev/app", botWorktreeTag(BOT_ID)).map((w) => w.index), [1, 2]);
       assert.deepEqual(listBots().legacy, ["GuideBot"], "only the bot not moved yet is left under its name");
     });
-    assert.ok(!existsSync(path.join(dir, "CoreBot.threads.json")));
-    assert.ok(existsSync(path.join(dir, "GuideBot.threads.json")));
+    assert.ok(!existsSync(path.join(dir, "CoreBot.sent.json")));
+    assert.ok(!existsSync(path.join(dir, "CoreBot.threads.json")), "the thread logs are in the store now");
   });
 
   it("run again, it finds nothing left, changes nothing and makes no backup", async () => {
@@ -189,7 +201,7 @@ describe("bot migrate", () => {
 
   it("refuses, changing nothing, when the ID already has a file or webhook the move would overwrite", async () => {
     for (const [what, seed] of [
-      ["a thread log", (dir) => writeFileSync(path.join(dir, `${BOT_ID}.threads.json`), JSON.stringify({ threads: [{ threadId: "th_new" }] }))],
+      ["a sent log", (dir) => writeFileSync(path.join(dir, `${BOT_ID}.sent.json`), JSON.stringify({ threads: {} }))],
       ["a webhook", (dir) => {
         const config = JSON.parse(readFileSync(path.join(dir, "notify.json"), "utf8"));
         config.bots[BOT_ID] = { url: "https://hooks.example.com/new", key: "new", header: "Authorization" };
@@ -203,7 +215,7 @@ describe("bot migrate", () => {
       assert.equal(r.code, 1, what);
       assert.equal(r.json.code, "bot-migrate-conflict", what);
       assert.match(r.json.error, /Nothing was changed/);
-      assert.match(r.json.hint, what === "a webhook" ? /notify\.json "bots"/ : /threads\.json already exists/);
+      assert.match(r.json.hint, what === "a webhook" ? /notify\.json "bots"/ : /sent\.json already exists/);
       assert.ok(!r.stdout.includes(KEY.split(" ")[1]));
       assert.deepEqual(snapshot(dir), before, `${what}: nothing changed, no backup`);
     }
@@ -227,16 +239,16 @@ describe("bot migrate", () => {
 
   it("a run cut short after it tagged the ID picks up the rest when run again", async () => {
     const { home, dir } = legacyHome();
-    // As a run stopped after writing bots.json and moving the thread log: the rest is still under the name.
+    // As a run stopped after writing bots.json and moving the sent log: the rest is still under the name.
     writeFileSync(path.join(dir, "bots.json"), JSON.stringify({ bots: { [BOT_ID]: { name: "CoreBot", worktreeTag: "CoreBot" } } }));
-    renameSync(path.join(dir, "CoreBot.threads.json"), path.join(dir, `${BOT_ID}.threads.json`));
+    renameSync(path.join(dir, "CoreBot.sent.json"), path.join(dir, `${BOT_ID}.sent.json`));
     await withHome(home, () => {
       const out = migrateBot({ name: "CoreBot", id: BOT_ID });
       assert.equal(out.ok, true);
       assert.equal(out.alreadyMigrated, undefined);
-      assert.deepEqual(out.moved.map((m) => m.to).sort(), ["read", "sent", "worktree-claims", "worktrees"].map((k) => `${BOT_ID}.${k}.json`));
+      assert.deepEqual(out.moved.map((m) => m.to).sort(), ["read", "worktree-claims", "worktrees"].map((k) => `${BOT_ID}.${k}.json`));
       assert.deepEqual(out.notify.sort(), ["bots", "pauseAt", "wake"]);
-      assert.equal(readThreadLog(BOT_ID).length, 3);
+      assert.equal(botThreads(BOT_ID).length, 4);
       assert.equal(migrateBot({ name: "CoreBot", id: BOT_ID }).alreadyMigrated, true);
     });
   });
@@ -283,7 +295,8 @@ describe("bot migrate", () => {
       const [run] = readdirSync(path.join(dir, "migrate-backup"));
       const left = readdirSync(path.join(dir, "migrate-backup", run));
       assert.ok(!left.some((f) => f.startsWith("notify.json")), `no copy of notify.json left: ${left}`);
-      assert.ok(existsSync(path.join(dir, "CoreBot.threads.json")), "nothing moved");
+      assert.ok(existsSync(path.join(dir, "CoreBot.sent.json")), "nothing moved");
+      assert.equal(botThreads("CoreBot").length, 4, "the threads are still the name's");
       assert.equal(findBotConfig(readNotifyConfig(), BOT_ID), null);
     });
   });
@@ -297,7 +310,7 @@ describe("bot migrate", () => {
         return fn(info);
       }, { tryTakeSpawnLock: () => true, releaseSpawnLock: () => {}, watchDirs: [] });
       assert.throws(() => migrateBot({ name: "CoreBot", id: BOT_ID }, { withWatcherStopped: appear }), (e) => e.code === "bot-migrate-conflict");
-      assert.ok(existsSync(path.join(dir, "CoreBot.threads.json")), "no file moved");
+      assert.ok(existsSync(path.join(dir, "CoreBot.sent.json")), "no file moved");
       assert.ok(findBotConfig(readNotifyConfig(), "CoreBot"), "the webhook stayed with the files");
       assert.equal(readBots()[BOT_ID], undefined, "bots.json unchanged: the ID wasn't tagged with the name");
     });
@@ -351,8 +364,9 @@ describe("bot migrate", () => {
       assert.equal(out.ok, true);
       assert.deepEqual(taken, [path.join(dir, "watch.spawn.lock"), path.join(dry, "watch.spawn.lock")]);
       assert.deepEqual(released, taken);
-      // Before each of the ten file locks, the notify.json and bots.json changes, and each shared file.
-      assert.ok(touches >= 10 + 2 + out.updated.length, `refreshed ${touches} times`);
+      // Before each of the eight file locks, the notify.json and bots.json changes, and each shared file (the thread
+      // store's rename among them).
+      assert.ok(touches >= 8 + 2 + out.updated.length, `refreshed ${touches} times`);
       // A start under way in either folder: refused, and the lock already taken is let go.
       const got = [];
       const freed = [];
@@ -366,12 +380,12 @@ describe("bot migrate", () => {
   });
 
   it("bot list names the old names still to move", async () => {
-    const { home } = legacyHome();
+    const { home } = legacyHome({ migrated: false });
     const before = await cli(home, ["bot", "list"]);
     assert.deepEqual(before.json, { ok: true, bots: [], legacy: ["CoreBot", "GuideBot"] });
     assert.ok(!before.stdout.includes(URL_PATH));
     await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
     const after = await cli(home, ["bot", "list"]);
-    assert.deepEqual(after.json, { ok: true, bots: [{ id: BOT_ID, name: "CoreBot", webhook: true, threads: 3 }], legacy: ["GuideBot"] });
+    assert.deepEqual(after.json, { ok: true, bots: [{ id: BOT_ID, name: "CoreBot", webhook: true, threads: 4 }], legacy: ["GuideBot"] });
   });
 });

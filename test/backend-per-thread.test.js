@@ -8,8 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { CAPABILITIES, openThreadWorker, openWorker, registerBackend } from "../lib/backend/index.js";
 import { DEFAULT_BACKEND, recordBackend } from "../lib/backend/default.js";
-import { readThreadLog } from "../lib/state/thread-log.js";
-import { readNotifyState, readTrackedThreads, writeNotifyState } from "../lib/state/notify-state-store.js";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { notifyStatePath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { createLane, createLaneSet, ownThreads } from "../lib/watcher/lane.js";
@@ -22,6 +21,7 @@ import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID, OTHER_THREAD_UUID, THREAD_ID, THREAD_UUID } from "./fixtures.js";
 import { setBotName } from "../lib/state/bots.js";
+import { botThreads, trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const AFTER = "2026-10-21T08:00:00.000Z";
@@ -32,7 +32,7 @@ function makeHome(logs = {}, { t3Port } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), "gd-per-thread-"));
   const data = path.join(home, ".grokbot-dispatcher");
   mkdirSync(data, { recursive: true });
-  for (const [bot, threads] of Object.entries(logs)) writeFileSync(path.join(data, `${bot}.threads.json`), JSON.stringify({ threads }));
+  for (const [bot, threads] of Object.entries(logs)) for (const rec of threads) upsertThread({ ...rec, bot }, { dir: data });
   if (t3Port) {
     mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
     writeFileSync(path.join(home, ".t3", "userdata", "server-runtime.json"), JSON.stringify({ port: t3Port }));
@@ -90,20 +90,20 @@ describe("old records are read as t3's", () => {
     assert.equal(recordBackend({ threadId: "th_1", backend: " Fake " }), "fake");
   });
 
-  it("readThreadLog and readTrackedThreads carry each record's backend, old ones as t3", async () => {
+  it("botThreads and trackedThreads carry each record's backend, one given none as t3", async () => {
     const home = makeHome({
-      CoreBot: [{ threadId: THREAD_ID, projectId: "p", title: "old", createdAt: T0 }, { threadId: "fake_1", backend: "fake", title: "new" }],
+      CoreBot: [{ threadId: THREAD_ID, projectId: "p", title: "old", createdAt: T0 }, { threadId: "fake_1", backend: "fake", title: "new", createdAt: AFTER }],
       KitBot: [{ threadId: "th_2", backend: "t3", pauseAt: 10 }],
     });
     await withHome(home, () => {
-      assert.deepEqual(readThreadLog("CoreBot"), [
-        { threadId: THREAD_ID, projectId: "p", title: "old", createdAt: T0, backend: "t3" },
-        { threadId: "fake_1", backend: "fake", title: "new" },
-      ]);
-      assert.deepEqual(readTrackedThreads(), [
-        { bot: "CoreBot", threadId: THREAD_ID, backend: "t3" },
-        { bot: "CoreBot", threadId: "fake_1", backend: "fake" },
-        { bot: "KitBot", threadId: "th_2", backend: "t3", pauseAt: 10 },
+      assert.deepEqual(
+        botThreads("CoreBot").map((r) => [r.threadId, r.backend, r.title, r.state]),
+        [[THREAD_ID, "t3", "old", "active"], ["fake_1", "fake", "new", "active"]],
+      );
+      assert.deepEqual(trackedThreads(), [
+        { bot: "CoreBot", threadId: THREAD_ID, backend: "t3", settled: false },
+        { bot: "CoreBot", threadId: "fake_1", backend: "fake", settled: false },
+        { bot: "KitBot", threadId: "th_2", backend: "t3", settled: false, pauseAt: 10 },
       ]);
     });
   });
@@ -255,7 +255,7 @@ describe("commands use the thread's backend and record it", () => {
       delete process.env.GROKBOT_DISPATCHER_BACKEND;
       const forked = await runFork({ values: { bot: BOT_ID, thread: "fake_new" }, flags: {}, positional: [] }, "fork");
       assert.equal(forked.threadId, "fake_fork");
-      assert.deepEqual(readThreadLog(BOT_ID).map((r) => [r.threadId, r.backend]), [["fake_new", "fake"], ["fake_fork", "fake"]]);
+      assert.deepEqual(botThreads(BOT_ID).map((r) => [r.threadId, r.backend]), [["fake_new", "fake"], ["fake_fork", "fake"]]);
       const out = await runSettle({ values: { bot: BOT_ID, thread: "fake_fork" }, flags: {}, positional: [] }, "settle");
       assert.equal(out.ok, true);
       assert.deepEqual(settled, ["settle"]);
@@ -277,7 +277,7 @@ describe("threads --bot reads each thread's live state from its backend", () => 
       throw new Error("down backend unreachable");
     };
     const live = fakeBackend("fake", { groups: { threads: { list: () => [{ id: "fake_1", title: "live title", status: "idle", settled: false, archived: false }] } } });
-    // Lists none of its threads: its record of `fake_1` must not take the fake backend's `fake_1`.
+    // Lists none of its threads: its record shows unknown, whatever another backend lists.
     const other = fakeBackend("other", { groups: { threads: { list: () => [] } } });
     const removers = [registerBackend(down.backend), registerBackend(live.backend), registerBackend(other.backend)];
     try {
@@ -288,9 +288,9 @@ describe("threads --bot reads each thread's live state from its backend", () => 
         assert.equal(out.warnings.length, 1);
         assert.match(out.warnings[0], /"down" backend's threads could not be read/);
       });
-      // Each record takes its live state from its own backend, even when another backend lists the same id;
-      // a backend this install doesn't have is named in a warning.
-      await withHome(makeHome({ CoreBot: [{ threadId: "fake_1", backend: "fake" }, { threadId: "fake_1", backend: "other" }, { threadId: "gone_1", backend: "gone" }] }), async () => {
+      // Each record takes its live state from its own backend (the store has one record per thread id); a backend
+      // this install doesn't have is named in a warning.
+      await withHome(makeHome({ CoreBot: [{ threadId: "fake_1", backend: "fake" }, { threadId: "other_1", backend: "other" }, { threadId: "gone_1", backend: "gone" }] }), async () => {
         process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
         const out = await runThreads({ values: { bot: "CoreBot" } });
         assert.deepEqual(out.threads.map((t) => [t.backend, t.status]), [["fake", "idle"], ["other", "unknown"], ["gone", "unknown"]]);

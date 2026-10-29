@@ -9,13 +9,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findSession } from "../lib/state/session-registry.js";
 import { readSentLog } from "../lib/state/sent-log.js";
-import { readThreadLog } from "../lib/state/thread-log.js";
 import { promptDigest } from "../lib/sessions/hook-events.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, codexUuid } from "./fixtures.js";
 import { codexFixture } from "./codex-fixtures.js";
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { botThreads } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -139,7 +139,7 @@ describe("the codex backend through the CLI", () => {
       const session = findSession(THREAD);
       assert.deepEqual([session.backend, session.sessionId, session.worktree, session.branch, session.open], ["codex", SESSION, wt, "feat", out.json.session.open]);
       assert.ok(readSentLog(BOT).threads[THREAD].messages.includes(turn.clientUserMessageId), "recorded before it was sent");
-      assert.equal(readThreadLog(BOT)[0].backend, "codex");
+      assert.equal(botThreads(BOT)[0].backend, "codex");
     });
   });
 
