@@ -16,6 +16,7 @@ import { createLane, createLaneSet, ownThreads } from "../lib/watcher/lane.js";
 import { run as runLaunch } from "../lib/cli/commands/launch.js";
 import { run as runFork } from "../lib/cli/commands/fork.js";
 import { run as runSettle } from "../lib/cli/commands/settle.js";
+import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { withHome } from "./cli-env.js";
 import { OTHER_THREAD_UUID, THREAD_ID, THREAD_UUID } from "./fixtures.js";
 
@@ -186,6 +187,25 @@ describe("thread ids route to the backend that owns them", () => {
     });
   });
 
+  it("a short id is refused when a backend that could hold it fails to answer, even if another finds one", async () => {
+    const down = fakeBackend("down");
+    down.backend.threads.resolveId = async () => {
+      throw new Error("down backend unreachable");
+    };
+    const removeDown = registerBackend(down.backend);
+    try {
+      await withHome(makeHome({ CoreBot: [{ threadId: FAKE_FULL, backend: "fake" }] }), async () => {
+        // The selected backend can't be asked: the fake backend's match may not be the only one.
+        await assert.rejects(openThreadWorker(OTHER_THREAD_UUID.slice(0, 8), { bot: "CoreBot", name: "down" }), /down backend unreachable/);
+        // The same id is found when every backend answers.
+        const ok = await openThreadWorker(OTHER_THREAD_UUID.slice(0, 8), { bot: "CoreBot", name: "fake" });
+        assert.deepEqual([ok.worker.backend, ok.threadId], ["fake", FAKE_FULL]);
+      });
+    } finally {
+      removeDown();
+    }
+  });
+
   it("a record naming a backend this build doesn't have fails with unknown-backend", async () => {
     await withHome(makeHome({ CoreBot: [{ threadId: "gone_1", backend: "gone" }] }), async () => {
       await assert.rejects(openThreadWorker("gone_1", { bot: "CoreBot" }), (e) => e.code === "unknown-backend" && /"gone" backend/.test(e.message));
@@ -227,6 +247,33 @@ describe("commands use the thread's backend and record it", () => {
       assert.deepEqual(settled, ["settle"]);
       assert.deepEqual(fake.calls.filter((c) => c.m === "settle").map((c) => c.args), [["fake_fork"]]);
     });
+  });
+});
+
+describe("threads --bot reads each thread's live state from its backend", () => {
+  it("a selected backend that can't be read leaves only its own threads unknown when the bot uses another too", async () => {
+    const down = fakeBackend("down");
+    down.backend.threads.list = async () => {
+      throw new Error("down backend unreachable");
+    };
+    const live = fakeBackend("fake", { groups: { threads: { list: () => [{ id: "fake_1", title: "live title", status: "idle", settled: false, archived: false }] } } });
+    const removers = [registerBackend(down.backend), registerBackend(live.backend)];
+    try {
+      await withHome(makeHome({ CoreBot: [{ threadId: "down_1", backend: "down" }, { threadId: "fake_1", backend: "fake" }] }), async () => {
+        process.env.GROKBOT_DISPATCHER_BACKEND = "down";
+        const out = await runThreads({ values: { bot: "CoreBot" } });
+        assert.deepEqual(out.threads.map((t) => [t.threadId, t.backend, t.status]), [["down_1", "down", "unknown"], ["fake_1", "fake", "idle"]]);
+        assert.equal(out.warnings.length, 1);
+        assert.match(out.warnings[0], /"down" backend's threads could not be read/);
+      });
+      // A bot with threads on the selected backend only: its failure fails the command, as before.
+      await withHome(makeHome({ CoreBot: [{ threadId: "down_1", backend: "down" }] }), async () => {
+        process.env.GROKBOT_DISPATCHER_BACKEND = "down";
+        await assert.rejects(runThreads({ values: { bot: "CoreBot" } }), /down backend unreachable/);
+      });
+    } finally {
+      for (const remove of removers) remove();
+    }
   });
 });
 
