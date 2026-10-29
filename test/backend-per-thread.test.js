@@ -267,7 +267,9 @@ describe("threads --bot reads each thread's live state from its backend", () => 
       throw new Error("down backend unreachable");
     };
     const live = fakeBackend("fake", { groups: { threads: { list: () => [{ id: "fake_1", title: "live title", status: "idle", settled: false, archived: false }] } } });
-    const removers = [registerBackend(down.backend), registerBackend(live.backend)];
+    // Lists none of its threads: its record of `fake_1` must not take the fake backend's `fake_1`.
+    const other = fakeBackend("other", { groups: { threads: { list: () => [] } } });
+    const removers = [registerBackend(down.backend), registerBackend(live.backend), registerBackend(other.backend)];
     try {
       await withHome(makeHome({ CoreBot: [{ threadId: "down_1", backend: "down" }, { threadId: "fake_1", backend: "fake" }] }), async () => {
         process.env.GROKBOT_DISPATCHER_BACKEND = "down";
@@ -275,6 +277,14 @@ describe("threads --bot reads each thread's live state from its backend", () => 
         assert.deepEqual(out.threads.map((t) => [t.threadId, t.backend, t.status]), [["down_1", "down", "unknown"], ["fake_1", "fake", "idle"]]);
         assert.equal(out.warnings.length, 1);
         assert.match(out.warnings[0], /"down" backend's threads could not be read/);
+      });
+      // Each record takes its live state from its own backend, even when another backend lists the same id;
+      // a backend this install doesn't have is named in a warning.
+      await withHome(makeHome({ CoreBot: [{ threadId: "fake_1", backend: "fake" }, { threadId: "fake_1", backend: "other" }, { threadId: "gone_1", backend: "gone" }] }), async () => {
+        process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
+        const out = await runThreads({ values: { bot: "CoreBot" } });
+        assert.deepEqual(out.threads.map((t) => [t.backend, t.status]), [["fake", "idle"], ["other", "unknown"], ["gone", "unknown"]]);
+        assert.ok(out.warnings.some((w) => /"gone" backend is not one/.test(w)), out.warnings.join("; "));
       });
       // A bot with threads on another backend only: that backend's failure fails the command too.
       await withHome(makeHome({ CoreBot: [{ threadId: "down_1", backend: "down" }] }), async () => {
