@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listBots, migrateBot } from "../lib/state/bot-migrate.js";
 import { botDisplayName, botWorktreeTag, readBots } from "../lib/state/bots.js";
-import { findBotConfig, readNotifyConfig } from "../lib/state/notify-config.js";
+import { findBotConfig, moveBotNotifyEntries, readNotifyConfig } from "../lib/state/notify-config.js";
 import { readThreadLog } from "../lib/state/thread-log.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { readReadState } from "../lib/state/read-state-store.js";
@@ -252,6 +252,32 @@ describe("bot migrate", () => {
       assert.equal(out.ok, true);
       assert.deepEqual(seen, [{ watcherStopped: false }, "released"]);
       assert.throws(() => withWatcherStopped(() => assert.fail("ran"), { tryTakeSpawnLock: () => false }), (e) => e.code === "watcher-starting");
+    });
+  });
+
+  it("an ID key in notify.json in another case is still the ID's: a conflict, not a second entry", async () => {
+    const { home, dir } = legacyHome();
+    const config = JSON.parse(readFileSync(path.join(dir, "notify.json"), "utf8"));
+    config.bots[BOT_ID.toUpperCase()] = { url: "https://hooks.example.com/new", key: "new", header: "Authorization" };
+    writeFileSync(path.join(dir, "notify.json"), JSON.stringify(config));
+    const before = snapshot(dir);
+    const r = await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
+    assert.equal(r.json.code, "bot-migrate-conflict");
+    assert.deepEqual(snapshot(dir), before);
+    await withHome(home, () => {
+      assert.deepEqual(moveBotNotifyEntries("CoreBot", BOT_ID), { moved: ["wake", "pauseAt"], conflicts: ["bots"] }, "the locked move checks again, and moves nothing on a conflict");
+    });
+  });
+
+  it("a notify.json backup that can't be secured is removed, and nothing is migrated", async () => {
+    const { home, dir } = legacyHome();
+    await withHome(home, () => {
+      assert.throws(() => migrateBot({ name: "CoreBot", id: BOT_ID }, { secureSecretFile: () => { throw new Error("icacls failed"); } }), /icacls failed/);
+      const [run] = readdirSync(path.join(dir, "migrate-backup"));
+      const left = readdirSync(path.join(dir, "migrate-backup", run));
+      assert.ok(!left.some((f) => f.startsWith("notify.json")), `no copy of notify.json left: ${left}`);
+      assert.ok(existsSync(path.join(dir, "CoreBot.threads.json")), "nothing moved");
+      assert.equal(findBotConfig(readNotifyConfig(), BOT_ID), null);
     });
   });
 
