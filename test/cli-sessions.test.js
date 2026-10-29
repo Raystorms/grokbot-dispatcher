@@ -163,7 +163,7 @@ describe("session registry", () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", startedAt: T0 });
       recordSession({ bot: "KitBot", backend: "otherc", sessionId: "sess_2", state: "idle", startedAt: "2026-10-29T08:00:00.000Z" });
       assert.deepEqual(listSessions({ bot: "corebot" }), [
-        { threadId: THREAD, bot: BOT, backend: BACKEND, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", startedAt: T0, state: "busy", stateAt: listSessions()[0].stateAt },
+        { threadId: THREAD, bot: BOT, backend: BACKEND, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", open: null, startedAt: T0, state: "busy", stateAt: listSessions()[0].stateAt },
       ]);
       assert.deepEqual(listSessions({ backend: "otherc" }).map((s) => [s.threadId, s.state]), [["sess_2", "idle"]], "the thread id defaults to the session id");
       assert.equal(listSessions().length, 2);

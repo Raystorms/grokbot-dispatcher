@@ -1,0 +1,1 @@
+Workspace not trusted. Run `claude` in /Users/me/work/app-wt-CoreBot-1 once and accept the trust prompt, then retry.

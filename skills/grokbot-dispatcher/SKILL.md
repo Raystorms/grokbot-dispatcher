@@ -69,6 +69,7 @@ On a wake:
 - `send --bot <you> --thread <id> --prompt-file <path> [--attach <path>]...` continues a thread for a follow-up; keep threads open while there's more to ask. Its output reports `landed`: `started`, `steered`, `queued` (behind the current turn), `held` or `stuck`; on `stuck`, check the thread before resending.
 - When done, `settle` any thread with no PR (reviews, questions, research). T3 settles threads itself when their PR merges. Unsettled threads keep their worktree.
 - Also available: `model` (between turns), `rename`, `fork` (T3's fork currently fails on its first turn), `archive`/`unarchive`, `compact`, `interrupt`, `stop`, `usage`, `worktree --explain`.
+- On the Claude Code backend (`GROKBOT_DISPATCHER_BACKEND=claude`) each thread is a Claude Code background session: give the user the `session.open` command `launch` prints (`claude attach <id>`; `claude agents` lists them all). Approvals there are the user's, in the session. A `send` while a turn runs fails with `session-busy`: wait for the wake. `workspace-not-trusted` means the user must run `claude` once in that repository and trust it.
 - Thread commands other than `read` act only on your own threads; `--any-thread` only when the user asks. `read` works on any thread and changes nothing. Never undo, roll back, delete, pin or snooze; leave those to the user.
 - Save each thread to memory (id, project, model, workspace, branch, PR, goal, date).
 
