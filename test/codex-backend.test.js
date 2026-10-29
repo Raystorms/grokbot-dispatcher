@@ -12,7 +12,7 @@ import { openRpc } from "../lib/backend/codex/rpc.js";
 import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand } from "../lib/backend/codex/daemon.js";
 import { turnSettings } from "../lib/backend/codex/sandbox.js";
 import { launchThread, sendPrompt, waitForTurn } from "../lib/backend/codex/session-ops.js";
-import { notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
+import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
 import { createCodexStream, SYNC_MS } from "../lib/backend/codex/live.js";
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
 import { buildCodexReadView } from "../lib/backend/codex/read.js";
@@ -627,6 +627,58 @@ describe("Codex review fixes (round 2)", () => {
       // The watcher hasn't seen the second one yet: not the first turn's id, the daemon's turn instead.
       const turn = await waitForTurn({ bot: BOT }, threadId, { timeoutSec: 10 }, { ...conn, settleMs: 300 });
       assert.deepEqual([turn.lastRunId, turn.lastAssistantMessage], [null, "second run"]);
+    });
+  });
+});
+
+describe("Codex review fixes (round 3)", () => {
+  it("an approval replayed after the catch-up reported its turn's end is over: neither it nor its answer goes out", async () => {
+    await withHome(newHome(), () => {
+      const session = codexUuid(21);
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(session), sessionId: session, state: "busy" });
+      const ask = { threadId: session, turnId: "turn-1", itemId: "exec-1", startedAtMs: 1793264757378, command: "curl -sI https://example.com" };
+      assert.equal(report(turnsEvents(session, [{ id: "turn-1", status: "completed", startedAt: 1793264755, items: [{ type: "userMessage", id: "u1", clientId: null, content: [{ type: "text", text: "go", text_elements: [] }] }] }], () => false)), 2);
+      assert.equal(report(requestEvents("item/commandExecution/requestApproval", ask)), 0);
+      assert.equal(report(resolvedEvents(session, askKey(ask))), 0);
+      assert.equal(report(resolvedEvents(session, askKey({ ...ask, itemId: "never-asked" }))), 0, "the answer to an approval never reported");
+      assert.equal(report(requestEvents("item/commandExecution/requestApproval", { ...ask, turnId: "turn-2" })), 1, "a running turn's approval goes out");
+      for (let i = 0; i < 5; i++) ingestHookEvents("codex");
+      const a = findSession(threadIdOf(session)).activity;
+      assert.deepEqual([a.turn, a.runs[0].status], [2, "completed"], "turn 1 ended; the new approval opened turn 2");
+    });
+  });
+
+  it("a step is redacted before it is cut, so no part of a secret is left", () => {
+    const token = "Zx81Qp0LmN4vR7tY2wK9Ab3Cd5Ef7Gh9";
+    const turns = [{ id: "t1", status: "completed", startedAt: 1793264597, items: [{ type: "webSearch", id: "w1", query: `${"a ".repeat(40)}${token}` }] }];
+    const { view } = buildCodexReadView({ turns, rec: {}, status: {}, steps: true, all: true });
+    assert.equal(view.items.length, 1);
+    assert.doesNotMatch(JSON.stringify(view), new RegExp(token.slice(0, 12)));
+  });
+
+  it("--wait finds the prompt it sent even when the daemon answered the send slowly", async () => {
+    await withHome(newHome(), async () => {
+      const session = codexUuid(22);
+      const threadId = threadIdOf(session);
+      recordSession({ bot: BOT, backend: "codex", threadId, sessionId: session, state: "idle" });
+      let clock = Date.parse("2026-10-29T09:00:00.000Z");
+      // A send the daemon refused first: the retry's id is one higher than the session will number it.
+      recordSentMessage(BOT, threadId, promptDigest("Ship it"));
+      const conn = fakeConn({
+        "thread/resume": { thread: { status: { type: "idle" } } },
+        "thread/turns/list": { data: [] },
+        "turn/start": () => {
+          clock += 3_000; // the answer came three seconds after the prompt was taken
+          return { turn: { id: "turn-1" } };
+        },
+      });
+      const sent = await sendPrompt({ bot: BOT }, threadId, "Ship it", {}, { ...conn, now: () => clock });
+      assert.equal(sent.messageId, `${promptDigest("Ship it")}#2`);
+      writeHookEvent({ backend: "codex", event: "prompt-submitted", sessionId: session, prompt: "Ship it", at: new Date(clock - 2_500).toISOString() });
+      writeHookEvent({ backend: "codex", event: "turn-ended", sessionId: session, message: "Shipped." });
+      for (let i = 0; i < 3; i++) ingestHookEvents("codex");
+      const turn = await waitForTurn({ bot: BOT }, threadId, { timeoutSec: 10 }, { ...conn, settleMs: 300 });
+      assert.deepEqual([turn.lastRunId, turn.lastAssistantMessage], [`${threadId}:turn:1`, "Shipped."]);
     });
   });
 });
