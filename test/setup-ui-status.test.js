@@ -289,7 +289,7 @@ describe("status mode server", () => {
     assert.match(html, /data-mode="status"/);
     assert.match(html, /id="status-view"/);
     assert.match(html, /id="setup-view"/);
-    assert.match(html, /Claude Code and Codex coming soon/);
+    assert.match(html, /T3 Code, Claude Code and Codex are supported/);
   });
 
   it("/api/status requires a session; without one it refuses", async () => {
@@ -415,10 +415,10 @@ describe("status mode server", () => {
     assert.equal(noCsrf.status, 403);
   });
 
-  it("status page renders backend placeholder text (data-mode=status has coming-soon section)", () => {
+  it("status page renders the backend line (data-mode=status has a backend-info section)", () => {
     const html = renderStatusPage({ csrfCookie: "gd_csrf_1" });
     assert.match(html, /data-mode="status"/);
-    assert.match(html, /Claude Code and Codex coming soon/);
+    assert.match(html, /T3 Code, Claude Code and Codex are supported/);
     assert.match(html, /id="status-view"/);
     assert.match(html, /id="setup-view"/);
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(html), "no inline script");
