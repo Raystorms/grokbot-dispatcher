@@ -9,6 +9,7 @@ import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
 import { createSelfUpdater, HANDOFF_MAX_AGE_MS, spawnRestarter, takeUpdateHandoff, updateInstall } from "../lib/watcher/self-update.js";
 import { EventEmitter } from "node:events";
 import { readJsonSafe } from "../lib/json-store.js";
+import { restartWatcher } from "../lib/repo/sync.js";
 
 const free = { holders: async () => ({ holders: [], warnings: [] }) };
 const short = (sha) => sha.slice(0, 7);
@@ -201,6 +202,75 @@ describe("tray Update: a restart that doesn't happen", () => {
     assert.equal(existsSync(t.handoffFile), false, "no stale note for a later watcher");
     assert.equal((await t.u.run()).state, "restarting", "the next click tries again");
     assert.equal(t.restarts.length, 2);
+  });
+});
+
+describe("tray Update: the restart owed after a failed one", () => {
+  it("a fast-forward that changed no code (only the icons) and whose restart failed: the next click restarts", async () => {
+    const r = makeRepos();
+    const landed = landOnMain(r, "tray.ico");
+    let fail = true;
+    // The code stamp never moves here (isStale is false throughout): only assets came in.
+    const t = updater(r, {
+      isStale: () => false,
+      spawnRestart: async () => {
+        if (fail) throw new Error("spawn EAGAIN");
+        t.restarts.push(Date.now());
+        return 4242;
+      },
+    });
+    assert.equal((await t.u.run()).state, "failed");
+    fail = false;
+    const again = await t.u.run();
+    assert.deepEqual([again.state, again.head], ["restarting", landed], "not 'Up to date': the restart is still owed");
+    assert.equal(t.restarts.length, 1);
+  });
+});
+
+describe("watch --restart (restartWatcher), against a fake supervisor", () => {
+  /** A watcher folder with no watcher, and a spawn that records its args and writes the new watcher's record. */
+  function supervisorDeps(r) {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-restart-"));
+    const pidFile = path.join(dir, "watch.pid.json");
+    const spawns = [];
+    const deps = {
+      pidFile,
+      lastFile: path.join(dir, "watch.last.json"),
+      installDir: r.app,
+      tryTakeSpawnLock: () => true,
+      spawn: (cmd, args) => {
+        spawns.push(args);
+        // This process stands in for the new watcher: alive, and its record is there at once.
+        writeFileSync(pidFile, JSON.stringify({ pid: process.pid, heartbeatAt: new Date().toISOString(), dryRun: args.includes("--dry-run") }));
+        return { pid: process.pid, unref() {} };
+      },
+    };
+    return { dir, deps, spawns };
+  }
+
+  it("--dry-run starts a dry run even when no dry-run watcher was running", async () => {
+    const r = makeRepos();
+    const s = supervisorDeps(r);
+    try {
+      const out = await restartWatcher({ oldHead: null, dryRun: true }, s.deps);
+      assert.equal(s.spawns.length, 1);
+      assert.ok(s.spawns[0].includes("--dry-run"), `spawned without --dry-run: ${s.spawns[0].join(" ")}`);
+      assert.deepEqual([out.oldPid, out.newPid, out.running], [null, process.pid, true]);
+      assert.equal(out.newHead, gitIn(r.app, "rev-parse", "HEAD"));
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("without --dry-run, nothing running: a real watcher (the stopped one's mode is kept otherwise)", async () => {
+    const r = makeRepos();
+    const s = supervisorDeps(r);
+    try {
+      await restartWatcher({ oldHead: null }, s.deps);
+      assert.equal(s.spawns[0].includes("--dry-run"), false);
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
   });
 });
 
