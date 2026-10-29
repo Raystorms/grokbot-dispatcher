@@ -301,6 +301,27 @@ describe("thread store: review fixes, round 2 (Codex review)", () => {
   });
 });
 
+describe("thread store: review fixes, round 3 (Codex review)", () => {
+  it("a store file that is valid JSON but not shaped as one is never written over", () => {
+    for (const text of ['{"version":1,"threads":[{"threadId":"th_1","bot":"CoreBot","backend":"t3"}]}', '[{"threadId":"th_1"}]', '"text"']) {
+      const deps = { dir: newDir() };
+      const files = threadStorePaths(deps.dir);
+      // Written by hand: a file no API call can make.
+      writeFileSync(files.active, text);
+      assert.throws(() => upsertThread({ bot: BOT_ID, threadId: "th_2" }, deps), /not a thread store file/, text);
+      assert.equal(readFileSync(files.active, "utf8"), text, text);
+    }
+  });
+
+  it("a PR link finds only that PR; a number finds every PR with it", () => {
+    const deps = seeded();
+    upsertThread({ bot: BOT_ID, threadId: "th_other_repo", prUrls: ["https://github.com/owner/other/pull/17"] }, deps);
+    assert.deepEqual(listThreads({ pr: "https://github.com/owner/repo/pull/17" }, deps).map((r) => r.threadId), [CODEX_THREAD]);
+    assert.deepEqual(listThreads({ pr: "https://github.com/owner/third/pull/17" }, deps), []);
+    assert.deepEqual(listThreads({ pr: "17" }, deps).map((r) => r.threadId).sort(), [CODEX_THREAD, "th_other_repo"].sort());
+  });
+});
+
 describe("thread store: concurrent writers", () => {
   it("processes adding, settling and unsettling at once lose no update", { timeout: 60_000 }, async () => {
     const deps = { dir: newDir() };
