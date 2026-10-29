@@ -140,8 +140,10 @@ describe("GET /api/threads: the Active Sessions and Settled Sessions tabs", () =
     assert.deepEqual(await ids(`?state=active&bot=${BOT_ID}`), [THREAD_ID, CLAUDE_THREAD]);
     assert.deepEqual(await ids("?state=active&backend=claude"), [CLAUDE_THREAD]);
     assert.deepEqual(await ids(`?state=active&bot=${BOT_ID}&q=parser`), [CLAUDE_THREAD]);
-    const counts = JSON.parse((await get(`?state=active&bot=${OTHER_BOT_ID}`)).text).counts;
-    assert.deepEqual(counts, { active: 1, settled: 1 });
+    const kit = JSON.parse((await get(`?state=active&bot=${OTHER_BOT_ID}`)).text);
+    assert.deepEqual(kit.counts, { active: 1, settled: 1 });
+    assert.deepEqual(kit.facets.bots.map((b) => b.botName), ["CoreBot", "KitBot"], "the bot filter doesn't narrow its own choices");
+    assert.deepEqual(kit.facets.backends, ["claude", "codex", "t3"], "nor the backend choices");
   });
 
   it("limit keeps the most recent; total and counts stay whole; the server never sends more than MAX_THREADS", async () => {
@@ -642,6 +644,22 @@ describe("the page's script: the whole page against a fake DOM", () => {
     assert.ok(page.fetched.length > before, "the page kept asking");
     assert.equal(page.el("closed-banner").hidden, true, "an answer takes the banner away");
     assert.match(page.el("threads-body").innerHTML, /Fix x/, "and the list works again");
+  });
+
+  it("a filter choice gone from its list is dropped from the next request too", async () => {
+    let backends = ["codex", "t3"];
+    const page = fakePage({ answer: (url) => (url.startsWith("/api/threads") ? { ...threadsAnswer(url), facets: { bots: [], backends } } : answer(url)) });
+    runPage(page);
+    await page.settle();
+    page.el("filter-backend").value = "codex";
+    page.el("filter-backend").fire("change");
+    await page.settle();
+    assert.equal(page.fetched.at(-1), "/api/threads?state=active&backend=codex&limit=200");
+    backends = ["t3"];
+    page.poll();
+    await page.settle();
+    assert.equal(page.el("filter-backend").value, "", "the dropdown shows All backends");
+    assert.equal(page.fetched.at(-1), "/api/threads?state=active&limit=200", "and the list asks for all backends, as it shows");
   });
 
   it("Send test while a save is on its way doesn't drop the save's answer", async () => {
