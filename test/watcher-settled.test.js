@@ -31,7 +31,7 @@ const shell = (id, o = {}) => ({
 });
 
 /** A core on a fake clock with its Settled section in memory; `writes` counts the section's writes. */
-function setup({ tracked = ["a"], state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {} } = {}) {
+function setup({ tracked = ["a"], state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
   const clock = { now: DONE_MS + 10_000 };
   const posts = [];
   const logs = [];
@@ -45,9 +45,10 @@ function setup({ tracked = ["a"], state: given, settled: givenSettled, onPersist
     settled,
     persistSettled: () => {
       writes.settled++;
-      onPersistSettled(settled);
+      return onPersistSettled(settled);
     },
     persist: () => onPersist(state),
+    ...(ownsState ? { ownsState } : {}),
     readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
     post: async (_e, payload) => {
@@ -196,6 +197,60 @@ describe("the Settled section across a restart", () => {
     await s.pass();
     s.core.flushPersist();
     assert.ok(files.state.a && !files.settled.a);
+  });
+});
+
+describe("the Settled section when a write can't be made", () => {
+  const notified = { bot: "CoreBot", key: "completed:run_a_1", status: "completed", at: T_DONE, outcome: "notified" };
+
+  it("a watcher that no longer owns the files moves nothing either way and writes nothing", async () => {
+    let owner = true;
+    const writes = { state: 0 };
+    const s = setup({ ownsState: () => owner, onPersist: () => void writes.state++ });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.ok(s.settled.threads.a);
+    owner = false;
+    const before = { state: writes.state, settled: s.writes.settled };
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.deepEqual({ state: writes.state, settled: s.writes.settled }, before, "a successor's files are left alone");
+    assert.ok(s.settled.threads.a, "still in the section");
+    assert.equal(s.state.threads.a, undefined);
+  });
+
+  it("a thread whose move into the section wasn't written stays active, with its record, and moves on a later pass", async () => {
+    let fail = true;
+    const s = setup({ onPersistSettled: () => !fail });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.equal(s.settled.threads.a, undefined);
+    assert.equal(s.state.threads.a.key, "completed:run_a_1", "its record is still in the state file");
+    assert.equal(s.core.stats.activeThreads, 1);
+    fail = false;
+    await s.pass();
+    assert.equal(s.settled.threads.a.record.key, "completed:run_a_1");
+    assert.equal(s.state.threads.a, undefined);
+  });
+
+  it("a thread whose record couldn't be written back stays in the section, and comes back once it can", async () => {
+    let fail = true;
+    const settled = { threads: { a: { bot: "CoreBot", settledAt: at(MIN), record: notified } } };
+    const s = setup({ settled, onPersist: () => !fail });
+    s.core.applyHttpSnapshot({ threads: [shell("a")] });
+    await s.pass();
+    assert.ok(s.settled.threads.a, "kept in the section");
+    assert.equal(s.state.threads.a, undefined);
+    assert.deepEqual(s.posts, []);
+    fail = false;
+    await s.pass();
+    assert.equal(s.settled.threads.a, undefined);
+    assert.equal(s.state.threads.a.key, "completed:run_a_1");
+    assert.deepEqual(s.posts, [], "and not woken again for that wake");
   });
 });
 

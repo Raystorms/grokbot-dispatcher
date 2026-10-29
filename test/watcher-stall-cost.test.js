@@ -99,6 +99,53 @@ describe("worktree stall checks after a restart", () => {
     assert.equal(third.count.checks, 1, "only the thread with a new run");
   });
 
+  it("a thread that settles or goes while its check runs keeps its slot until the check ends", async () => {
+    const all = ids(8).map((id) => shell(id));
+    let release;
+    const hold = new Promise((r) => {
+      release = r;
+    });
+    // Every check waits until released.
+    const running = new Set();
+    let maxRunning = 0;
+    const core = createWatcherCore({
+      wakeDefaults: { wakePolicy: "all" },
+      state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {} },
+      persist: () => {},
+      readTracked: () => all.map((t) => ({ bot: "CoreBot", threadId: t.id })),
+      readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
+      post: async () => ({ ok: true, status: 200, attempts: 1 }),
+      log: () => {},
+      now: () => DONE_MS + 60 * MIN,
+      later: () => {},
+      fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
+      headCommit: async () => null,
+      worktreeStallMs: 10 * MIN,
+      worktreeSignals: async (thread) => {
+        running.add(thread.id);
+        maxRunning = Math.max(maxRunning, running.size);
+        await hold;
+        running.delete(thread.id);
+        return { dirty: false, processes: [] };
+      },
+    });
+    core.applyHttpSnapshot({ threads: all });
+    await core.evaluate();
+    await flush();
+    assert.equal(running.size, WORKTREE_CHECK_CONCURRENCY);
+    // The four being checked are deleted meanwhile: their slots are still taken until their checks end.
+    const checking = new Set(running);
+    core.applyHttpSnapshot({ threads: all.map((t) => (checking.has(t.id) ? { ...t, deletedAt: T_DONE } : t)) });
+    await core.evaluate();
+    await flush();
+    assert.equal(maxRunning, WORKTREE_CHECK_CONCURRENCY);
+    release();
+    await flush();
+    await core.evaluate();
+    await flush();
+    assert.equal(maxRunning, WORKTREE_CHECK_CONCURRENCY, "the next four start only once those ended");
+  });
+
   it("a check that couldn't tell is tried again after a restart", async () => {
     const all = ids(3).map((id) => shell(id));
     const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
