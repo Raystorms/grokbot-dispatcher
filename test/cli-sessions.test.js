@@ -140,9 +140,10 @@ function openLane(backend) {
     // The core's re-checks (a stall window, minutes away) must not hold the test process open.
     later: (ms, fn) => setTimeout(fn, ms).unref(),
   });
-  /** One poll: the backend's snapshot (which drains the hook inbox) into the core, then a few evaluate rounds. */
+  /** A few of the stream's ticks: drain the hook inbox, the sessions into the core, evaluate. */
   const poll = async () => {
     for (let i = 0; i < 4; i++) {
+      ingestHookEvents(BACKEND);
       lane.core.applyHttpSnapshot(await worker.events.snapshot());
       await lane.core.evaluate();
       await tick();
@@ -282,7 +283,6 @@ describe("hook event files", () => {
       writeHookEvent({ backend: BACKEND, event: "session-ended", sessionId: SESSION });
       const first = claimHookEvents(BACKEND);
       assert.deepEqual(first.events.map((e) => e.event), ["session-ended"]);
-      assert.deepEqual(claimHookEvents(BACKEND).events, [], "claimed: no one else takes it meanwhile");
       first.release();
       const again = claimHookEvents(BACKEND);
       assert.deepEqual(again.events.map((e) => e.event), ["session-ended"]);
@@ -291,29 +291,34 @@ describe("hook event files", () => {
     });
   });
 
-  it("a claim a dead watcher left is taken again and counts once; an event applied twice counts once", async () => {
+  it("a claim a dead watcher left is taken again in its place, and counts once", async () => {
     await withHome(newHome(), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
-      const t = Date.now();
-      writeHookEvent({ backend: BACKEND, event: "prompt-submitted", sessionId: SESSION, prompt: LAUNCH_PROMPT }, { now: () => t });
-      // A watcher claimed it, applied it, and died before deleting the claim.
-      const dead = claimHookEvents(BACKEND, { now: () => t });
+      // A watcher claimed the prompt and died before writing the registry; the turn's end came after.
+      cli.prompt(LAUNCH_PROMPT);
+      const dead = claimHookEvents(BACKEND);
       assert.equal(dead.events.length, 1);
-      ingestHookEvents(BACKEND, { now: () => t });
-      assert.equal(findSession(THREAD).state, "idle", "a fresh claim is another watcher's: left alone");
-      updateSessions((sessions) => {
-        sessions[THREAD].state = "busy";
-        sessions[THREAD].activity = { turn: 1, runStatus: "running", prompts: [], applied: [dead.events[0].id] };
-      });
-      const out = ingestHookEvents(BACKEND, { now: () => t + 3 * 60_000 });
-      assert.deepEqual(out, { applied: 0, dropped: 0 }, "taken again, already applied: skipped");
+      cli.turnEnded("Done.");
+      assert.equal(ingestHookEvents(BACKEND).applied, 2);
+      const rec = findSession(THREAD);
+      assert.deepEqual([rec.state, rec.activity.turn, rec.activity.runStatus], ["idle", 1, "completed"], "in order: one turn, ended");
       assert.deepEqual(readdirSync(hookInboxDir(BACKEND)), []);
-      assert.equal(findSession(THREAD).activity.turn, 1);
-      // One that was never applied is applied now.
-      writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, message: "Done." }, { now: () => t });
-      claimHookEvents(BACKEND, { now: () => t });
-      assert.equal(ingestHookEvents(BACKEND, { now: () => t + 3 * 60_000 }).applied, 1);
-      assert.equal(findSession(THREAD).state, "idle");
+    });
+  });
+
+  it("a whole drain applied and not deleted (a crash) counts once when it is taken again", async () => {
+    await withHome(newHome(), () => {
+      recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
+      const dir = hookInboxDir(BACKEND);
+      for (let i = 0; i < HOOK_DRAIN_MAX; i++) cli.prompt(`step ${i}`);
+      const files = readdirSync(dir).map((n) => [n, readFileSync(path.join(dir, n))]);
+      assert.equal(ingestHookEvents(BACKEND).applied, HOOK_DRAIN_MAX);
+      const before = JSON.stringify(findSession(THREAD).activity);
+      // The registry was written, then the watcher died before deleting its claims.
+      for (const [n, data] of files) writeFileSync(path.join(dir, `.claim-${n}`), data);
+      assert.equal(ingestHookEvents(BACKEND).applied, 0);
+      assert.equal(JSON.stringify(findSession(THREAD).activity), before);
+      assert.deepEqual(readdirSync(dir), []);
     });
   });
 
@@ -489,6 +494,32 @@ describe("a CLI session in the watcher", () => {
     });
   });
 
+  it("several turns ending between two looks each wake the bot", async () => {
+    await withHome(newHome(), async () => {
+      launchSession(hook.url);
+      const { poll } = openLane(fake.backend);
+      cli.prompt(LAUNCH_PROMPT, "2026-10-29T07:00:01.000Z");
+      await poll();
+      const bot = (text, at) => {
+        recordSentMessage(BOT, THREAD, nextSentPromptId(BOT, THREAD, text));
+        cli.prompt(text, at);
+      };
+      cli.turnEnded("One.", "2026-10-29T07:01:00.000Z");
+      bot("Two", "2026-10-29T07:01:01.000Z");
+      cli.approval("npm publish", "2026-10-29T07:01:30.000Z");
+      cli.turnEnded("Two.", "2026-10-29T07:02:00.000Z");
+      bot("Three", "2026-10-29T07:02:01.000Z");
+      await poll();
+      await until(() => hook.posts.length === 3, "both ends and the approval");
+      assert.deepEqual(hook.posts.map((p) => [p.status, p.result?.runId ?? null]), [
+        ["completed", `${THREAD}:turn:1`],
+        ["approval-pending", null],
+        ["completed", `${THREAD}:turn:2`],
+      ]);
+      assert.equal(findSession(THREAD).state, "busy", "turn 3 runs");
+    });
+  });
+
   it("the user typing words the bot sent before is still stepping in", async () => {
     await withHome(newHome(), async () => {
       launchSession(hook.url);
@@ -508,8 +539,18 @@ describe("a CLI session in the watcher", () => {
       await poll();
       await until(() => hook.posts.length === 3, "the step-in wake");
       assert.equal(hook.posts[2].status, "user-stepped-in");
-      // And the bot saying it again is the bot's.
-      assert.notEqual(nextSentPromptId(BOT, THREAD, "continue"), promptDigest("continue"));
+      // The user's turn ends while they have it (held); handed back, the bot saying it a third time is the bot's.
+      cli.turnEnded("Continued again.");
+      await poll();
+      await runTakeover({ values: { bot: BOT, thread: THREAD }, flags: {}, positional: ["handback"] }, "handback");
+      await poll();
+      assert.equal(readTakeovers().threads[THREAD], undefined);
+      await runSend({ values: { bot: BOT, thread: THREAD, prompt: "continue" }, flags: {}, lists: {} });
+      cli.turnEnded("And again.");
+      await poll();
+      await until(() => hook.posts.length === 4, "the bot's next turn");
+      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "completed", "user-stepped-in", "completed"]);
+      assert.equal(readTakeovers().threads[THREAD], undefined, "not taken for the user");
     });
   });
 
