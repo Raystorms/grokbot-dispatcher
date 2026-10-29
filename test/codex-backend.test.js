@@ -297,7 +297,12 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        posts.push(JSON.parse(body));
+        // A delivery cut short (the machine slow, the test over) is no wake.
+        try {
+          posts.push(JSON.parse(body));
+        } catch {
+          res.statusCode = 400;
+        }
         res.end("{}");
       });
     });
@@ -476,7 +481,13 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         await until(() => hook.posts.length === 1, "the bot's turn, caught up", step);
         assert.equal(hook.posts[0].status, "completed");
 
-        turns = [...turns, turnOf("t2", "app-composer-1", "also update the docs", "updated", 1_793_268_100)];
+        // The user's turn in the app, seen first while it runs (the session busy, the daemon still without it), then ended.
+        const appTurn = turnOf("t2", "app-composer-1", "also update the docs", "updated", 1_793_268_100);
+        turns = [turns[0], { ...appTurn, status: "inProgress", completedAt: null, items: appTurn.items.slice(0, 1) }];
+        updatedAt = 1_793_268_101;
+        await until(() => findSession(threadId).state === "busy", "the user's turn running", step);
+        for (let i = 0; i < 3; i++) await step();
+        turns = [turns[0], appTurn];
         updatedAt = 1_793_268_105;
         await until(() => hook.posts.some((p) => p.status === "user-stepped-in"), "the user stepping in", step);
         for (let i = 0; i < 6; i++) await step();
