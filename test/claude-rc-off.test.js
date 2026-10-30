@@ -5,7 +5,7 @@
 // Claude Code session is attached to and no Remote Control session is registered here.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -77,7 +77,7 @@ describe("the terminal screen the attach reads", () => {
  * at its prompt, the command's suggestion as it is typed, the /remote-control panel and its answer, and reacts to the
  * keys the driver sends. `writes` is every key sent, in order.
  */
-function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, disconnects = true, suggestion, exitAtOnce = false, ignoreDetach = false, draft = "", quoted = false } = {}) {
+function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, disconnects = true, suggestion, exitAtOnce = false, ignoreDetach = false, draft = "", quoted = false, closeOnUp = false } = {}) {
   const writes = [];
   const signals = [];
   const st = { typed: draft, open: false, sel: 2, rcOn, said: "" };
@@ -122,6 +122,7 @@ function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, dis
       if (keys === KEY.detach) return ignoreDetach ? undefined : exit();
       if (keys === "/remote-control") st.typed += keys;
       else if (/^\x7f+$/.test(keys)) st.typed = st.typed.slice(0, Math.max(0, st.typed.length - keys.length));
+      else if (keys === KEY.up && st.open && closeOnUp) st.open = false;
       else if (keys === KEY.up && st.open && moves) st.sel = Math.max(0, st.sel - 1);
       else if (keys === KEY.esc) st.open = false;
       else if (keys === KEY.enter && st.open) {
@@ -194,6 +195,13 @@ describe("turning Remote Control off by attaching to the session", () => {
     assert.deepEqual(fake.writes.slice(-2), [KEY.esc, KEY.detach]);
   });
 
+  it("a panel that went away (closed elsewhere, a turn started) gets no Esc, which could stop that turn (Codex review)", async () => {
+    const fake = fakeAttach({ closeOnUp: true });
+    assert.deepEqual(await run(fake), { state: "failed", reason: "selection-not-shown" });
+    assert.equal(fake.writes.includes(KEY.esc), false);
+    assert.deepEqual(fake.writes, ["/remote-control", KEY.enter, KEY.up, KEY.detach]);
+  });
+
   it("chosen, but the session doesn't say it disconnected: failed, not taken for done", async () => {
     const fake = fakeAttach({ disconnects: false });
     const out = await run(fake);
@@ -217,6 +225,18 @@ describe("turning Remote Control off by attaching to the session", () => {
     const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 300, detach: 400 } });
     assert.equal(out.reason, "no-empty-prompt");
     assert.throws(() => process.kill(-child.pid, 0), (e) => e.code === "ESRCH", "nothing of the group is left");
+  });
+
+  it("the process `script` starts in a group of its own, ignoring hangup and SIGTERM, is ended too (Codex review)", { skip: !["darwin", "linux"].includes(process.platform) }, async () => {
+    // A unique duration names it for the check afterwards.
+    const marker = "31.37";
+    const inner = `trap "" HUP TERM; exec sleep ${marker}`;
+    const cmd = process.platform === "darwin" ? `cat | /usr/bin/script -q /dev/null /bin/sh -c '${inner}'` : `cat | script -q -e -c '${inner}' /dev/null`;
+    const spawnAttach = () => spawn("/bin/sh", ["-c", cmd], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 800, detach: 600 } });
+    assert.equal(out.reason, "no-empty-prompt");
+    const left = spawnSync("ps", ["-A", "-o", "pid=,command="], { encoding: "utf8" }).stdout.split("\n").filter((l) => l.includes(`sleep ${marker}`));
+    assert.deepEqual(left, [], "nothing of the attach is left");
   });
 
   it("an attach that ends at once, or no pseudo-terminal to attach with, fails with why", async () => {
@@ -357,6 +377,26 @@ describe("the watcher's pass and the settle marks", () => {
         return { state: "failed", reason: "panel-not-shown" };
       };
       await processRemoteControlOff({ listAgents: async () => listing, disconnect, run: async (args) => (runs.push(args), { code: 0 }) });
+      assert.deepEqual(runs, []);
+    });
+  });
+
+  it("reactivated while Claude Code is asked again before the re-stop: left running (Codex review)", async () => {
+    await withHome(newHome(), async () => {
+      record({ settledAt: "2030-01-01T00:00:00.000Z", state: "stopped" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      const runs = [];
+      let calls = 0;
+      const listAgents = async () => {
+        calls++;
+        if (calls === 1) return agent({ pid: null, status: null, state: "stopped" });
+        updateSessions((s) => {
+          delete s[THREAD].settledAt;
+          delete s[THREAD].claude.remoteControlOff;
+        });
+        return agent();
+      };
+      await processRemoteControlOff({ listAgents, disconnect: async () => ({ state: "off", reason: "disconnected" }), run: async (args) => (runs.push(args), { code: 0 }) });
+      assert.equal(calls, 2);
       assert.deepEqual(runs, []);
     });
   });
