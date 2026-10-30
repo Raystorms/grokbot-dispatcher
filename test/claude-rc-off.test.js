@@ -5,6 +5,7 @@
 // Claude Code session is attached to and no Remote Control session is registered here.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -76,10 +77,10 @@ describe("the terminal screen the attach reads", () => {
  * at its prompt, the command's suggestion as it is typed, the /remote-control panel and its answer, and reacts to the
  * keys the driver sends. `writes` is every key sent, in order.
  */
-function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, disconnects = true, suggestion, exitAtOnce = false, ignoreDetach = false } = {}) {
+function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, disconnects = true, suggestion, exitAtOnce = false, ignoreDetach = false, draft = "", quoted = false } = {}) {
   const writes = [];
   const signals = [];
-  const st = { typed: "", open: false, sel: 2, rcOn, said: "" };
+  const st = { typed: draft, open: false, sel: 2, rcOn, said: "" };
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
@@ -96,6 +97,8 @@ function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, dis
     rows.set(3, ` ▝▝   ▝▝   ~/work${st.rcOn ? " · /rc active" : ""}`);
     rows.set(6, "❯ Reply with just the word ok.");
     rows.set(8, "⏺ ok");
+    // The conversation quoting an empty prompt, the command and its suggestion (as past turns can show them).
+    if (quoted) ["❯", "❯ /remote-control", "  ❯ /remote-control                         Disconnect Remote Control"].forEach((q, i) => rows.set(20 + i, q));
     if (st.said) rows.set(13, `  ⎿  ${st.said}`);
     if (busy) rows.set(44, "✻ Working… (3s · esc to interrupt)");
     if (st.open) {
@@ -106,7 +109,9 @@ function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, dis
     } else {
       if (st.typed === "/remote-control") rows.set(45, `  ❯ /remote-control                         ${suggestion ?? (st.rcOn ? "Disconnect Remote Control" : "Control this session from your phone or claude.ai/code")}`);
       rows.set(46, "────────────────────────────────── gd-test ─");
-      rows.set(47, `❯ ${st.typed}`);
+      // As Claude Code draws it: a no-break space after the ❯.
+      rows.set(47, st.typed ? `❯\u00a0${st.typed}` : "❯\u00a0");
+      rows.set(48, "──────────────────────────────────────────────");
       rows.set(49, "  ⏸ manual mode on · ← for agents");
     }
     child.stdout.write("\x1b[2J\x1b[H" + [...rows].map(([r, text]) => `\x1b[${r};1H${text}`).join(""));
@@ -115,7 +120,7 @@ function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, dis
     write(keys) {
       writes.push(keys);
       if (keys === KEY.detach) return ignoreDetach ? undefined : exit();
-      if (keys === "/remote-control") st.typed = keys;
+      if (keys === "/remote-control") st.typed += keys;
       else if (/^\x7f+$/.test(keys)) st.typed = st.typed.slice(0, Math.max(0, st.typed.length - keys.length));
       else if (keys === KEY.up && st.open && moves) st.sel = Math.max(0, st.sel - 1);
       else if (keys === KEY.esc) st.open = false;
@@ -164,6 +169,12 @@ describe("turning Remote Control off by attaching to the session", () => {
     assert.deepEqual(fake.writes, ["/remote-control", KEY.backspace.repeat(15), KEY.detach]);
   });
 
+  it("a draft in the prompt: nothing is typed, even with the conversation quoting an empty prompt and the command (Codex review)", async () => {
+    const fake = fakeAttach({ draft: "half a thought", quoted: true });
+    assert.deepEqual(await run(fake), { state: "failed", reason: "no-empty-prompt" });
+    assert.deepEqual(fake.writes, [KEY.detach]);
+  });
+
   it("a turn running: nothing is typed, the session is left for later", async () => {
     const fake = fakeAttach({ busy: true });
     assert.deepEqual(await run(fake), { state: "busy", reason: "turn-running" });
@@ -196,6 +207,16 @@ describe("turning Remote Control off by attaching to the session", () => {
     assert.equal(out.state, "off");
     assert.equal(out.detached, false);
     assert.deepEqual(fake.signals, ["SIGTERM", "SIGKILL"]);
+  });
+
+  it("a real attach process group with a member that ignores SIGTERM is ended whole, after its leader has gone (Codex review)", { skip: process.platform === "win32" }, async () => {
+    // The leader (`exec cat`) ends on EOF; its background child ignores SIGTERM and outlives it.
+    let child;
+    const spawnAttach = () =>
+      (child = spawn("/bin/sh", ["-c", 'trap "" TERM; (trap "" TERM; sleep 30) & exec cat >/dev/null'], { stdio: ["pipe", "pipe", "pipe"], detached: true }));
+    const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 300, detach: 400 } });
+    assert.equal(out.reason, "no-empty-prompt");
+    assert.throws(() => process.kill(-child.pid, 0), (e) => e.code === "ESRCH", "nothing of the group is left");
   });
 
   it("an attach that ends at once, or no pseudo-terminal to attach with, fails with why", async () => {
@@ -304,6 +325,63 @@ describe("the watcher's pass and the settle marks", () => {
       await processRemoteControlOff({ listAgents: async () => listing, disconnect: async (id) => ((listing = agent({ status: "busy" })), ok.disconnect(id)), run: async (args) => (runs.push(args), { code: 0 }) });
       assert.deepEqual(runs, []);
       assert.equal(off().state, "off");
+    });
+  });
+
+  it("a disconnect the screen confirmed but the transcript doesn't is not taken for done (an old answer on screen)", async () => {
+    await withHome(newHome(), async () => {
+      record({ settledAt: "2030-01-01T00:00:00.000Z" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      const said = { value: "on" };
+      const deps = { listAgents: async () => agent(), disconnect: async () => ({ state: "off", reason: "disconnected", wasOn: true }), inTranscript: () => said.value, confirmTries: 2, confirmPollMs: 1 };
+      assert.deepEqual(await processRemoteControlOff(deps), { threadId: THREAD, state: "pending", reason: "not-confirmed-transcript" });
+      // Claude Code recorded it: done.
+      said.value = "off";
+      updateSessions((s) => {
+        delete s[THREAD].claude.remoteControlOff.nextAt;
+      });
+      assert.deepEqual(await processRemoteControlOff(deps), { threadId: THREAD, state: "off", reason: "disconnected" });
+    });
+  });
+
+  it("a stopped session reactivated while the attach ran isn't stopped again (Codex review)", async () => {
+    await withHome(newHome(), async () => {
+      record({ settledAt: "2030-01-01T00:00:00.000Z", state: "stopped" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      const runs = [];
+      let listing = agent({ pid: null, status: null, state: "stopped" });
+      const disconnect = async () => {
+        listing = agent();
+        updateSessions((s) => {
+          delete s[THREAD].settledAt;
+          delete s[THREAD].claude.remoteControlOff;
+        });
+        return { state: "failed", reason: "panel-not-shown" };
+      };
+      await processRemoteControlOff({ listAgents: async () => listing, disconnect, run: async (args) => (runs.push(args), { code: 0 }) });
+      assert.deepEqual(runs, []);
+    });
+  });
+
+  it("one left waiting (a turn, an approval nobody answers) doesn't hold up the ones behind it (Codex review)", async () => {
+    await withHome(newHome(), async () => {
+      const other = threadIdFor(OTHER_CLAUDE_SESSION_UUID);
+      record({ settledAt: "2030-01-01T00:00:00.000Z" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      recordSession({ bot: BOT, backend: "claude", threadId: other, sessionId: OTHER_CLAUDE_SESSION_UUID, state: "idle" });
+      updateSessions((s) => {
+        s[other].settledAt = "2030-01-01T00:00:00.000Z";
+        s[other].claude = { remoteControl: true, remoteControlOff: { state: "pending" } };
+      });
+      // Queued after the first one.
+      updateSessions((s) => {
+        s[other].claude.remoteControlOff.at = "2999-01-01T00:00:00.000Z";
+      });
+      let asked = 0;
+      const listAgents = async () => (asked++, [...agent({ status: "waiting", waitingFor: "permission" }), { id: "5e550002", sessionId: OTHER_CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4343 }]);
+      const ok = spy({ state: "off", reason: "disconnected" });
+      const out = await processRemoteControlOff({ listAgents, disconnect: ok.disconnect });
+      assert.deepEqual(out, { threadId: other, state: "off", reason: "disconnected" });
+      assert.deepEqual(ok.calls, ["5e550002"]);
+      assert.equal(asked, 1, "Claude Code asked once for the pass");
+      assert.equal(off().state, "pending", "the waiting one is still pending");
     });
   });
 
