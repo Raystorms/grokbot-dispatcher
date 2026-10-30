@@ -12,7 +12,8 @@ import { codexBackend } from "../lib/backend/codex/backend.js";
 import { threadIdOf } from "../lib/backend/codex/ids.js";
 import { createCodexStream, RELEASE_CONCURRENCY, SYNC_MS } from "../lib/backend/codex/live.js";
 import { settleSession, unsettleSession } from "../lib/backend/codex/settle.js";
-import { compactThread, sendPrompt } from "../lib/backend/codex/session-ops.js";
+import { compactThread, launchThread, sendPrompt, stopSession } from "../lib/backend/codex/session-ops.js";
+import { withArchiveLock } from "../lib/backend/codex/writer.js";
 import { openWorker } from "../lib/backend/index.js";
 import { findSession, markSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
@@ -309,6 +310,83 @@ describe("settling a Codex session archives it in the ChatGPT app", () => {
         assert.equal(threads[codexUuid(14)].archived, false);
         assert.equal(threads[codexUuid(14)].status.type, "active", "its turn runs, not interrupted");
         assert.equal(findSession(otherId).settledAt, undefined);
+      }),
+    );
+  });
+
+  it("compact, the low-usage pause's message and launch's first turn hold the lock too: a settle waits for them (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        /** Run `start` (which reaches `method` on the daemon, held there), settle meanwhile, then let it go. */
+        const race = async (n, method, start, threadIdOfRun = () => threadIdOf(codexUuid(n))) => {
+          let go;
+          const held = new Promise((r) => {
+            go = r;
+          });
+          const before = daemon.handlers[method];
+          daemon.handlers[method] = async (params, conn) => {
+            await held;
+            threads[params.threadId].status = { type: "active" };
+            return before ? before(params, conn) : {};
+          };
+          const running = start();
+          await until(() => count(method, n) === 1, `${method} sent`);
+          const settling = settleSession({}, threadIdOfRun());
+          for (let i = 0; i < 5; i++) await tick();
+          assert.equal(count("thread/archive", n), 0, `the settle waits for ${method}`);
+          go();
+          await running;
+          const out = await settling;
+          daemon.handlers[method] = before;
+          assert.equal(out.app.reason, "turn-running", `it leaves what ${method} started running`);
+          assert.equal(count("thread/archive", n), 0);
+        };
+        const compactId = seed(17, { status: "notLoaded" });
+        await race(17, "thread/compact/start", () => compactThread({}, compactId));
+        const pauseId = seed(18, { status: "notLoaded" });
+        await race(18, "turn/start", () => codexBackend.events.message({}, pauseId, { text: "pausing for usage", messageId: "m1" }));
+        // A launch: the thread exists in Codex once thread/start answers, the session is recorded under the lock.
+        daemon.handlers["thread/start"] = () => {
+          threads[codexUuid(19)] = { status: { type: "idle" }, archived: false };
+          return { thread: { id: codexUuid(19) } };
+        };
+        const worktree = mkdtempSync(path.join(tmpdir(), "gd-codex-wt-"));
+        homes.push(worktree);
+        const spec = { title: "new work", modelSelection: { model: "gpt-test" }, workspace: { type: "worktree", path: worktree, branch: "corebot/x" }, prompt: "start" };
+        await race(19, "turn/start", () => launchThread({ bot: BOT_ID }, spec));
+      }),
+    );
+  });
+
+  it("stop keeps a settled session's archive pending when it can't archive it, and waits for the lock only until its deadline (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(20, { status: "notLoaded" });
+        const archive = daemon.handlers["thread/archive"];
+        let heldElsewhere = true;
+        daemon.handlers["thread/archive"] = (params, conn) => {
+          if (heldElsewhere) throw Object.assign(new Error(`thread ${params.threadId} already has an active writer`), { rpcCode: -32600 });
+          return archive(params, conn);
+        };
+        assert.equal((await settleSession({}, threadId)).app.reason, "in-use");
+        await stopSession({}, threadId);
+        assert.equal(findSession(threadId).codex?.releaseAfterTurn, true, "still pending after stop");
+        heldElsewhere = false;
+        const { stream, step } = watch();
+        await until(() => threads[codexUuid(20)].archived, "archived by the watcher once the app let go", step);
+        stream.stop();
+
+        // A send holding the session's lock (a slow daemon): stop gives up on the release at its deadline.
+        const otherId = seed(21, { status: "idle" });
+        let letGo;
+        const holding = withArchiveLock(otherId, () => new Promise((r) => (letGo = r)));
+        await tick();
+        const startedAt = Date.now();
+        const out = await stopSession({}, otherId, { stopReleaseWaitMs: 300 });
+        assert.ok(Date.now() - startedAt < 5_000, "stop didn't wait out the lock");
+        assert.equal(out.released, false);
+        letGo();
+        await holding;
       }),
     );
   });
