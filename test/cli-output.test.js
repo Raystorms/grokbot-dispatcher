@@ -68,6 +68,7 @@ describe("failure codes", () => {
       "hook-inbox-full",
       "merge-failed",
       "merge-in-thread",
+      "merge-method-not-allowed",
       "no-reset-time",
       "not-installed",
       "not-limited",

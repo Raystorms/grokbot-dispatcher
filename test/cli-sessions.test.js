@@ -18,7 +18,7 @@ import { findSession, listSessions, readSessionRegistry, recordSession, updateSe
 import { claimHookEvents, HOOK_DRAIN_MAX, HOOK_EVENT_MAX_BYTES, HOOK_INBOX_MAX_FILES, promptDigest, UNMATCHED_EVENT_KEEP_MS, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { createSessionStream, ingestHookEvents, nextSentPromptId, sessionEvents, sessionRunOrdinal } from "../lib/sessions/session-feed.js";
 import { createLane } from "../lib/watcher/lane.js";
-import { assertBotMaySendInto } from "../lib/cli/thread-access.js";
+import { assertBotMaySendInto } from "../lib/state/thread-access.js";
 import { run as runSend } from "../lib/cli/commands/send.js";
 import { run as runCompact } from "../lib/cli/commands/compact.js";
 import { run as runTakeover } from "../lib/cli/commands/takeover.js";

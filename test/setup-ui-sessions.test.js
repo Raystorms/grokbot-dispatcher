@@ -14,7 +14,7 @@ import { readSettings } from "../lib/state/settings.js";
 const fakeWatcherStatus = () => () => ({ running: true, pid: 1, startedAt: "2026-10-01T09:00:00.000Z", trackedThreads: 0, lastError: null, dryRun: false, tray: { running: false, pid: null, reason: "unknown" } });
 
 /** A backend whose health check never fails, for tests that don't care about it. */
-const quietBackend = { name: "t3", connect: async () => ({}), health: { ping: async () => ({ label: "T3", reachable: true }) } };
+const quietBackend = { name: "t3", connect: async () => ({}), health: { status: async () => ({ label: "T3 Code", state: "ready" }) } };
 
 describe("gatherStatus: the Remote Control setting", () => {
   let dir;
@@ -26,7 +26,7 @@ describe("gatherStatus: the Remote Control setting", () => {
       configFile: path.join(dir, "notify.json"),
       settingsFile: path.join(dir, "settings.json"),
       watcherStatus: fakeWatcherStatus(),
-      backend: quietBackend,
+      backends: [quietBackend],
       backendTimeoutMs: 500,
     };
     return createSetupActions({}, deps);
@@ -34,7 +34,7 @@ describe("gatherStatus: the Remote Control setting", () => {
 
   it("has no thread list: the tabs read GET /api/threads, so a status poll asks no backend for its threads", async () => {
     const out = await makeActions().gatherStatus();
-    assert.deepEqual(Object.keys(out).sort(), ["backend", "bots", "claudeRemoteControl", "watcher"]);
+    assert.deepEqual(Object.keys(out).sort(), ["backends", "bots", "claudeRemoteControl", "mergeMethod", "selected", "watcher"]);
   });
 
   it("claudeRemoteControl reflects settings.json, off by default", async () => {
@@ -67,7 +67,7 @@ describe("POST /api/remote-control", () => {
       settingsFile: path.join(dir, "settings.json"),
       secureSecretFile: () => {},
       watcherStatus: fakeWatcherStatus(),
-      backend: quietBackend,
+      backends: [quietBackend],
       backendTimeoutMs: 100,
     };
     const actions = createSetupActions({ bot }, deps);

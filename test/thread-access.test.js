@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { assertBotMayUseThread } from "../lib/cli/thread-access.js";
+import { assertBotMayUseThread } from "../lib/state/thread-access.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 
 /**

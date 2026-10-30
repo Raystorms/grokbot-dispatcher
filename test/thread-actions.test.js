@@ -1,0 +1,303 @@
+// Settle, Reactivate, Take over and Hand back: one code path for the CLI and the setup page (lib/sessions/thread-actions.js),
+// and settling ends a takeover. The bug this guards: a settled thread still showed "Taken Over" (its takeover.json entry
+// outlived the settle, and the status put a takeover first), fixed at the cause and for the stale entries already there
+// (the store's `settled-takeovers` migration).
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { CAPABILITIES, openWorker, registerBackend } from "../lib/backend/index.js";
+import { codexBackend } from "../lib/backend/codex/backend.js";
+import { run as runSettle } from "../lib/cli/commands/settle.js";
+import { run as runTakeover } from "../lib/cli/commands/takeover.js";
+import { run as runDoctor } from "../lib/cli/commands/doctor.js";
+import { createSetupActions } from "../lib/setup-ui/actions.js";
+import { liveFields } from "../lib/sessions/overview.js";
+import { findSession, recordSession } from "../lib/state/session-registry.js";
+import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
+import { clearSettledTakeovers, ensureThreadStore, getThread, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, upsertThread } from "../lib/state/thread-store.js";
+import { settledWriter } from "../lib/watcher/lane.js";
+import { takeoverStatePath } from "../lib/paths.js";
+import { BOT_ID, OTHER_BOT_ID, codexUuid } from "./fixtures.js";
+import { withHome } from "./cli-env.js";
+
+const NAME = "organizer";
+const T0 = "2026-10-20T08:00:00.000Z";
+const newHome = () => {
+  const home = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-"));
+  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+  return home;
+};
+
+/** A backend that settles and unsettles (one call each, recorded) and takes `org_…` ids for its own. */
+function organizer() {
+  const calls = [];
+  const backend = { name: NAME, connect: async () => ({}) };
+  backend.threads = Object.fromEntries(CAPABILITIES.threads.map((m) => [m, async () => null]));
+  backend.threads.owns = (_s, id) => String(id).startsWith("org_");
+  backend.threads.resolveId = async (_s, raw) => raw;
+  backend.organize = Object.fromEntries(
+    CAPABILITIES.organize.map((m) => [
+      m,
+      async (_s, id) => {
+        calls.push([m, id]);
+        if (id === "org_refused") throw Object.assign(new Error("the backend said no"), { code: "unsupported-capability" });
+        return m === "settle" || m === "unsettle" ? { settled: m === "settle" } : {};
+      },
+    ]),
+  );
+  return { backend, calls };
+}
+
+const held = (bot) => ({ bot, state: "taken-over", since: T0, at: T0 });
+const parsed = (bot, thread, flags = {}) => ({ values: { bot, thread }, flags, positional: [], lists: {} });
+
+describe("settle / unsettle / takeover / handback: the CLI's and the setup page's one code path", () => {
+  const org = organizer();
+  let unregister;
+  before(() => (unregister = registerBackend(org.backend)));
+  after(() => unregister());
+
+  function seed() {
+    for (const [id, bot] of [["org_1", BOT_ID], ["org_2", BOT_ID], ["org_3", BOT_ID], ["org_refused", BOT_ID], ["org_other", OTHER_BOT_ID]]) {
+      upsertThread({ bot, threadId: id, backend: NAME, title: `CoreBot · ${id}`, createdAt: T0 });
+    }
+  }
+
+  it("settle from the CLI: one backend call, and the thread's takeover ends (takeoverCleared)", async () => {
+    org.calls.length = 0;
+    await withHome(newHome(), async () => {
+      seed();
+      updateTakeover("org_1", () => held(BOT_ID));
+      updateTakeover("org_2", () => held(BOT_ID));
+      const out = await runSettle(parsed(BOT_ID, "org_1"), "settle");
+      assert.deepEqual(out, { ok: true, threadId: "org_1", action: "settle", settled: true, takeoverCleared: true });
+      assert.deepEqual(org.calls, [["settle", "org_1"]]);
+      assert.equal(readTakeovers().threads.org_1, undefined, "settling ends the takeover");
+      assert.equal(readTakeovers().threads.org_2.state, "taken-over", "another thread's stays");
+      // Unsettle: the same command, the other way; no takeover to end.
+      assert.deepEqual(await runSettle(parsed(BOT_ID, "org_1"), "unsettle"), { ok: true, threadId: "org_1", action: "unsettle", settled: false });
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_other"), "settle"), /not one of this bot's threads/);
+      assert.equal((await runSettle(parsed(BOT_ID, "org_other", { "any-thread": true }), "settle")).ok, true);
+    });
+  });
+
+  it("the page's Settle and Reactivate run the same, for each thread's own bot, and say per thread what failed", async () => {
+    org.calls.length = 0;
+    await withHome(newHome(), async () => {
+      seed();
+      updateTakeover("org_2", () => held(BOT_ID));
+      let watcherStarts = 0;
+      const actions = createSetupActions({}, { ensureWatcher: () => watcherStarts++, readLiveThreads: async () => new Map() });
+      const out = await actions.threadAction({ action: "settle", threadIds: ["org_1", "org_2", "org_other", "org_refused", "nope", "org_1"] });
+      assert.deepEqual(out.results, [
+        { threadId: "org_1", ok: true },
+        { threadId: "org_2", ok: true },
+        { threadId: "org_other", ok: true },
+        { threadId: "org_refused", ok: false, error: "the backend said no", code: "unsupported-capability" },
+        { threadId: "nope", ok: false, error: "Not a thread the thread store has" },
+      ]);
+      assert.deepEqual([out.done, out.failed], [3, 2]);
+      assert.deepEqual(org.calls.map(([m, id]) => `${m} ${id}`).sort(), ["settle org_1", "settle org_2", "settle org_other", "settle org_refused"], "each once, a repeated id too");
+      assert.equal(readTakeovers().threads.org_2, undefined, "the page's settle ends a takeover as the CLI's does");
+      assert.equal(watcherStarts, 1, "the watcher is started (it moves the thread to Settled), as the CLI starts it");
+
+      const back = await actions.threadAction({ action: "unsettle", threadIds: ["org_1"] });
+      assert.deepEqual(back.results, [{ threadId: "org_1", ok: true }]);
+      assert.deepEqual(org.calls.at(-1), ["unsettle", "org_1"]);
+      await assert.rejects(actions.threadAction({ action: "delete", threadIds: ["org_1"] }), /settle, unsettle, takeover, handback/);
+      await assert.rejects(actions.threadAction({ action: "settle", threadIds: [] }), /No threads given/);
+      await assert.rejects(actions.threadAction({ action: "settle", threadIds: Array.from({ length: 201 }, (_, i) => `org_${i}`) }), /At most 200/);
+    });
+  });
+
+  it("a bot's own page acts on that bot's threads only", async () => {
+    org.calls.length = 0;
+    await withHome(newHome(), async () => {
+      seed();
+      const actions = createSetupActions({ bot: OTHER_BOT_ID }, { ensureWatcher: () => {}, readLiveThreads: async () => new Map() });
+      const out = await actions.threadAction({ action: "settle", threadIds: ["org_1", "org_other"] });
+      assert.deepEqual(out.results.map((r) => [r.threadId, r.ok]), [["org_1", false], ["org_other", true]]);
+      assert.deepEqual(org.calls, [["settle", "org_other"]]);
+    });
+  });
+
+  it("the page's Take over and Hand back write what the CLI's takeover and handback write", async () => {
+    await withHome(newHome(), async () => {
+      seed();
+      const actions = createSetupActions({}, { ensureWatcher: () => {}, readLiveThreads: async () => new Map() });
+      await actions.threadAction({ action: "takeover", threadIds: ["org_1"] });
+      const cli = await runTakeover(parsed(BOT_ID, "org_2"), "takeover");
+      const page = readTakeovers().threads.org_1;
+      assert.deepEqual(Object.keys(page).sort(), Object.keys(cli.takeover).sort());
+      assert.deepEqual([page.bot, page.state], [BOT_ID, "taken-over"]);
+      await actions.threadAction({ action: "handback", threadIds: ["org_1"] });
+      assert.deepEqual([readTakeovers().threads.org_1.bot, readTakeovers().threads.org_1.state], [BOT_ID, "handed-back"]);
+    });
+  });
+
+  it("the page's rows: a Settled one with a takeover left over is never taken over; an Active one shows who has it", async () => {
+    await withHome(newHome(), async () => {
+      seed();
+      settleThreads([{ threadId: "org_3" }]);
+      // Written by an older version: the takeover outlived the settle.
+      updateTakeover("org_3", () => held(BOT_ID));
+      updateTakeover("org_1", () => ({ ...held(BOT_ID), state: "paused" }));
+      const live = new Map([
+        ["org_1", { id: "org_1", status: "completed" }],
+        ["org_2", { id: "org_2", status: "completed", settledAt: T0 }],
+        ["org_3", { id: "org_3", status: "completed", settledAt: T0 }],
+      ]);
+      const actions = createSetupActions({}, { readLiveThreads: async () => new Map([[NAME, { live, open: null, warnings: [] }]]) });
+      const rows = Object.fromEntries((await actions.listThreads({})).threads.map((r) => [r.threadId, r]));
+      assert.deepEqual([rows.org_3.state, rows.org_3.status, rows.org_3.takeover], ["settled", "idle", null]);
+      assert.deepEqual([rows.org_1.status, rows.org_1.takeover], ["taken-over", "paused"]);
+      assert.equal(rows.org_2.pending, "settling", "settled in the backend, not moved by the watcher yet");
+      assert.equal(rows.org_1.pending, null);
+      assert.equal(rows.org_1.canSettle, true);
+      // The same rule for `sessions` (liveFields is the one both read).
+      assert.equal(liveFields({ threadId: "x", state: "settled" }, null, held(BOT_ID)).status, "unknown");
+      assert.equal(liveFields({ threadId: "x", state: "active" }, null, held(BOT_ID)).status, "taken-over");
+    });
+  });
+});
+
+describe("a thread the watcher moves to Settled loses its takeover", () => {
+  it("settled with `settle` or in the backend's own app: the lane's writer drops the entry once the move is written", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-lane-"));
+    const store = { dir };
+    upsertThread({ bot: BOT_ID, threadId: "th_1", backend: "t3", createdAt: T0 }, store);
+    upsertThread({ bot: BOT_ID, threadId: "th_2", backend: "t3", createdAt: T0 }, store);
+    const takeoverFile = path.join(dir, "takeover.json");
+    updateTakeover("th_1", () => held(BOT_ID), { takeoverFile });
+    updateTakeover("th_2", () => held(BOT_ID), { takeoverFile });
+    const section = settledSection("t3", store);
+    const write = settledWriter(section, { backend: "t3", store });
+    section.threads.th_1 = { bot: BOT_ID, settledAt: T0 };
+    assert.equal(write(), true);
+    assert.equal(getThread("th_1", store).state, "settled");
+    assert.deepEqual(Object.keys(readTakeovers({ takeoverFile }).threads), ["th_2"]);
+  });
+
+  it("a dry run's writer keeps its moves in memory and drops nothing", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-dry-"));
+    const dropped = [];
+    const section = { threads: {} };
+    const write = settledWriter(section, { backend: "t3", store: { dir }, writesStore: false, dropTakeovers: (ids) => dropped.push(...ids) });
+    section.threads.th_1 = { bot: BOT_ID, settledAt: T0 };
+    assert.equal(write(), true);
+    assert.deepEqual(dropped, []);
+  });
+});
+
+describe("the store's settled-takeovers migration (the takeovers older versions left on settled threads)", () => {
+  function storeWithStale() {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-migrate-"));
+    const deps = { dir };
+    for (const id of ["th_active", "th_settled", "th_settled_2"]) upsertThread({ bot: BOT_ID, threadId: id, backend: "t3", createdAt: T0 }, deps);
+    settleThreads([{ threadId: "th_settled" }, { threadId: "th_settled_2" }], deps);
+    const takeoverFile = path.join(dir, "takeover.json");
+    writeFileSync(takeoverFile, JSON.stringify({ threads: { th_active: held(BOT_ID), th_settled: held(BOT_ID), th_settled_2: { bot: BOT_ID, state: "handed-back", at: T0 } } }));
+    return { dir, deps, takeoverFile, before: readFileSync(takeoverFile, "utf8") };
+  }
+
+  it("drops the settled threads' entries only, after a byte-for-byte backup, and records itself so it runs once", () => {
+    const { dir, deps, takeoverFile, before } = storeWithStale();
+    const result = clearSettledTakeovers(deps);
+    assert.equal(result.name, SETTLED_TAKEOVERS_MIGRATION);
+    assert.equal(result.cleared, 2);
+    assert.deepEqual(Object.keys(readTakeovers({ takeoverFile }).threads), ["th_active"], "an Active thread's takeover stands");
+    assert.ok(result.backup.startsWith(path.join(dir, "migrate-backup")) && result.backup.endsWith("-settled-takeovers"));
+    assert.deepEqual(readdirSync(result.backup), ["takeover.json"]);
+    assert.equal(readFileSync(path.join(result.backup, "takeover.json"), "utf8"), before, "the backup is the file as it was");
+    assert.deepEqual(storeSummary(deps).migrations.at(-1), result, "recorded in the store");
+
+    // Once only: a takeover written after it is a new one's (settling ends those itself).
+    updateTakeover("th_settled", () => held(BOT_ID), { takeoverFile });
+    assert.equal(clearSettledTakeovers(deps), null);
+    assert.equal(readTakeovers({ takeoverFile }).threads.th_settled.state, "taken-over");
+  });
+
+  it("runs from ensureThreadStore (the first command of this version); nothing stale: recorded, no backup", () => {
+    const home = newHome();
+    return withHome(home, () => {
+      upsertThread({ bot: BOT_ID, threadId: "th_settled", backend: "t3", createdAt: T0 });
+      settleThreads([{ threadId: "th_settled" }]);
+      updateTakeover("th_settled", () => held(BOT_ID));
+      ensureThreadStore();
+      assert.deepEqual(readTakeovers().threads, {});
+      assert.equal(storeSummary().migrations.at(-1).cleared, 1);
+      assert.ok(existsSync(takeoverStatePath()));
+
+      const clean = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-clean-"));
+      upsertThread({ bot: BOT_ID, threadId: "th_a", backend: "t3", createdAt: T0 }, { dir: clean });
+      writeFileSync(path.join(clean, "takeover.json"), JSON.stringify({ threads: { th_a: held(BOT_ID) } }));
+      const r = clearSettledTakeovers({ dir: clean });
+      assert.deepEqual([r.cleared, r.backup], [0, null]);
+      assert.ok(!existsSync(path.join(clean, "migrate-backup")));
+    });
+  });
+
+  it("no takeover.json, or no store yet: nothing looked at, nothing written", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-none-"));
+    assert.equal(clearSettledTakeovers({ dir }), null, "no store");
+    upsertThread({ bot: BOT_ID, threadId: "th_a", backend: "t3", createdAt: T0 }, { dir });
+    const active = path.join(dir, "threads.active.json");
+    const text = readFileSync(active, "utf8");
+    assert.equal(clearSettledTakeovers({ dir }), null, "no takeover.json");
+    assert.equal(readFileSync(active, "utf8"), text);
+  });
+
+  it("an unreadable takeover.json never stops a command: ensureThreadStore goes on, and the migration waits", () => {
+    const home = newHome();
+    return withHome(home, () => {
+      upsertThread({ bot: BOT_ID, threadId: "th_a", backend: "t3", createdAt: T0 });
+      settleThreads([{ threadId: "th_a" }]);
+      writeFileSync(takeoverStatePath(), "{oops");
+      assert.doesNotThrow(() => ensureThreadStore());
+      assert.ok(!storeSummary().migrations.some((m) => m.name === SETTLED_TAKEOVERS_MIGRATION));
+    });
+  });
+});
+
+describe("the codex backend settles and unsettles (its session's marks in the registry)", () => {
+  it("settle, unsettle, archive and unarchive mark the session; rename and fork are refused", async () => {
+    await withHome(newHome(), async () => {
+      const threadId = `codex-${codexUuid(7)}`;
+      recordSession({ threadId, bot: BOT_ID, backend: "codex", sessionId: codexUuid(7), state: "idle" });
+      const worker = openWorker({ backend: codexBackend });
+      assert.deepEqual(await worker.organize.settle(threadId), { settled: true });
+      assert.ok(findSession(threadId).settledAt);
+      assert.deepEqual(await worker.organize.unsettle(threadId), { settled: false });
+      assert.equal(findSession(threadId).settledAt, undefined);
+      assert.deepEqual(await worker.organize.archive(threadId), { archived: true });
+      assert.deepEqual(await worker.organize.unarchive(threadId), { archived: false });
+      await assert.rejects(worker.organize.settle(`codex-${codexUuid(8)}`), { code: "no-thread-match" });
+      await assert.rejects(worker.organize.rename(threadId, "x"), { code: "unsupported-capability" });
+      await assert.rejects(worker.organize.fork({ threadId }), { code: "unsupported-capability" });
+    });
+  });
+});
+
+describe("doctor", () => {
+  it("every backend's state with its hint, on stdout as JSON and one line each on stderr", async () => {
+    const lines = [];
+    const backends = [
+      { name: "t3", connect: async () => ({}), health: { status: async () => ({ label: "T3 Code", state: "ready" }) } },
+      { name: "claude", connect: async () => ({}), health: { status: async () => ({ label: "Claude Code", state: "needs-login", hint: "Run `claude` and sign in (/login)." }) } },
+      { name: "codex", connect: async () => ({}), health: { status: async () => ({ label: "Codex", state: "unreachable", detail: "`codex login status` timed out", hint: "Run it in a terminal." }) } },
+    ];
+    const out = await runDoctor({}, "doctor", { backends, stderr: { write: (t) => lines.push(t) }, watcherStatus: () => ({ running: false, reason: "no-pid-file" }) });
+    assert.equal(out.ok, true);
+    assert.equal(out.selected, "t3");
+    assert.equal(out.ready, true);
+    assert.deepEqual(out.backends.map((b) => [b.backend, b.state]), [["t3", "ready"], ["claude", "needs-login"], ["codex", "unreachable"]]);
+    assert.deepEqual(out.watcher, { running: false, reason: "no-pid-file" });
+    assert.deepEqual(lines, [
+      "T3 Code: ready\n",
+      "Claude Code: needs login. Run `claude` and sign in (/login).\n",
+      "Codex: unreachable (`codex login status` timed out). Run it in a terminal.\n",
+    ]);
+  });
+});

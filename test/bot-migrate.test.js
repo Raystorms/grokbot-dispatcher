@@ -23,7 +23,7 @@ import { withWatcherStopped } from "../lib/watcher/supervisor.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { makeKey } from "./setup-ui-helpers.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
-import { botThreads, migrateLegacyThreads, settledSection, trackedThreads } from "../lib/state/thread-store.js";
+import { botThreads, ensureThreadStore, settledSection, trackedThreads } from "../lib/state/thread-store.js";
 
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const KEY = makeKey();
@@ -79,7 +79,8 @@ function legacyHome({ name = "CoreBot", migrated = true } = {}) {
   writeFileSync(path.join(dir, "watch-dry-run", "notify-state.json"), JSON.stringify({ version: 1, threads: { th_t3: { bot: name, key: "k" } } }));
   // Another bot's data is left alone.
   w("GuideBot.threads.json", { threads: [{ threadId: "th_g", backend: "t3", title: "GuideBot · x", createdAt: NOW }] });
-  if (migrated) migrateLegacyThreads({ dir });
+  // Every one-time migration of the thread store done, as the first command of this version does them.
+  if (migrated) ensureThreadStore({ dir });
   return { home, dir };
 }
 

@@ -5,15 +5,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import vm from "node:vm";
 import { createSetupServer } from "../lib/setup-ui/server.js";
 import { createSetupActions, LIVE_READ_WAIT_MS, LIVE_TTL_MS, MAX_THREADS } from "../lib/setup-ui/actions.js";
-import { copyFromButton, copyText, PAGE_JS, prLinks, relativeTime, rowHtml, shortId, statusInfo, threadsUrl } from "../lib/setup-ui/page-client.js";
+import { copyFromButton, copyText, prLinks, relativeTime, rowHtml, shortId, statusInfo, threadsUrl } from "../lib/setup-ui/page-client.js";
 import { setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { setBotName } from "../lib/state/bots.js";
 import { settleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
-import { cookiesFrom, fakeClock, makeKey, WEBHOOK_URL } from "./setup-ui-helpers.js";
+import { cookiesFrom, fakeClock, fakePage, makeKey, runPage, WEBHOOK_URL } from "./setup-ui-helpers.js";
 import { BOT_ID, CLAUDE_SESSION_UUID, OTHER_BOT_ID, THREAD_ID, THREAD_UUID, codexUuid } from "./fixtures.js";
 
 const CLAUDE_THREAD = `claude-${CLAUDE_SESSION_UUID}`;
@@ -289,8 +288,12 @@ describe("the page's script: its pieces", () => {
     assert.equal(threadsUrl("settled", { q: "  fix  #17 ", bot: BOT_ID, backend: "codex" }, 200), `/api/threads?state=settled&q=fix%20%20%2317&bot=${BOT_ID}&backend=codex&limit=200`);
   });
 
-  it("names a row's status: the user, a run and a question first, then Settled, then how the last run ended", () => {
-    assert.deepEqual(statusInfo({ status: "taken-over", state: "settled" }), { label: "taken over", tone: "held" });
+  it("names a row's status: a move under way, the user, a run and a question first, then Settled, then how the last run ended", () => {
+    assert.deepEqual(statusInfo({ status: "taken-over", state: "active", takeover: "taken-over" }), { label: "taken over", tone: "held" });
+    assert.deepEqual(statusInfo({ status: "taken-over", state: "active", takeover: "paused" }), { label: "stepped in", tone: "held" });
+    // The bug this guards: a Settled thread with a takeover left over showed as "taken over".
+    assert.deepEqual(statusInfo({ status: "taken-over", state: "settled", runStatus: "completed" }), { label: "settled", tone: "settled" });
+    assert.deepEqual(statusInfo({ status: "running", state: "active", pending: "settling" }), { label: "settling", tone: "pending" });
     assert.deepEqual(statusInfo({ status: "running", state: "settled" }), { label: "running", tone: "run" });
     assert.deepEqual(statusInfo({ status: "waiting", state: "active" }), { label: "waiting", tone: "wait" });
     assert.deepEqual(statusInfo({ status: "idle", runStatus: "completed", state: "settled" }), { label: "settled", tone: "settled" });
@@ -439,117 +442,25 @@ describe("the page's script: copying a thread ID", () => {
   });
 });
 
-/**
- * Just enough DOM to run the page's whole script: elements by id that keep their text, attributes, classes and
- * listeners; fetch answered by `answer(url)`; timers that run on `tick()`.
- */
-function fakePage({ mode = "status", answer }) {
-  const elements = new Map();
-  const timers = [];
-  const intervals = [];
-  const fetched = [];
-  const written = [];
-  const doc = {
-    cookie: "gd_csrf_1=tok",
-    hidden: false,
-    activeElement: null,
-    title: "",
-    listeners: {},
-    documentElement: { getAttribute: (k) => ({ "data-mode": mode, "data-csrf": "gd_csrf_1" })[k] ?? null },
-    getElementById: (id) => {
-      if (!elements.has(id)) elements.set(id, element(id));
-      return elements.get(id);
-    },
-    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
-    createElement: () => element("tmp"),
-    body: { appendChild() {}, removeChild() {} },
-    execCommand: () => false,
-  };
-  function element(id) {
-    const attrs = {};
-    const classes = new Set();
-    const handlers = {};
-    const el = {
-      id,
-      hidden: false,
-      textContent: "",
-      innerHTML: "",
-      value: "",
-      checked: false,
-      disabled: false,
-      tabIndex: 0,
-      className: "",
-      attrs,
-      classes,
-      handlers,
-      classList: { add: (...c) => c.forEach((x) => classes.add(x)), remove: (...c) => c.forEach((x) => classes.delete(x)) },
-      setAttribute: (k, v) => { attrs[k] = String(v); },
-      getAttribute: (k) => (k in attrs ? attrs[k] : null),
-      addEventListener: (type, fn) => { (handlers[type] ??= []).push(fn); },
-      fire: (type, ev = {}) => { for (const fn of handlers[type] ?? []) fn({ preventDefault() {}, target: el, ...ev }); },
-      focus: () => { doc.activeElement = el; },
-      contains: (x) => x === el,
-      querySelector: () => null,
-      closest: () => null,
-    };
-    return el;
-  }
-  for (const tab of ["active", "settled", "config"]) doc.getElementById(`tab-${tab}`).setAttribute("data-tab", tab);
-  const win = {
-    location: { hash: "" },
-    history: { replaceState: (_s, _t, url) => { win.location.hash = url; } },
-    listeners: {},
-    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
-  };
-  const env = {
-    window: win,
-    document: doc,
-    navigator: { clipboard: { writeText: async (t) => { written.push(t); } } },
-    fetch: async (url, opts) => {
-      fetched.push(url);
-      const body = answer(url, opts);
-      if (body instanceof Error) throw body;
-      return { status: 200, json: async () => body };
-    },
-    setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
-    clearTimeout: (h) => { if (timers[h - 1]) timers[h - 1].fn = null; },
-    setInterval: (fn) => (intervals.push(fn), intervals.length),
-    now: () => Date.parse("2026-10-30T09:00:00Z"),
-  };
-  const flush = () => new Promise((r) => setImmediate(r));
-  return {
-    env,
-    el: (id) => doc.getElementById(id),
-    fetched,
-    written,
-    timers,
-    poll() { for (const fn of intervals) fn(); },
-    async settle() { for (let i = 0; i < 5; i++) await flush(); },
-    tick() { for (const t of timers.splice(0)) t.fn?.(); },
-  };
-}
-
-/** The page's script run as the browser runs it, in its own context with the fake page's globals. */
-function runPage(page) {
-  const { env } = page;
-  vm.runInNewContext(PAGE_JS, {
-    window: { ...env.window, fetch: env.fetch, setTimeout: env.setTimeout, clearTimeout: env.clearTimeout, setInterval: env.setInterval, addEventListener: env.window.addEventListener.bind(env.window) },
-    document: env.document,
-    navigator: env.navigator,
-    Date: { now: env.now, parse: Date.parse },
-    AbortController,
-    JSON,
-    Promise,
-  });
-}
-
 describe("the page's script: the whole page against a fake DOM", () => {
   const threadsAnswer = (url) => {
     const q = new URL(url, "http://x").searchParams;
     const row = { threadId: THREAD_ID, state: q.get("state"), bot: BOT_ID, botName: "CoreBot", backend: "t3", title: `Fix ${q.get("q") ?? "all"}`, status: "running", prUrls: [], lastActivityAt: "2026-10-30T08:55:00Z" };
     return { ok: true, threads: [row], total: 1, counts: { active: 4, settled: 7 }, facets: { bots: [{ bot: BOT_ID, botName: "CoreBot" }], backends: ["t3"] } };
   };
-  const answer = (url) => (url.startsWith("/api/threads") ? threadsAnswer(url) : { ok: true, status: { watcher: { running: true, trackedThreads: 4 }, backend: { label: "t3", reachable: true }, bots: [], claudeRemoteControl: true } });
+  const status = {
+    watcher: { running: true, trackedThreads: 4 },
+    backends: [
+      { backend: "t3", label: "T3 Code", state: "ready" },
+      { backend: "claude", label: "Claude Code", state: "needs-login", hint: "Run `claude` and sign in (/login)." },
+      { backend: "codex", label: "Codex", state: "not-installed", hint: "Install Codex." },
+    ],
+    selected: "t3",
+    bots: [],
+    claudeRemoteControl: true,
+    mergeMethod: { method: "squash", set: true, methods: ["merge", "squash", "rebase"] },
+  };
+  const answer = (url) => (url.startsWith("/api/threads") ? threadsAnswer(url) : { ok: true, status });
 
   it("opens on Active Sessions with both counts, searches after a pause in typing, and switches tabs", async () => {
     const page = fakePage({ answer });
