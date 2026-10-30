@@ -104,7 +104,7 @@ If the computer can't be reached on a wake, save the thread id and status to you
 
 `send --bot <agent id> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path>]... [--wait] [--timeout <sec>]` continues a thread; keep a thread open while there is more to ask. The output's `landed` says where it went: `started`, `steered` (into the running turn), `queued` (behind the current turn), `held` or `stuck`; on `stuck`, `read` the thread before sending again.
 
-Other thread commands: `interrupt` (cancels the current run, keeps the session), `stop` (ends the provider session), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive`, `fork` (T3's fork currently fails on its first turn; prefer a fresh thread, see Handing off). Never undo, roll back, delete, pin or snooze; leave those to the user.
+Other thread commands: `interrupt` (cancels the current run, keeps the session), `stop` (ends the provider session), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive` (not on `codex`: `settle` archives there), `fork` (T3's fork currently fails on its first turn; prefer a fresh thread, see Handing off). Never undo, roll back, delete, pin or snooze; leave those to the user.
 
 ## Taking over and handing back
 
@@ -120,9 +120,9 @@ On `claude` and `codex` sessions, while the user has the session `send`, `compac
 
 - `doctor` says whether each backend (T3 Code, Claude Code, Codex) is ready, not installed, needs login or unreachable, with how to fix it: run it when a launch or the watcher fails for a reason you can't see, and pass the hint on.
 - When work is done, `settle --bot <agent id> --thread <id>` any thread with no PR (reviews, questions, research). T3 settles a thread itself when its PR merges, and `merge` settles the owning thread. A settled thread releases its worktree for reuse and is no longer tracked or polled, but it is **kept**.
-- To reuse a settled thread, just `send` into it (it unsettles itself), or `unsettle` it explicitly; `unarchive` for an archived one. Find it with `store --search`, then reuse it instead of launching a new thread when the context is still relevant.
+- To reuse a settled thread, just `send` into it (it unsettles itself), or `unsettle` it explicitly; `unarchive` for an archived one (on `codex`, `unsettle`). Find it with `store --search`, then reuse it instead of launching a new thread when the context is still relevant.
 - Unsettled threads keep their worktree, even when idle.
-- On `claude` and `codex`, `stop` also counts as done: it archives the session, and the watcher sets it aside until you `send` into it again. On `codex`, `settle`, `unsettle`, `archive` and `unarchive` work as elsewhere (marks in the session registry); `rename`, `fork`, `auto-resume`, `projects` and `project add` fail with `unsupported-capability`.
+- On `claude` and `codex`, `stop` also counts as done: it archives the session, and the watcher sets it aside until you `send` into it again. On `codex`, `settle` also archives the thread in the ChatGPT app and `unsettle` (or a `send`) unarchives it; when the archive has to wait (a turn running, the thread open in the app, Codex out of reach) the output's `app.pending` says so and the watcher does it later. `session-archived` means the thread is archived in the app: `unsettle` it first. `archive`, `unarchive`, `rename`, `fork`, `auto-resume`, `projects` and `project add` fail with `unsupported-capability` there. On `claude`, `settle` is the dispatcher's mark only: the Claude app can't be told from outside, so pass on the output's `note` if the user expects the session gone from the app.
 
 ## Usage limits and auto-resume
 

@@ -21,6 +21,7 @@ import { clearSettledTakeovers, ensureThreadStore, getThread, settledSection, se
 import { settledWriter } from "../lib/watcher/lane.js";
 import { takeoverStatePath } from "../lib/paths.js";
 import { BOT_ID, OTHER_BOT_ID, codexUuid } from "./fixtures.js";
+import { archiveAwareHandlers, startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { withHome } from "./cli-env.js";
 
 const NAME = "organizer";
@@ -263,22 +264,38 @@ describe("the store's settled-takeovers migration (the takeovers older versions 
   });
 });
 
-describe("the codex backend settles and unsettles (its session's marks in the registry)", () => {
-  it("settle, unsettle, archive and unarchive mark the session; rename and fork are refused", async () => {
-    await withHome(newHome(), async () => {
-      const threadId = `codex-${codexUuid(7)}`;
-      recordSession({ threadId, bot: BOT_ID, backend: "codex", sessionId: codexUuid(7), state: "idle" });
-      const worker = openWorker({ backend: codexBackend });
-      assert.deepEqual(await worker.organize.settle(threadId), { settled: true });
-      assert.ok(findSession(threadId).settledAt);
-      assert.deepEqual(await worker.organize.unsettle(threadId), { settled: false });
-      assert.equal(findSession(threadId).settledAt, undefined);
-      assert.deepEqual(await worker.organize.archive(threadId), { archived: true });
-      assert.deepEqual(await worker.organize.unarchive(threadId), { archived: false });
-      await assert.rejects(worker.organize.settle(`codex-${codexUuid(8)}`), { code: "no-thread-match" });
-      await assert.rejects(worker.organize.rename(threadId, "x"), { code: "unsupported-capability" });
-      await assert.rejects(worker.organize.fork({ threadId }), { code: "unsupported-capability" });
-    });
+describe("the codex backend settles and unsettles (its session's marks, its thread archived in the ChatGPT app)", () => {
+  it("settle and unsettle mark the session and archive and unarchive its thread; archive, unarchive, rename and fork are refused", async () => {
+    const threads = { [codexUuid(7)]: { status: { type: "notLoaded" }, archived: false } };
+    const daemon = await startFakeDaemon({ handlers: archiveAwareHandlers(threads) });
+    const saved = { home: process.env.CODEX_HOME, bin: process.env.GROKBOT_DISPATCHER_CODEX_BIN };
+    try {
+      await withHome(newHome(), async () => {
+        // The fake daemon's Codex home, and no real `codex` to start.
+        process.env.CODEX_HOME = daemon.home;
+        process.env.GROKBOT_DISPATCHER_CODEX_BIN = path.join(daemon.home, "no-codex-here");
+        const threadId = `codex-${codexUuid(7)}`;
+        recordSession({ threadId, bot: BOT_ID, backend: "codex", sessionId: codexUuid(7), state: "idle" });
+        const worker = openWorker({ backend: codexBackend });
+        assert.deepEqual(await worker.organize.settle(threadId), { settled: true, app: { archived: true } });
+        assert.ok(findSession(threadId).settledAt);
+        assert.equal(threads[codexUuid(7)].archived, true);
+        assert.deepEqual(await worker.organize.unsettle(threadId), { settled: false, app: { archived: false } });
+        assert.equal(findSession(threadId).settledAt, undefined);
+        assert.equal(threads[codexUuid(7)].archived, false);
+        await assert.rejects(worker.organize.archive(threadId), { code: "unsupported-capability" });
+        await assert.rejects(worker.organize.unarchive(threadId), { code: "unsupported-capability" });
+        await assert.rejects(worker.organize.settle(`codex-${codexUuid(8)}`), { code: "no-thread-match" });
+        await assert.rejects(worker.organize.rename(threadId, "x"), { code: "unsupported-capability" });
+        await assert.rejects(worker.organize.fork({ threadId }), { code: "unsupported-capability" });
+      });
+    } finally {
+      for (const [k, v] of [["CODEX_HOME", saved.home], ["GROKBOT_DISPATCHER_CODEX_BIN", saved.bin]]) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await daemon.close();
+    }
   });
 
   it("a session settled mid-turn is still followed until that turn ends, so the watcher can move it to Settled", () => {

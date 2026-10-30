@@ -27,7 +27,7 @@ You use Grok Bot as your team of leads and want them to hand the actual coding t
 ## What you get
 
 - **Bots start and watch coding work.** A bot launches a thread in T3 Code, Claude Code or Codex, follows it up, answers its questions and, when the work is done, lands the pull request.
-- **You see everything and can step in.** Nothing runs hidden. Every thread or session shows up in the app that runs it, and in one list on your computer. Open any of them, read along, type into it, or take it over; the bot is told and backs off until you hand it back.
+- **You see everything and can step in.** Nothing runs hidden. Every thread or session shows up in the app that runs it, and in one list on your computer. Open any of them, read along, type into it, or take it over; the bot is told and backs off until you hand it back. When a Codex thread is done and settled, it is archived in the ChatGPT app too.
 - **Bots are woken, not constantly checking.** A small background watcher on your computer tells the bot when a thread finishes, fails, asks a question or hits a usage limit. In between, the bot does nothing.
 - **A tray icon and a web page.** On Windows and macOS, a small tray (menu bar) icon shows the watcher is running. A page on your own computer lists every session, with search, and holds the settings.
 - **One-click update.** Choose **Update** in the tray menu to get the newest version and restart the watcher.

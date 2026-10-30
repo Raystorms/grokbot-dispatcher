@@ -1039,7 +1039,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
-  it("taken over while its turn runs, then settled: still let go of once the turn has ended (Codex review)", async () => {
+  it("taken over while its turn runs, then settled: archived for good once the turn has ended, never unarchived", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
         thread.status = { type: "active", activeFlags: [] };
@@ -1060,11 +1060,11 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         thread.status = { type: "idle", activeFlags: [] };
         thread.updatedAt = 2;
         daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
-        await until(() => daemon.callsOf("thread/unarchive").length === 1, "let go of after the turn", step);
-        assert.equal(daemon.callsOf("thread/archive").length, 1);
-        assert.equal(findSession(threadId).codex?.releaseAfterTurn ?? false, false, "the pending release is done with");
+        await until(() => daemon.callsOf("thread/archive").length === 1, "archived after the turn", step);
+        await until(() => !findSession(threadId).codex?.releaseAfterTurn, "the pending release is done with", step);
         for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
         assert.equal(daemon.callsOf("thread/archive").length, 1, "once");
+        assert.equal(daemon.callsOf("thread/unarchive").length, 0, "a settled thread stays archived in the app");
         stream.stop();
       }),
     );
@@ -1085,13 +1085,15 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
           await tick();
         };
         let asked = false;
-        const before = daemon.handlers["thread/goal/get"];
-        // While the daemon is asked about the goal, the user reactivates the thread and hands it back.
-        daemon.handlers["thread/goal/get"] = () => {
-          asked = true;
-          markSession(threadId, "settledAt", false);
-          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
-          return { goal: null };
+        const before = daemon.handlers["thread/read"];
+        // Once the turn has ended, while the daemon is asked about the thread, the user reactivates it and hands it back.
+        daemon.handlers["thread/read"] = (params) => {
+          if (thread.status.type === "idle" && !asked) {
+            asked = true;
+            markSession(threadId, "settledAt", false);
+            updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          }
+          return before(params);
         };
         try {
           stream.start();
@@ -1099,11 +1101,11 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
           thread.status = { type: "idle", activeFlags: [] };
           thread.updatedAt = 2;
           daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
-          await until(() => asked, "the release looked at the goal", step);
+          await until(() => asked, "the release looked at the thread", step);
           for (let i = 0; i < 3; i++) await step();
           assert.equal(daemon.callsOf("thread/archive").length, 0, "the bot has it again: not let go of");
         } finally {
-          daemon.handlers["thread/goal/get"] = before;
+          daemon.handlers["thread/read"] = before;
           stream.stop();
         }
       }),

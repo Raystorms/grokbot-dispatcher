@@ -72,6 +72,7 @@ describe("failure codes", () => {
       "no-reset-time",
       "not-installed",
       "not-limited",
+      "session-archived",
       "session-busy",
       "session-in-use",
       "session-taken-over",

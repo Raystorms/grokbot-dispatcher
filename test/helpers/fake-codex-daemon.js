@@ -128,3 +128,55 @@ export async function startFakeDaemon({ handlers = {} } = {}) {
   }
   return daemon;
 }
+
+/**
+ * Handlers that keep each thread's archive state as Codex 0.165.0's app-server does (checked against a real one in a
+ * throwaway Codex home): `thread/archive` unloads the thread, interrupting a running turn, and refuses one archived
+ * already ("no rollout found"); `thread/unarchive` refuses one not archived ("no archived rollout found", or "already
+ * has an active writer" while it is loaded);
+ * `thread/read` and `thread/turns/list` still read an archived thread; `thread/resume` refuses it. A thread not in
+ * `threads` is unknown ("thread not loaded"). Each thread: `{ status, archived, goal, updatedAt }`, changed in place.
+ * @param {Record<string, { status: { type: string }, archived?: boolean, goal?: object | null, updatedAt?: number }>} threads
+ */
+export function archiveAwareHandlers(threads) {
+  const rejected = (message) => Object.assign(new Error(message), { rpcCode: -32600 });
+  const known = (id) => {
+    const t = threads[id];
+    if (!t) throw rejected(`thread not loaded: ${id}`);
+    return t;
+  };
+  return {
+    "thread/read": ({ threadId }) => {
+      const t = known(threadId);
+      return { thread: { id: threadId, status: t.status, updatedAt: t.updatedAt ?? 1 } };
+    },
+    "thread/turns/list": ({ threadId }) => {
+      known(threadId);
+      return { data: [] };
+    },
+    "thread/resume": ({ threadId }) => {
+      const t = known(threadId);
+      if (t.archived) throw rejected(`session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
+      if (t.status.type === "notLoaded") t.status = { type: "idle" };
+      return { thread: { id: threadId, status: t.status } };
+    },
+    "thread/goal/get": ({ threadId }) => ({ goal: threads[threadId]?.goal ?? null }),
+    "thread/archive": ({ threadId }) => {
+      const t = threads[threadId];
+      if (!t || t.archived) throw rejected(`no rollout found for thread id ${threadId}`);
+      t.archived = true;
+      t.goal = null;
+      t.status = { type: "notLoaded" };
+      return {};
+    },
+    "thread/unarchive": ({ threadId }) => {
+      const t = threads[threadId];
+      if (t && !t.archived && t.status.type !== "notLoaded") throw rejected(`thread ${threadId} already has an active writer`);
+      if (!t || !t.archived) throw rejected(`no archived rollout found for thread id ${threadId}`);
+      t.archived = false;
+      return { thread: { id: threadId, status: t.status } };
+    },
+    "thread/unsubscribe": () => ({}),
+    "thread/loaded/list": () => ({ data: [] }),
+  };
+}

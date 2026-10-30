@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   botThreads,
+  CODEX_SETTLED_ARCHIVE_MIGRATION,
   ensureThreadStore,
   getThread,
   listThreads,
@@ -434,7 +435,10 @@ describe("thread store: migration from the older files", () => {
       const name = f.startsWith("watch-dry-run/") ? `watch-dry-run-${path.basename(f)}` : f;
       assert.equal(readFileSync(path.join(result.backup, name), "utf8"), text, f);
     }
-    assert.deepEqual(storeSummary(deps).migrations, [result]);
+    // The legacy move, then the codex one, which had no settled codex session to archive (nothing backed up).
+    const [moved, codexArchive] = storeSummary(deps).migrations;
+    assert.deepEqual(moved, result);
+    assert.deepEqual([codexArchive.name, codexArchive.backup, codexArchive.queued], [CODEX_SETTLED_ARCHIVE_MIGRATION, null, 0]);
     // Done: nothing more to move, nothing changes.
     const after = readFileSync(threadStorePaths(dir).active, "utf8");
     assert.equal(migrateLegacyThreads(deps), null);

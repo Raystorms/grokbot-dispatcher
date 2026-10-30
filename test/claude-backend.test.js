@@ -743,7 +743,10 @@ describe("ids, models and worktrees", () => {
       let busy = await resolveBusyWorktrees(BOT);
       assert.equal(busy.heldPaths.size, 1);
       assert.equal(busy.threadsChecked, true);
-      assert.deepEqual(await claudeBackend.organize.settle({}, THREAD), { settled: true });
+      const settled = await claudeBackend.organize.settle({}, THREAD);
+      assert.equal(settled.settled, true);
+      // Claude Code has no supported way to archive a session from outside it: the output says the app still lists it.
+      assert.match(settled.note, /no supported way to archive.*still listed there/);
       busy = await resolveBusyWorktrees(BOT);
       assert.equal(busy.heldPaths.size, 0);
       assert.equal((await claudeBackend.threads.get({}, THREAD)).settled, true);
