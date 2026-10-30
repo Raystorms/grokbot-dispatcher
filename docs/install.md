@@ -1,0 +1,80 @@
+# Install
+
+What you need, the two ways to install, how to connect the bot's wake-up webhook, and how to update. For the one-minute version, see [Get started](../README.md#get-started) in the README.
+
+## What you need
+
+On the computer the agents will run on:
+
+- **Node 22+** and **Git**.
+- A **backend** for the worker agents, installed and running: [T3 Code](https://github.com/pingdotgg/t3code), or Claude Code or Codex in preview (Codex on macOS and Linux only). See [Backends](backends.md).
+- A **Grok Bot** with a webhook routine, which the setup steps below create.
+
+Neither install method installs these for you: the bot only checks what's there and, if something is missing, gives you the install page and waits.
+
+## Let your bot install it (recommended)
+
+Give your Grok Bot the repo URL and say "set this up":
+
+> https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
+
+The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs in to the backend you chose, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
+
+## Manual install
+
+1. Clone the repo:
+
+   ```powershell
+   git clone https://github.com/Raystorms/grokbot-dispatcher.git C:\Users\me\grokbot-dispatcher
+   cd C:\Users\me\grokbot-dispatcher
+   ```
+
+   From the clone, run `.\grokbot-dispatcher.cmd` (or `.\grokbot-dispatcher.ps1`) on Windows and `./bin/grokbot-dispatcher.mjs` on macOS or Linux. Or run `npm link` there once, on any OS, to put `grokbot-dispatcher` on your `PATH`; the examples here use that name.
+
+2. Set up the shared T3 API key (once; all bots reuse it). Only needed for the T3 Code backend:
+
+   ```powershell
+   grokbot-dispatcher auth
+   ```
+
+3. In Grok Bot, create a webhook routine for the bot's wake-ups (see [Bot setup](bot-setup.md#5-create-the-wake-up-routine) for a prompt). Then give the bot's webhook URL and key to the tool through the local setup page:
+
+   ```powershell
+   grokbot-dispatcher setup ui --bot <bot-id> --bot-name CoreBot
+   ```
+
+   `<bot-id>` is the bot's Grok Bot agent ID (a UUID; ask the bot for its own, it isn't a secret); `--bot-name` keeps the name shown in its thread titles. This prints a one-time link to a local page at `127.0.0.1`. Open it in your browser, paste the routine's **Webhook URL** and **Authorization header**, and click **Save**. The key is entered directly in your browser and never printed or passed through the bot.
+
+   **Fallback (headless machines or SSH sessions where you can't open the link):** run `notify set` instead, which prompts you to paste both values at the terminal:
+
+   ```powershell
+   grokbot-dispatcher notify set --bot <bot-id>
+   ```
+
+   Once the bot has launched a thread, `grokbot-dispatcher notify test --bot <bot-id>` posts a test wake for it; expect `"http": 200`.
+
+   A bot set up by name before agent IDs moves its data once with `grokbot-dispatcher bot migrate --name <old name> --id <bot-id>` (see [`bot migrate`](reference.md#bot-migrate---name-old-name---id-agent-id)).
+
+4. Give the bot the skill in [`skills/grokbot-dispatcher/SKILL.md`](../skills/grokbot-dispatcher/SKILL.md), with `<install-path>` replaced by your clone's folder.
+
+## Where things are kept
+
+The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKBOT_DISPATCHER_HOME`). Details are in [Install details](reference.md#install-details) in the reference.
+
+## Update
+
+Run `git pull` in the clone, or click **Update** in the tray icon's menu (Windows and macOS), which fast-forwards from origin's `main` and restarts the watcher on the new code.
+
+## Check it works
+
+```powershell
+grokbot-dispatcher watch --status     # "running": true
+grokbot-dispatcher sessions           # every thread or session your bots run
+grokbot-dispatcher setup ui --open    # the local setup page, in your browser
+```
+
+## Next
+
+- [Features](features.md): what the bot can do, and how a wake works.
+- [Backends](backends.md): T3 Code, Claude Code and Codex, and how to watch or take over a session on each.
+- [Reference](reference.md): every command, flag and wake field.

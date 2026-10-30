@@ -1,0 +1,92 @@
+# Features
+
+What grokbot-dispatcher does, in more detail than the [README](../README.md). Every command, flag and wake field is in the [reference](reference.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    You["You<br/>(product owner)"] -->|goals, decisions| Lead["Grok Bot<br/>(lead)"]
+    Lead -->|"launch / send / answer<br/>via grokbot-dispatcher"| Workers["Worker threads/sessions<br/>(T3, Claude Code, Codex)"]
+    Workers -->|state changes| Watcher["Watcher<br/>(on your computer)"]
+    Watcher -->|"webhook wake:<br/>completed, question,<br/>approval, limit, ..."| Lead
+    Lead -->|reports, asks when needed| You
+```
+
+Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints one small JSON object. A background watcher follows the bot's threads and posts to the bot's webhook routine when one of them finishes or needs something, so the bot never has to poll.
+
+## Features
+
+**Launching threads and worktrees**
+- Start a T3 Code thread on any T3 project, with the account (instance), model and effort you choose; the bot's name is put in front of the title. Bots are known by their fixed Grok Bot agent ID (`--bot <id>`, not a secret), so renaming a bot keeps its threads, webhook and settings; its name is only shown.
+- Work in the project folder (optionally on a branch) or in a worktree of the bot's own. Free worktrees are reused only when they are clean, merged (squash merges included) and no thread holds them. Nothing is ever force-cleaned, reset or discarded: a `--branch` that already exists is used as it is (a branch only on `origin` is tracked, as for a PR) and only ever fast-forwarded, in a clean tree, to `--base` or `origin/<branch>`; the output says what was done.
+- `--skip-lfs` worktrees for reading big repos without downloading LFS files.
+- Register a folder as a T3 project.
+
+**Follow-ups and answering questions**
+- Send follow-ups; the output says where the message landed (started, steered into the running turn, queued, held or stuck).
+- `read` returns only what's new since the bot last looked, who wrote each message, and anything waiting: questions, approvals with a coarse risk hint, a plan ready for review.
+- Answer questions and approvals as separate commands, so answering a question can never approve something. Already-answered requests are detected and not answered twice.
+- Switch model between turns, compact, interrupt, stop, rename, fork, settle and archive.
+
+**Landing pull requests**
+- `merge --bot <id> --pr <n>` is the lead bot's one call to land a thread's PR: it runs a read-only gate (head pushed, up to date with the base, clean tree, privacy scan, the full test run, no leftover test processes, GitHub says mergeable), merges exactly the gated commit, settles the thread that owned the branch and fast-forwards the checkouts you name. `gate` and `sync` run those parts alone. Nothing deletes a branch or a worktree, and a thread can never merge its own PR. See [Landing a PR](reference.md#landing-a-pr-gate-sync-merge).
+
+**Wake-ups through the watcher and webhooks**
+- The watcher posts to the bot's Grok Bot webhook routine when a thread completes, fails, is interrupted, asks a question, waits on an approval, hits a usage limit, or sits idle and unsettled for a day.
+- Each wake carries the turn's result (its whole final message, never the agent's thinking; PR links, branch, diff size), the questions or approval waiting, and the usage left on each account. `readNeeded` says whether the bot still has to `read` the thread (and why), and `next` hints at what to do (`pr-ready: review and merge`, `question: answer`, …).
+- A completed wake waits while work the turn waits on is still out (a delegated task, a background command the agent waits on, a pull-request watch for up to 10 minutes) or its background jobs (tests, builds) are still running, with a `stalled` or `job-running` wake if they take too long.
+- When you type into a bot's thread yourself, the bot is told once and its notifications pause until you hand the thread back.
+- A bot is woken only when it has something to act on: a turn's end goes out once it has settled (45 s by default), and ends the agent moved past by itself, a compaction the bot asked for, and a usage-limit stop or low-usage pause that resumes by itself are listed in the next wake (`foldedEnds`) instead of waking the bot for each. `notify wake --bot <id> --policy all` keeps every wake (see [Wake policy](reference.md#wake-policy-per-bot)).
+- Unread questions and approvals are re-sent, and a restarted watcher catches up on what it missed.
+
+**Usage limits**
+- A thread that stops on a usage limit is resumed by T3 when the limit resets (auto-resume, on by default, can be turned off per thread).
+- Optional graceful pause: below a usage threshold you set, the thread is asked once to wrap up at a safe point, then compacted and resumed after the reset. Nothing is force-stopped.
+
+**Attachments**
+- Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments. Files are checked first, so a bad file fails the command before any message goes out.
+
+**Watching sessions**
+- Nothing a bot runs is hidden. `sessions` lists every thread or session your bots are running, on any backend, with its status and the exact command to open it live; the local setup page shows every bot's threads in **Active Sessions** and **Settled Sessions** tabs, with one search box (title, thread ID, branch, PR, bot), a **Copy thread ID** button on each row and a copy button for each open command; its **Config** tab holds the webhooks and settings.
+- Every thread a bot started is kept in one thread store, Active or Settled (done; kept for good so a bot can reuse it, and never polled). `store --search <text>` finds one by title, id, branch, PR or bot, and `store --check` counts them per bot and backend. The first command after an update moves the threads older versions kept into it, with a backup (see [the thread store](reference.md#the-thread-store-store---check)).
+- See [Backends](backends.md) for how to watch, read and take over a session on each one.
+
+**Safety**
+- Session tokens and webhook keys are never printed. Webhook keys are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
+- All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). T3 keys last 30 days: the watcher renews it 5 days ahead, a command T3 refuses it for gets a new one and retries, and the old key is revoked only once the new one works. If renewal fails, every bot gets an `auth-failing` wake; `grokbot-dispatcher auth --renew` fixes it. Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
+- Full-access runtime is refused unless asked for explicitly.
+
+## Quick example
+
+The bot launches a review thread in a fresh worktree of its own:
+
+```powershell
+grokbot-dispatcher launch --bot <bot-id> --bot-name CoreBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
+  --title "Review PR 42" --prompt "I want a review of PR #42. Don't edit anything." `
+  --worktree --repo-path C:\Users\me\dev\myapp --skip-lfs
+```
+
+A few minutes later the watcher wakes the bot's routine:
+
+```json
+{
+  "bot": "<bot-id>", "threadId": "…", "title": "CoreBot · Review PR 42",
+  "status": "completed", "reason": "completed",
+  "result": { "lastMessage": { "text": "Two issues found: …" }, "prUrls": ["https://github.com/owner/repo/pull/42"] },
+  "usage": { "…": "usage left per account" },
+  "readNeeded": false, "next": "pr-ready: review and merge"
+}
+```
+
+The bot reports back to you, then closes the thread:
+
+```powershell
+grokbot-dispatcher settle --bot <bot-id> --thread f00dcafe
+```
+
+## More
+
+- [Backends](backends.md): T3 Code, Claude Code and Codex, and how to watch or take over a session on each.
+- [Install](install.md) and [Bot setup](bot-setup.md).
+- [Reference](reference.md): every command, flag and wake field.
