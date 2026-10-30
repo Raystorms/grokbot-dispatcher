@@ -308,6 +308,31 @@ describe("launch", () => {
     });
   });
 
+  it("settling says what Remote Control leaves to the user: listed on claude.ai while it is on, nothing when it never was", async () => {
+    await inHome({}, async ({ worktree }) => {
+      // A fake CLI throughout: no real Remote Control session is ever registered.
+      const on = fakeCli();
+      await launchSession(BOT, spec(worktree, { remoteControl: true }), on.deps);
+      const settled = await claudeBackend.organize.settle({}, THREAD);
+      assert.equal(settled.settled, true);
+      assert.match(settled.note, /has Remote Control on, so it is still listed at claude\.ai\/code and in the Claude app/);
+      assert.match(settled.note, /no supported way to turn Remote Control off/);
+      assert.match((await claudeBackend.organize.archive({}, THREAD)).note, /has Remote Control on/);
+      // Nothing was run to turn it off (there is no supported way), and reactivating changes nothing about it either.
+      assert.deepEqual(on.calls.map((c) => c.args[0]), ["--bg"]);
+      assert.deepEqual(await claudeBackend.organize.unsettle({}, THREAD), { settled: false });
+      assert.equal(on.calls.length, 1);
+      assert.equal(findSession(THREAD).claude.remoteControl, true, "kept: a later settle says the same");
+    });
+    await inHome({}, async ({ worktree }) => {
+      const off = fakeCli();
+      await launchSession(BOT, spec(worktree), off.deps);
+      assert.equal(findSession(THREAD).claude.remoteControl, false);
+      // Listed nowhere (claude.ai and the Claude app list a CLI session only with Remote Control on): no note.
+      assert.deepEqual(await claudeBackend.organize.settle({}, THREAD), { settled: true });
+    });
+  });
+
   it("fails with what to run once when Claude Code was never allowed to work in the repository", async () => {
     await inHome({}, async ({ worktree }) => {
       await assert.rejects(launchSession(BOT, spec(worktree), fakeCli({ untrusted: true }).deps), (e) => {
@@ -745,8 +770,8 @@ describe("ids, models and worktrees", () => {
       assert.equal(busy.threadsChecked, true);
       const settled = await claudeBackend.organize.settle({}, THREAD);
       assert.equal(settled.settled, true);
-      // Claude Code has no supported way to archive a session from outside it: the output says the app still lists it.
-      assert.match(settled.note, /no supported way to archive.*still listed there/);
+      // Launched before Remote Control was recorded (unknown): the note says what holds if it had it on.
+      assert.match(settled.note, /no supported way to archive a session or turn its Remote Control off.*if this session was launched with --remote-control it is still listed at claude\.ai\/code/);
       busy = await resolveBusyWorktrees(BOT);
       assert.equal(busy.heldPaths.size, 0);
       assert.equal((await claudeBackend.threads.get({}, THREAD)).settled, true);
