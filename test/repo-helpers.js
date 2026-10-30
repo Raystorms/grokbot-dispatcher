@@ -60,7 +60,7 @@ export function makeRepos({ test = testScript() } = {}) {
  * A `run` for the repo commands' deps: `gh` answered by `pr` (the PR's fields; a function of the call count for a
  * PR that changes) and `onMerge`, everything else run for real. `calls` lists the gh calls.
  */
-export function fakeGh(pr, { onMerge = () => ({ code: 0, stdout: "", stderr: "" }) } = {}) {
+export function fakeGh(pr, { onMerge = () => ({ code: 0, stdout: "", stderr: "" }), allowed = ["merge", "squash", "rebase"] } = {}) {
   const calls = [];
   let views = 0;
   const run = async (cmd, args, opts) => {
@@ -72,6 +72,11 @@ export function fakeGh(pr, { onMerge = () => ({ code: 0, stdout: "", stderr: "" 
       return answer({ code: 0, stdout: JSON.stringify(fields) });
     }
     if (args[0] === "pr" && args[1] === "merge") return answer(onMerge(args));
+    // The repository's merge settings (`gh repo view --json …Allowed`); `allowed: null`: gh can't read them.
+    if (args[0] === "repo" && args[1] === "view") {
+      if (allowed === null) return answer({ code: 1, stderr: "HTTP 502" });
+      return answer({ code: 0, stdout: JSON.stringify({ mergeCommitAllowed: allowed.includes("merge"), squashMergeAllowed: allowed.includes("squash"), rebaseMergeAllowed: allowed.includes("rebase") }) });
+    }
     return answer({ code: 1, stderr: `unexpected gh ${args.join(" ")}` });
   };
   return { run, calls };

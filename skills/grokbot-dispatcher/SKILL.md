@@ -111,17 +111,18 @@ Other thread commands: `interrupt` (cancels the current run, keeps the session),
 When the user types into one of your threads, you get one `user-stepped-in` wake and the watcher holds that thread's notifications.
 
 1. Ask the user whether they are taking it over.
-2. Yes: `takeover --bot <agent id> --thread <id>`. Wake-ups stay paused until you hand it back; settling still ends tracking. No: or when they hand it back, `handback --bot <agent id> --thread <id>`: notifications resume from the current state and nothing in between is replayed.
+2. Yes: `takeover --bot <agent id> --thread <id>`. Wake-ups stay paused until you hand it back; settling still ends tracking, and ends the takeover. The user can also take over, hand back, settle or reactivate threads themselves on the setup page. No: or when they hand it back, `handback --bot <agent id> --thread <id>`: notifications resume from the current state and nothing in between is replayed.
 3. Their direction wins. Don't redo or argue with it, and mention it in your report.
 
 On `claude` and `codex` sessions, while the user has the session `send`, `compact`, `interrupt`, `stop`, `answer` and `approve` fail with `session-taken-over` (`--any-thread` doesn't change it). On `codex`, `takeover` also lets the daemon release the thread so the user can continue it in the ChatGPT app: give them `release.appLink`. `session-in-use` means the user has the thread open in the app: nothing was sent, wait or ask them.
 
 ## Settling and reactivating
 
+- `doctor` says whether each backend (T3 Code, Claude Code, Codex) is ready, not installed, needs login or unreachable, with how to fix it: run it when a launch or the watcher fails for a reason you can't see, and pass the hint on.
 - When work is done, `settle --bot <agent id> --thread <id>` any thread with no PR (reviews, questions, research). T3 settles a thread itself when its PR merges, and `merge` settles the owning thread. A settled thread releases its worktree for reuse and is no longer tracked or polled, but it is **kept**.
 - To reuse a settled thread, just `send` into it (it unsettles itself), or `unsettle` it explicitly; `unarchive` for an archived one. Find it with `store --search`, then reuse it instead of launching a new thread when the context is still relevant.
 - Unsettled threads keep their worktree, even when idle.
-- On `claude` and `codex`, `stop` also counts as done: it archives the session, and the watcher sets it aside until you `send` into it again. On `codex`, `settle`, `archive`, `rename`, `fork`, `auto-resume`, `projects` and `project add` fail with `unsupported-capability`; use `stop` instead of `settle`.
+- On `claude` and `codex`, `stop` also counts as done: it archives the session, and the watcher sets it aside until you `send` into it again. On `codex`, `settle`, `unsettle`, `archive` and `unarchive` work as elsewhere (marks in the session registry); `rename`, `fork`, `auto-resume`, `projects` and `project add` fail with `unsupported-capability`.
 
 ## Usage limits and auto-resume
 
@@ -150,7 +151,7 @@ When a thread's context is too long, its direction changed, or it should continu
 Threads never merge their own PR (`merge` refuses inside a dispatched thread with `merge-in-thread`); the lead bot does. Whether you merge only after the user's OK, or may merge yourself on a given repo, is the user's rule: ask if you don't know it, and default to asking.
 
 - `gate --pr <n> [--repo-path <repo path>] [--test-timeout <min>]` is read only: the PR's head is pushed and is what's checked out, it has the base's latest, the tree is clean, the repo's privacy scan passes, the full test run passes, no test process is left behind, and GitHub says it is mergeable. A thread can run it on its own PR before saying it is done. A failure is `gate-failed`, with each check.
-- `merge --bot <agent id> --pr <n> [--squash | --merge] [--repo-path <repo path>] [--sync <checkout>]... [--restart-watcher] [--test-timeout <min>]` runs the gate (refusing on any failure), merges exactly the gated head (squash by default; `--merge` for a merge commit), settles the thread that owned the branch (its worktree is kept) and fast-forwards each `--sync` checkout. Use `--restart-watcher` only when the PR changed grokbot-dispatcher itself. Report the `summary`, `mergeCommit` and the gate's test counts. Skim the merged diff yourself where you merged without asking.
+- `merge --bot <agent id> --pr <n> [--method merge|squash|rebase] [--repo-path <repo path>] [--sync <checkout>]... [--restart-watcher] [--test-timeout <min>]` runs the gate (refusing on any failure), merges exactly the gated head (`--method`; left out, the user's setting from the setup page, else a merge commit; a method the repository has turned off fails with `merge-method-not-allowed` naming the ones it allows: tell the user, or pass one of those if they said so), settles the thread that owned the branch (its worktree is kept) and fast-forwards each `--sync` checkout. Use `--restart-watcher` only when the PR changed grokbot-dispatcher itself. Report the `summary`, `mergeCommit` and the gate's test counts. Skim the merged diff yourself where you merged without asking.
 - `sync --repo-path <checkout> [--branch <name>] [--restart-watcher]` alone fast-forwards a checkout to origin. It refuses when the tree is dirty (`sync-dirty`), the branch diverged (`sync-diverged`), or a thread that isn't settled holds the checkout (`sync-held`).
 - None of these delete a branch or a worktree; cleanup is the user's. `gate` and `merge` need `git` and the GitHub CLI, signed in.
 

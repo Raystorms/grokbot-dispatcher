@@ -15,7 +15,7 @@ A bot picks its backend per command with the `GROKBOT_DISPATCHER_BACKEND` enviro
 Nothing a bot runs is hidden.
 
 - `grokbot-dispatcher sessions` lists every thread or session across every backend an install has, with its status and the exact command to open it live (and, for Codex, the ChatGPT app link).
-- The local setup page (`grokbot-dispatcher setup ui --open`) shows the same threads in **Active Sessions** and **Settled Sessions** tabs, with one search box (title, thread ID, branch, PR, bot), a **Copy thread ID** button on each row and a copy button for each open command. Its **Config** tab holds the webhooks and settings.
+- The local setup page (`grokbot-dispatcher setup ui --open`) shows the same threads in **Active Sessions** and **Settled Sessions** tabs, with one search box (title, thread ID, branch, PR, bot), a **Copy thread ID** button on each row and a copy button for each open command, and Settle / Reactivate and Take over / Hand back on each row (one or many). Its **Config** tab holds the webhooks and settings, and shows whether each backend is ready, not installed, signed out or unreachable, with how to fix it (`grokbot-dispatcher doctor` says the same).
 - Every thread a bot started is kept in one thread store, Active or Settled (done; kept for good so a bot can reuse it, and never polled). `store --search <text>` finds one by title, id, branch, PR or bot, and `store --check` counts them per bot and backend. See [the thread store](reference.md#the-thread-store-store---check).
 
 ## Known limits

@@ -9,7 +9,8 @@ import { BOT_ID, OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { fakeGh, makeRepos, prFields, quick } from "./repo-helpers.js";
-import { runMerge } from "../lib/repo/merge.js";
+import { resolveMergeMethod, runMerge } from "../lib/repo/merge.js";
+import { setMergeMethod } from "../lib/state/settings.js";
 import { insideThread } from "../lib/repo/thread-guard.js";
 import { recordSession } from "../lib/state/session-registry.js";
 import { upsertThread } from "../lib/state/thread-store.js";
@@ -81,14 +82,15 @@ describe("merge", () => {
       );
       assert.equal(out.merged, true);
       assert.equal(out.gate.passed, true);
-      assert.deepEqual(calls.find((a) => a[1] === "merge"), ["pr", "merge", "7", "--squash", "--match-head-commit", r.head]);
+      assert.deepEqual(calls.find((a) => a[1] === "merge"), ["pr", "merge", "7", "--merge", "--match-head-commit", r.head], "a merge commit by default");
       assert.equal(calls.some((a) => a.includes("--delete-branch")), false, "no branch is deleted");
       assert.deepEqual(threads.settled, [THREAD_ID]);
       assert.deepEqual(out.settled, [THREAD_ID]);
       assert.deepEqual(synced, [r.app]);
       assert.deepEqual([out.watcher.oldPid, out.watcher.newPid], [1, 2]);
       assert.equal(out.mergeCommit, "c".repeat(40));
-      assert.match(out.summary, /^Merged PR #7 \(squash\)/);
+      assert.match(out.summary, /^Merged PR #7 \(merge\)/);
+      assert.deepEqual([out.method, out.methodSource], ["merge", "default"]);
     });
   });
 
@@ -220,7 +222,62 @@ describe("merge never runs inside a dispatched thread", () => {
     const env = cliEnv(r.home);
     const bad = (args) => JSON.parse(spawnSync(process.execPath, [BIN, ...args], { cwd: r.root, env, encoding: "utf8" }).stdout).error;
     assert.match(bad(["gate"]), /gate requires --pr <number>/);
-    assert.match(bad(["merge", "--bot", BOT_ID, "--pr", "7", "--squash", "--merge"]), /not both/);
+    assert.match(bad(["merge", "--bot", BOT_ID, "--pr", "7", "--method", "octopus"]), /--method is one of merge, squash, rebase/);
     assert.match(bad(["sync"]), /sync requires --repo-path/);
+  });
+});
+
+describe("merge: the merge method", () => {
+  /** A merge of PR 7 that lands; `opts` go to fakeGh, `merge` to runMerge. Returns its answer and the gh calls. */
+  async function mergeWith({ allowed, method, setting } = {}) {
+    const r = makeRepos();
+    let done = false;
+    const { run, calls } = fakeGh(() => prFields(r.head, done ? { state: "MERGED" } : {}), { allowed, onMerge: () => ((done = true), { code: 0 }) });
+    return withHome(r.home, async () => {
+      if (setting) setMergeMethod(setting);
+      try {
+        const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app, ...(method ? { method } : {}) }, { ...quick, run, env: {}, cwd: r.root, ...fakeThreads({}) });
+        return { out, calls, head: r.head };
+      } catch (e) {
+        return { error: e, calls, head: r.head };
+      }
+    });
+  }
+  const mergeCall = (calls) => calls.find((a) => a[0] === "pr" && a[1] === "merge");
+
+  it("is --method, else settings.json's mergeMethod, else a merge commit", async () => {
+    assert.deepEqual(resolveMergeMethod(undefined, {}), { method: "merge", source: "default" });
+    assert.deepEqual(resolveMergeMethod(undefined, { mergeMethod: "squash" }), { method: "squash", source: "config" });
+    assert.deepEqual(resolveMergeMethod("rebase", { mergeMethod: "squash" }), { method: "rebase", source: "flag" });
+    assert.deepEqual(resolveMergeMethod(undefined, { mergeMethod: "octopus" }), { method: "merge", source: "default" }, "a setting that isn't a method is no setting");
+    assert.throws(() => resolveMergeMethod("octopus", {}), /--method is one of merge, squash, rebase/);
+
+    const fromConfig = await mergeWith({ setting: "squash" });
+    assert.deepEqual(mergeCall(fromConfig.calls), ["pr", "merge", "7", "--squash", "--match-head-commit", fromConfig.head]);
+    assert.equal(fromConfig.out.methodSource, "config");
+    const fromFlag = await mergeWith({ setting: "squash", method: "rebase" });
+    assert.deepEqual(mergeCall(fromFlag.calls), ["pr", "merge", "7", "--rebase", "--match-head-commit", fromFlag.head], "the flag wins, at the gated head");
+    assert.deepEqual([fromFlag.out.method, fromFlag.out.methodSource], ["rebase", "flag"]);
+  });
+
+  it("one the repository turned off is refused before the gate, naming the ones it allows, and never swapped", async () => {
+    const { error, calls } = await mergeWith({ allowed: ["squash", "rebase"] });
+    assert.equal(error.code, "merge-method-not-allowed");
+    assert.match(error.message, /doesn't allow merge merges \(the default\); it allows squash, rebase\. Pass --method squash/);
+    assert.deepEqual(error.details, { method: "merge", methodSource: "default", allowedMethods: ["squash", "rebase"] });
+    assert.equal(mergeCall(calls), undefined, "not merged, by another method or any");
+    assert.equal(calls.some((a) => a[0] === "pr" && a[1] === "view"), false, "the gate didn't run");
+
+    const configured = await mergeWith({ allowed: ["merge"], setting: "rebase" });
+    assert.match(configured.error.message, /\(settings\.json's mergeMethod\); it allows merge\./);
+    const none = await mergeWith({ allowed: [], method: "squash" });
+    assert.match(none.error.message, /allows no merge method/);
+  });
+
+  it("when gh can't say what the repository allows, gh pr merge decides, and the answer says so", async () => {
+    const { out, calls } = await mergeWith({ allowed: null, method: "squash" });
+    assert.equal(out.merged, true);
+    assert.equal(mergeCall(calls)[3], "--squash");
+    assert.ok(out.warnings.some((w) => /could not read which merge methods/.test(w)));
   });
 });

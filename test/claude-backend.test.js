@@ -131,18 +131,34 @@ describe("what the CLI prints", () => {
     assert.equal(isTrustRefusal(fixture("bg-launch.txt")), false);
   });
 
-  it("pings within the timeout it is given (the setup page's), not the CLI's own", { skip: process.platform === "win32" }, async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "gd-claude-slow-"));
-    const bin = path.join(dir, "claude");
-    writeFileSync(bin, "#!/bin/sh\nexec sleep 5\n");
-    chmodSync(bin, 0o755);
+  it("its status: ready, needs login, unreachable (timed out, or an older CLI) and not installed, within the timeout given", { skip: process.platform === "win32" }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-claude-status-"));
+    const fake = (name, script) => {
+      const bin = path.join(dir, name);
+      writeFileSync(bin, `#!/bin/sh\n${script}\n`);
+      chmodSync(bin, 0o755);
+      return bin;
+    };
+    // What `claude auth status --json` prints, with an email and an org (made up): never in the status.
+    const signedIn = JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "alex@example.com", orgName: "Example" });
+    const cases = [
+      [fake("in", `[ "$1 $2 $3" = "auth status --json" ] && echo '${signedIn}'`), { label: "Claude Code", state: "ready", detail: "signed in (claude.ai)" }],
+      [fake("out", `echo '{"loggedIn":false,"authMethod":"none"}'; exit 1`), { label: "Claude Code", state: "needs-login", hint: "Run \`claude\` and sign in (/login)." }],
+      [fake("old", `echo "error: unknown command 'auth'" >&2; exit 1`), { label: "Claude Code", state: "unreachable", detail: "it didn't report its login", hint: "Update Claude Code (\`claude update\`), then look again." }],
+      [path.join(dir, "missing"), { label: "Claude Code", state: "not-installed", hint: "Install Claude Code (its \`claude\` CLI), or set GROKBOT_DISPATCHER_CLAUDE_BIN to its full path." }],
+    ];
     const before = process.env.GROKBOT_DISPATCHER_CLAUDE_BIN;
-    process.env.GROKBOT_DISPATCHER_CLAUDE_BIN = bin;
     try {
+      for (const [bin, want] of cases) {
+        process.env.GROKBOT_DISPATCHER_CLAUDE_BIN = bin;
+        const got = await openWorker({ backend: claudeBackend }).health.status({ timeoutMs: 5_000 });
+        assert.deepEqual(got, want, path.basename(bin));
+        assert.ok(!JSON.stringify(got).includes("example.com"), "nothing of the account is kept");
+      }
+      process.env.GROKBOT_DISPATCHER_CLAUDE_BIN = fake("slow", "exec sleep 5");
       const started = Date.now();
-      const worker = openWorker({ backend: claudeBackend });
-      assert.deepEqual(await worker.health.ping({ timeoutMs: 200 }), { label: "Claude Code", reachable: false, error: "timeout" });
-      assert.ok(Date.now() - started < 3_000);
+      assert.equal((await openWorker({ backend: claudeBackend }).health.status({ timeoutMs: 200 })).state, "unreachable");
+      assert.ok(Date.now() - started < 3_000, "within the timeout given, not the CLI's own");
     } finally {
       if (before === undefined) delete process.env.GROKBOT_DISPATCHER_CLAUDE_BIN;
       else process.env.GROKBOT_DISPATCHER_CLAUDE_BIN = before;

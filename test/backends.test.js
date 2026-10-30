@@ -448,7 +448,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "wake-format.js", "wake-result.js", "wake-usage.js", "risk-hint.js", "usage.js", "usage-limit.js", "usage-pause.js",
     "worktree.js", "worktree-jobs.js", "worktree-busy.js", "local-branch.js", "git-runner.js", "commands",
     "parse-args.js", "output.js", "backend/t3/thread-access.js", "watcher.js", "watcher-core.js", "notify-state.js",
-    "cli/env.js",
+    "cli/env.js", "cli/thread-access.js",
     "sent-log.js", "thread-log.js", "state/thread-log.js", "state/settled-store.js", "limit-resume.js", "worktree-claims.js", "worktree-options.js",
     "settings.js", "token-file.js", "notify-config.js",
     "worktree/busy.js",

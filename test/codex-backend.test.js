@@ -23,7 +23,7 @@ import { buildUsageBlock } from "../lib/wake/usage.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
-import { findSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
+import { findSession, markSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents, sessionShellThread } from "../lib/sessions/session-feed.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
@@ -1035,6 +1035,77 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         assert.ok(daemon.callsOf("thread/resume").some((p) => p.threadId === other), "handed back: followed live again while its turn runs");
         assert.ok(!daemon.callsOf("thread/resume").some((p) => p.threadId === session));
         again.stop();
+      }),
+    );
+  });
+
+  it("taken over while its turn runs, then settled: still let go of once the turn has ended (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        thread.status = { type: "active", activeFlags: [] };
+        const threadId = seed(8, "busy");
+        assert.equal((await takeover(threadId)).release.pending, true);
+        // Settled while the turn runs (the user still has it: looked at, never loaded by the watcher).
+        markSession(threadId, "settledAt", true);
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        stream.start();
+        await step();
+        assert.equal(daemon.callsOf("thread/archive").length, 0, "not while the turn runs");
+        thread.status = { type: "idle", activeFlags: [] };
+        thread.updatedAt = 2;
+        daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
+        await until(() => daemon.callsOf("thread/unarchive").length === 1, "let go of after the turn", step);
+        assert.equal(daemon.callsOf("thread/archive").length, 1);
+        assert.equal(findSession(threadId).codex?.releaseAfterTurn ?? false, false, "the pending release is done with");
+        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        assert.equal(daemon.callsOf("thread/archive").length, 1, "once");
+        stream.stop();
+      }),
+    );
+  });
+
+  it("settled after a takeover, then reactivated and handed back while the release is on its way: kept (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        thread.status = { type: "active", activeFlags: [] };
+        const threadId = seed(9, "busy");
+        assert.equal((await takeover(threadId)).release.pending, true);
+        markSession(threadId, "settledAt", true);
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        let asked = false;
+        const before = daemon.handlers["thread/goal/get"];
+        // While the daemon is asked about the goal, the user reactivates the thread and hands it back.
+        daemon.handlers["thread/goal/get"] = () => {
+          asked = true;
+          markSession(threadId, "settledAt", false);
+          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          return { goal: null };
+        };
+        try {
+          stream.start();
+          await step();
+          thread.status = { type: "idle", activeFlags: [] };
+          thread.updatedAt = 2;
+          daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
+          await until(() => asked, "the release looked at the goal", step);
+          for (let i = 0; i < 3; i++) await step();
+          assert.equal(daemon.callsOf("thread/archive").length, 0, "the bot has it again: not let go of");
+        } finally {
+          daemon.handlers["thread/goal/get"] = before;
+          stream.stop();
+        }
       }),
     );
   });
