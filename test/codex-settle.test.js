@@ -391,6 +391,34 @@ describe("settling a Codex session archives it in the ChatGPT app", () => {
     );
   });
 
+  it("settled (Codex out of reach) while a takeover's release runs: the release archives it, its pending archive isn't lost (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(22, { status: "idle" });
+        let goOn;
+        const asked = new Promise((r) => {
+          goOn = r;
+        });
+        const goal = daemon.handlers["thread/goal/get"];
+        // The release has read the thread unsettled and asks about its goal; the settle comes meanwhile.
+        daemon.handlers["thread/goal/get"] = async (params, conn) => {
+          await asked;
+          return goal(params, conn);
+        };
+        updateTakeover(threadId, () => ({ bot: BOT_ID, state: "taken-over", at: new Date().toISOString() }));
+        const releasing = codexBackend.handoff.release({}, threadId);
+        await until(() => count("thread/goal/get", 22) === 1, "the release asks about the goal");
+        assert.equal((await settleSession({}, threadId, { connect: unreachable })).app.pending, true);
+        goOn();
+        await releasing;
+        assert.ok(findSession(threadId).settledAt);
+        assert.ok(threads[codexUuid(22)].archived || findSession(threadId).codex?.releaseAfterTurn === true, "archived, or still owed");
+        assert.equal(threads[codexUuid(22)].archived, true, "the release archived it once it saw the settle");
+        assert.equal(findSession(threadId).codex?.releaseAfterTurn ?? false, false, "nothing left pending: it is done");
+      }),
+    );
+  });
+
   it("an unsettle and a settle at once: the later one stands in the app, never settled and unarchived (Codex review)", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
