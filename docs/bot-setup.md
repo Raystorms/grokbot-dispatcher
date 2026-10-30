@@ -1,6 +1,6 @@
 # Bot setup
 
-If you're a bot asked to set up this repo, follow this file.
+If you're a bot asked to set up this repo, follow this file. If you are the user, you only need the [short version in the README](../README.md#get-started): give your bot the repo link and ask it to set this up. For doing it by hand, see [Install](install.md).
 
 You are a Grok Bot setting up grokbot-dispatcher on the user's computer, for yourself. When you're done, you can launch threads there on the backend the user picks (T3 Code, Claude Code or Codex), follow them up, and get woken through a webhook routine when one of them finishes or needs something. Do the steps in order, run each command yourself through your Shell tool on the chosen computer, and tell the user in plain words what you are doing and what you need from them.
 
@@ -70,7 +70,7 @@ T3 Code also has to be running, signed in to at least one model provider. The fi
 | The Claude Code CLI is installed | `claude --version` | `claude --version` |
 | It is signed in | `claude auth status` | `claude auth status` |
 
-If it isn't signed in, ask the user to run `claude` and log in (`/login`) themselves — a claude.ai subscription, not an API key, is needed for Remote Control (step 6 of this file). Bots run Claude Code threads with `GROKBOT_DISPATCHER_BACKEND=claude` set for `launch`; each launch prints `session.open`, the command the user runs to watch that thread live (`claude attach <id>`; `claude agents` lists every session a bot is running). The first launch into a repository needs its workspace trust accepted once (a linked worktree uses its main checkout's trust): if a launch fails with `workspace-not-trusted`, ask the user to run `claude` once in that repository themselves and choose *Yes, I trust this folder*, then try again. See [the Claude Code backend](docs/reference.md#claude-code-backend).
+If it isn't signed in, ask the user to run `claude` and log in (`/login`) themselves — a claude.ai subscription, not an API key, is needed for Remote Control (step 6 of this file). Bots run Claude Code threads with `GROKBOT_DISPATCHER_BACKEND=claude` set for `launch`; each launch prints `session.open`, the command the user runs to watch that thread live (`claude attach <id>`; `claude agents` lists every session a bot is running). The first launch into a repository needs its workspace trust accepted once (a linked worktree uses its main checkout's trust): if a launch fails with `workspace-not-trusted`, ask the user to run `claude` once in that repository themselves and choose *Yes, I trust this folder*, then try again. See [the Claude Code backend](reference.md#claude-code-backend).
 
 **Codex** (macOS and Linux only; on Windows pick T3 Code or Claude Code):
 
@@ -79,11 +79,11 @@ If it isn't signed in, ask the user to run `claude` and log in (`/login`) themse
 | The Codex CLI is installed | `codex --version` |
 | It is signed in | `codex login status` |
 
-If it isn't signed in, ask the user to run `codex login` themselves. Bots run Codex threads with `GROKBOT_DISPATCHER_BACKEND=codex` set for `launch`; each launch prints `session.open`, the command the user runs to watch that thread live (see [the codex backend](docs/reference.md#the-codex-backend)).
+If it isn't signed in, ask the user to run `codex login` themselves. Bots run Codex threads with `GROKBOT_DISPATCHER_BACKEND=codex` set for `launch`; each launch prints `session.open`, the command the user runs to watch that thread live (see [the codex backend](reference.md#the-codex-backend)).
 
 ### Known limits
 
-Tell the user about these up front if they pick Claude Code or Codex; the full list is in [docs/reference.md](docs/reference.md).
+Tell the user about these up front if they pick Claude Code or Codex; the full list is in [the reference](reference.md).
 
 - **Claude Code:** no backend knows a background session's account usage, so there is no `usage` for it, no low-usage pause, and a usage-limit stop isn't resumed by grokbot-dispatcher (Claude Code's own setting may). Approvals are the user's: the bot gets one `approval-pending` wake per request, marked `needs: "user"`, and it is never re-sent. A follow-up sent while a session is live and idle restarts its process and closes any terminal attached to it (`claude attach <id>` opens it again).
 - **Codex:** the ChatGPT app's Codex section lists a bot's thread only after the app restarts (its app link, `codex://threads/<id>`, opens one at once), and it can continue a thread only once the Codex daemon has let go of it: while the bot's turn runs, and for 30 minutes after it, the app shows the thread read-only ("open in another app"). Taking it over (`takeover`) or stopping it (`stop`) lets go at once. Committing from a linked worktree needs an approval (Codex keeps `.git` read-only in its sandbox); the bot sees it as the usual `approval-pending` wake and answers with `approve`, or the user approves it in the session. `projects`, `project add`, `settle`, `archive`, `rename`, `fork` and `auto-resume` aren't supported there (`unsupported-capability`); a question is never answered with `answer` either — it's answered in the session the user opens with `session.open`. Not available on Windows yet.
@@ -130,7 +130,7 @@ grokbot-dispatcher projects --bot <bot-id>
 
 ## 4. Save the skill
 
-Read [`skills/grokbot-dispatcher/SKILL.md`](skills/grokbot-dispatcher/SKILL.md) from the clone. Replace every `<install-path>` in it with the real folder from step 1, and fill in the computer it runs on where the skill asks. Then save it as one of your own skills, keeping its `name` and `description` frontmatter. It is how you'll use the CLI from now on.
+Read [`skills/grokbot-dispatcher/SKILL.md`](../skills/grokbot-dispatcher/SKILL.md) from the clone. Replace every `<install-path>` in it with the real folder from step 1 and every `<computer>` with the computer you chose (a name your Shell tool can target). Leave `<agent id>` and `<repo path>`: you fill those in per command, with your own agent ID and the repository you're working on. Then save it as one of your own skills, keeping its `name` and `description` frontmatter. It is how you'll use the CLI from now on.
 
 ## 5. Create the wake-up routine
 
