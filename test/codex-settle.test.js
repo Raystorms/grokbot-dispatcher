@@ -560,7 +560,7 @@ describe("the one-time archive of codex sessions settled before settling archive
       assert.equal(queueSettledCodexArchives(), null);
       ensureThreadStore();
       assert.equal(pending(threadIdOf(codexUuid(3))), false);
-      assert.equal(readdirSync(migrateBackupDir()).length, 1);
+      assert.equal(readdirSync(migrateBackupDir()).filter((f) => f.endsWith(CODEX_SETTLED_ARCHIVE_MIGRATION)).length, 1);
     });
   });
 
