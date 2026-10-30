@@ -1070,6 +1070,46 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
+  it("settled after a takeover, then reactivated and handed back while the release is on its way: kept (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        thread.status = { type: "active", activeFlags: [] };
+        const threadId = seed(9, "busy");
+        assert.equal((await takeover(threadId)).release.pending, true);
+        markSession(threadId, "settledAt", true);
+        const timers = fakeTimers();
+        const stream = createCodexStream({ timers, onValues: () => {} });
+        const step = async () => {
+          await timers.advance(SYNC_MS);
+          ingestHookEvents("codex");
+          await tick();
+        };
+        let asked = false;
+        const before = daemon.handlers["thread/goal/get"];
+        // While the daemon is asked about the goal, the user reactivates the thread and hands it back.
+        daemon.handlers["thread/goal/get"] = () => {
+          asked = true;
+          markSession(threadId, "settledAt", false);
+          updateTakeover(threadId, () => ({ bot: BOT, state: "handed-back", at: new Date().toISOString() }));
+          return { goal: null };
+        };
+        try {
+          stream.start();
+          await step();
+          thread.status = { type: "idle", activeFlags: [] };
+          thread.updatedAt = 2;
+          daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
+          await until(() => asked, "the release looked at the goal", step);
+          for (let i = 0; i < 3; i++) await step();
+          assert.equal(daemon.callsOf("thread/archive").length, 0, "the bot has it again: not let go of");
+        } finally {
+          daemon.handlers["thread/goal/get"] = before;
+          stream.stop();
+        }
+      }),
+    );
+  });
+
   it("a send while the app has the thread is refused as session-in-use: nothing sent, nothing in the sent log", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
