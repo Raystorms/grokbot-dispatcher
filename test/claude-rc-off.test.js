@@ -3,7 +3,7 @@
 // that draws what Claude Code 2.1.314 drew (lib/backend/claude/remote-control.js), the watcher's pass and the
 // settle marks (lib/backend/claude/rc-settle.js), the store's one-time migration and the setup page's label. No real
 // Claude Code session is attached to and no Remote Control session is registered here.
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -45,6 +45,39 @@ const newHome = () => {
 };
 // Transcripts are looked for under the decoy home's .claude, never the developer's own config folder.
 delete process.env.CLAUDE_CONFIG_DIR;
+
+/**
+ * The real processes two tests start (each `sleep` named by a duration no one else uses), which ignore SIGTERM and
+ * hangup on purpose. Each test ends whatever of them is left, by pid and with SIGKILL, in a `finally` (so a failing
+ * test leaves nothing either); the file's last hook does it once more and fails the run if it had to.
+ */
+const STAND_IN_MARKERS = ["sleep 30.913", "sleep 31.37"];
+/** The pids whose whole command is one of `commands` exactly (never a process that only mentions it, a shell say). */
+function standInPids(commands = STAND_IN_MARKERS) {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=,command="], { encoding: "utf8" }).stdout ?? "";
+  return listed
+    .split("\n")
+    .map((l) => /^\s*(\d+)\s+(.*?)\s*$/.exec(l))
+    .filter((m) => m && commands.includes(m[2]))
+    .map((m) => Number(m[1]))
+    .filter((pid) => pid > 1 && pid !== process.pid);
+}
+function killStandIns(commands = STAND_IN_MARKERS) {
+  const pids = standInPids(commands);
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* gone meanwhile */
+    }
+  }
+  return pids;
+}
+after(() => {
+  if (process.platform === "win32") return;
+  const left = killStandIns();
+  assert.deepEqual(left, [], "a stand-in process outlived its test (killed now)");
+});
 
 describe("the terminal screen the attach reads", () => {
   it("places text by cursor moves, erases, and keeps a sequence cut between two writes", () => {
@@ -221,10 +254,20 @@ describe("turning Remote Control off by attaching to the session", () => {
     // The leader (`exec cat`) ends on EOF; its background child ignores SIGTERM and outlives it.
     let child;
     const spawnAttach = () =>
-      (child = spawn("/bin/sh", ["-c", 'trap "" TERM; (trap "" TERM; sleep 30) & exec cat >/dev/null'], { stdio: ["pipe", "pipe", "pipe"], detached: true }));
-    const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 300, detach: 400 } });
-    assert.equal(out.reason, "no-empty-prompt");
-    assert.throws(() => process.kill(-child.pid, 0), (e) => e.code === "ESRCH", "nothing of the group is left");
+      (child = spawn("/bin/sh", ["-c", 'trap "" TERM; (trap "" TERM; sleep 30.913) & exec cat >/dev/null'], { stdio: ["pipe", "pipe", "pipe"], detached: true }));
+    try {
+      const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 300, detach: 400 } });
+      assert.equal(out.reason, "no-empty-prompt");
+      assert.throws(() => process.kill(-child.pid, 0), (e) => e.code === "ESRCH", "nothing of the group is left");
+    } finally {
+      // Whatever the outcome, nothing of it is left (by pid, SIGKILL: it ignores SIGTERM).
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+      killStandIns(["sleep 30.913"]);
+    }
   });
 
   it("the process `script` starts in a group of its own, ignoring hangup and SIGTERM, is ended too (Codex review)", { skip: !["darwin", "linux"].includes(process.platform) }, async () => {
@@ -232,11 +275,21 @@ describe("turning Remote Control off by attaching to the session", () => {
     const marker = "31.37";
     const inner = `trap "" HUP TERM; exec sleep ${marker}`;
     const cmd = process.platform === "darwin" ? `cat | /usr/bin/script -q /dev/null /bin/sh -c '${inner}'` : `cat | script -q -e -c '${inner}' /dev/null`;
-    const spawnAttach = () => spawn("/bin/sh", ["-c", cmd], { stdio: ["pipe", "pipe", "pipe"], detached: true });
-    const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 800, detach: 600 } });
-    assert.equal(out.reason, "no-empty-prompt");
-    const left = spawnSync("ps", ["-A", "-o", "pid=,command="], { encoding: "utf8" }).stdout.split("\n").filter((l) => l.includes(`sleep ${marker}`));
-    assert.deepEqual(left, [], "nothing of the attach is left");
+    let child;
+    const spawnAttach = () => (child = spawn("/bin/sh", ["-c", cmd], { stdio: ["pipe", "pipe", "pipe"], detached: true }));
+    try {
+      const out = await disconnectRemoteControl(SHORT, { spawnAttach, timeouts: { ...FAST, attach: 800, detach: 600 } });
+      assert.equal(out.reason, "no-empty-prompt");
+      assert.deepEqual(standInPids([`sleep ${marker}`]), [], "nothing of the attach is left");
+    } finally {
+      // Whatever the outcome: the wrapper's group, and the stand-in in `script`'s own session, by pid with SIGKILL.
+      try {
+        if (child?.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+      killStandIns([`sleep ${marker}`]);
+    }
   });
 
   it("an attach that ends at once, or no pseudo-terminal to attach with, fails with why", async () => {
