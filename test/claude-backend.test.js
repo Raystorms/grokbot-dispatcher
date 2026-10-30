@@ -308,6 +308,32 @@ describe("launch", () => {
     });
   });
 
+  it("settling a session launched with Remote Control queues its turn-off for the watcher; unsettling drops it", async () => {
+    await inHome({}, async ({ worktree }) => {
+      // A fake CLI throughout: no real Remote Control session is ever registered.
+      const on = fakeCli();
+      await launchSession(BOT, spec(worktree, { remoteControl: true }), on.deps);
+      assert.equal(findSession(THREAD).claude.remoteControl, true);
+      const settled = await claudeBackend.organize.settle({}, THREAD);
+      assert.equal(settled.settled, true);
+      assert.equal(settled.remoteControl.state, "pending");
+      assert.match(settled.remoteControl.note, /the watcher turns it off once the session is idle/);
+      assert.equal(findSession(THREAD).claude.remoteControlOff.state, "pending");
+      // The bot's command runs nothing in the session: the watcher does it.
+      assert.deepEqual(on.calls.map((c) => c.args[0]), ["--bg"]);
+      assert.deepEqual(await claudeBackend.organize.unsettle({}, THREAD), { settled: false });
+      assert.equal(findSession(THREAD).claude.remoteControlOff, undefined, "reactivated: nothing pending");
+      assert.equal(findSession(THREAD).claude.remoteControl, true, "kept: a later settle queues it again");
+    });
+    await inHome({}, async ({ worktree }) => {
+      const off = fakeCli();
+      await launchSession(BOT, spec(worktree), off.deps);
+      assert.equal(findSession(THREAD).claude.remoteControl, false);
+      const settled = await claudeBackend.organize.settle({}, THREAD);
+      assert.deepEqual([settled.remoteControl.state, settled.remoteControl.reason], ["off", "not-on"]);
+    });
+  });
+
   it("fails with what to run once when Claude Code was never allowed to work in the repository", async () => {
     await inHome({}, async ({ worktree }) => {
       await assert.rejects(launchSession(BOT, spec(worktree), fakeCli({ untrusted: true }).deps), (e) => {
@@ -690,7 +716,8 @@ describe("how often the watcher asks claude agents", () => {
         n++;
         return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: activity.state === "busy" ? "busy" : "idle", pid: 4242 }];
       };
-      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, now: () => clock, listAgents });
+      // The Remote Control pass on a timer of its own (rcOffMs), so the looks counted here are the reconcile timer's.
+      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, now: () => clock, listAgents, rcOffMs: 1 });
       stream.start();
       for (let i = 0; i < looks; i++) {
         clock += RECONCILE_MS;
@@ -743,7 +770,10 @@ describe("ids, models and worktrees", () => {
       let busy = await resolveBusyWorktrees(BOT);
       assert.equal(busy.heldPaths.size, 1);
       assert.equal(busy.threadsChecked, true);
-      assert.deepEqual(await claudeBackend.organize.settle({}, THREAD), { settled: true });
+      const settled = await claudeBackend.organize.settle({}, THREAD);
+      assert.equal(settled.settled, true);
+      // Not launched with Remote Control, and no transcript says it was on: nothing to turn off.
+      assert.deepEqual([settled.remoteControl.state, settled.remoteControl.reason], ["off", "not-on"]);
       busy = await resolveBusyWorktrees(BOT);
       assert.equal(busy.heldPaths.size, 0);
       assert.equal((await claudeBackend.threads.get({}, THREAD)).settled, true);
