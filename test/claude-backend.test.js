@@ -315,7 +315,7 @@ describe("launch", () => {
       await launchSession(BOT, spec(worktree, { remoteControl: true }), on.deps);
       const settled = await claudeBackend.organize.settle({}, THREAD);
       assert.equal(settled.settled, true);
-      assert.match(settled.note, /launched with Remote Control, so unless it was disconnected or archived there since, it is still listed at claude\.ai\/code/);
+      assert.match(settled.note, /launched with Remote Control, so if it connected .* and wasn't disconnected or archived there since, it is still listed at claude\.ai\/code/);
       assert.match(settled.note, /no supported way to turn a session's Remote Control off/);
       assert.match((await claudeBackend.organize.archive({}, THREAD)).note, /launched with Remote Control/);
       // Nothing was run to turn it off (there is no supported way), and reactivating changes nothing about it either.
