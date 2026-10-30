@@ -59,10 +59,15 @@ describe("the terminal screen the attach reads", () => {
     assert.deepEqual(s.lines().slice(-2), ["last", "next"], "a line feed on the bottom row scrolls");
   });
 
-  it("finds the panel's options and which is selected", () => {
+  it("finds the panel's options and which is selected: the panel at the bottom, never the same words higher up (Codex review)", () => {
     const lines = ["", "   Remote Control", "", "   This session is available …", "", "   ❯ Disconnect this session", "     Show QR code   Scan…", "     Continue", "", "   Enter to select · Esc to continue"];
     assert.deepEqual(panelOptions(lines).map((o) => [o.label, o.selected]), [["Disconnect this session", true], ["Show QR code", false], ["Continue", false]]);
     assert.equal(panelOptions(["❯ /remote-control"]), null);
+    // The conversation quotes the panel (Disconnect selected); the real one at the bottom has Continue selected.
+    const quoted = ["   Remote Control", "   ❯ Disconnect this session", "     Continue", "   Enter to select · Esc to continue", "", "", "", "", "   Remote Control", "     Disconnect this session", "     Show QR code", "   ❯ Continue", "", "   Enter to select · Esc to continue"];
+    assert.deepEqual(panelOptions(quoted).find((o) => o.selected).label, "Continue");
+    // Only quoted, nothing at the bottom: no panel.
+    assert.equal(panelOptions([...quoted.slice(0, 4), "", "", "", "", "", "", "❯"]), null);
   });
 });
 
@@ -71,8 +76,9 @@ describe("the terminal screen the attach reads", () => {
  * at its prompt, the command's suggestion as it is typed, the /remote-control panel and its answer, and reacts to the
  * keys the driver sends. `writes` is every key sent, in order.
  */
-function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, disconnects = true, suggestion, exitAtOnce = false } = {}) {
+function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, disconnects = true, suggestion, exitAtOnce = false, ignoreDetach = false } = {}) {
   const writes = [];
+  const signals = [];
   const st = { typed: "", open: false, sel: 2, rcOn, said: "" };
   const child = new EventEmitter();
   child.stdout = new PassThrough();
@@ -108,7 +114,7 @@ function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, dis
   child.stdin = {
     write(keys) {
       writes.push(keys);
-      if (keys === KEY.detach) return exit();
+      if (keys === KEY.detach) return ignoreDetach ? undefined : exit();
       if (keys === "/remote-control") st.typed = keys;
       else if (/^\x7f+$/.test(keys)) st.typed = st.typed.slice(0, Math.max(0, st.typed.length - keys.length));
       else if (keys === KEY.up && st.open && moves) st.sel = Math.max(0, st.sel - 1);
@@ -128,9 +134,12 @@ function fakeAttach({ rcOn = true, busy = false, panel = true, moves = true, dis
     end() {},
     on() {},
   };
-  child.kill = exit;
+  child.kill = (signal) => {
+    signals.push(signal);
+    if (!ignoreDetach || signal === "SIGKILL") exit();
+  };
   setImmediate(() => (exitAtOnce ? exit() : draw()));
-  return { spawnAttach: () => child, writes };
+  return { spawnAttach: () => child, writes, signals };
 }
 
 const run = (fake) => disconnectRemoteControl(SHORT, { spawnAttach: fake.spawnAttach, timeouts: FAST });
@@ -179,6 +188,14 @@ describe("turning Remote Control off by attaching to the session", () => {
     const out = await run(fake);
     assert.equal(out.state, "failed");
     assert.equal(out.reason, "not-confirmed");
+  });
+
+  it("an attach that doesn't detach is ended, SIGTERM then SIGKILL, and waited for (Codex review)", async () => {
+    const fake = fakeAttach({ ignoreDetach: true });
+    const out = await run(fake);
+    assert.equal(out.state, "off");
+    assert.equal(out.detached, false);
+    assert.deepEqual(fake.signals, ["SIGTERM", "SIGKILL"]);
   });
 
   it("an attach that ends at once, or no pseudo-terminal to attach with, fails with why", async () => {
@@ -249,7 +266,15 @@ describe("the watcher's pass and the settle marks", () => {
       const runs = [];
       const bad = spy({ state: "failed", reason: "panel-not-shown" });
       let clock = Date.parse("2030-01-02T00:00:00.000Z");
-      const deps = { listAgents: async () => agent({ pid: null, status: null, state: "stopped" }), disconnect: bad.disconnect, run: async (args) => (runs.push(args), { code: 0 }), now: () => clock };
+      // Stopped when asked first; running (idle) once the attach has started it again.
+      let listing;
+      const deps = {
+        listAgents: async () => listing,
+        disconnect: async (id) => ((listing = agent()), bad.disconnect(id)),
+        run: async (args) => (runs.push(args), (listing = agent({ pid: null, status: null, state: "stopped" })), { code: 0 }),
+        now: () => clock,
+      };
+      listing = agent({ pid: null, status: null, state: "stopped" });
       for (let i = 1; i < RC_OFF_ATTEMPTS; i++) {
         assert.equal((await processRemoteControlOff(deps)).state, "pending");
         assert.equal(off().attempts, i);
@@ -259,6 +284,55 @@ describe("the watcher's pass and the settle marks", () => {
       assert.deepEqual(await processRemoteControlOff(deps), { threadId: THREAD, state: "failed", reason: "panel-not-shown" });
       assert.equal(bad.calls.length, RC_OFF_ATTEMPTS);
       assert.deepEqual(runs, Array.from({ length: RC_OFF_ATTEMPTS }, () => ["stop", SHORT]), "stopped again each time");
+    });
+  });
+
+  it("a stopped session isn't stopped again when a turn runs in it now (Codex review)", async () => {
+    await withHome(newHome(), async () => {
+      record({ settledAt: "2030-01-01T00:00:00.000Z", state: "stopped" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      const runs = [];
+      const stoppedAgent = agent({ pid: null, status: null, state: "stopped" });
+      // The driver saw a turn running (started from claude.ai while the attach reconnected): nothing stopped.
+      let listing = stoppedAgent;
+      const busy = spy({ state: "busy", reason: "turn-running" });
+      await processRemoteControlOff({ listAgents: async () => listing, disconnect: async (id) => ((listing = agent({ status: "busy" })), busy.disconnect(id)), run: async (args) => (runs.push(args), { code: 0 }) });
+      assert.deepEqual(runs, []);
+      assert.equal(off().state, "pending");
+      // Turned off, but a turn started right after: not stopped either.
+      listing = stoppedAgent;
+      const ok = spy({ state: "off", reason: "disconnected" });
+      await processRemoteControlOff({ listAgents: async () => listing, disconnect: async (id) => ((listing = agent({ status: "busy" })), ok.disconnect(id)), run: async (args) => (runs.push(args), { code: 0 }) });
+      assert.deepEqual(runs, []);
+      assert.equal(off().state, "off");
+    });
+  });
+
+  it("a registry left busy by an end no hook reported: gone ahead with once Claude Code has said idle for a while (Codex review)", async () => {
+    await withHome(newHome(), async () => {
+      record({ settledAt: "2030-01-01T00:00:00.000Z", state: "busy", stateAt: "2030-01-01T00:00:00.000Z" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      const ok = spy({ state: "off", reason: "disconnected" });
+      const at = (iso) => () => Date.parse(iso);
+      assert.equal(await processRemoteControlOff({ listAgents: async () => agent(), disconnect: ok.disconnect, now: at("2030-01-01T00:01:00.000Z") }), null);
+      assert.deepEqual(ok.calls, [], "not yet: a hook may be on its way");
+      assert.equal((await processRemoteControlOff({ listAgents: async () => agent(), disconnect: ok.disconnect, now: at("2030-01-01T00:05:00.000Z") })).state, "off");
+      assert.deepEqual(ok.calls, [SHORT]);
+    });
+  });
+
+  it("reactivated while Claude Code is asked, or while the attach runs: not attached to, nothing written over it (Codex review)", async () => {
+    await withHome(newHome(), async () => {
+      const unsettle = () =>
+        updateSessions((s) => {
+          delete s[THREAD].settledAt;
+          if (s[THREAD].claude) delete s[THREAD].claude.remoteControlOff;
+        });
+      record({ settledAt: "2030-01-01T00:00:00.000Z" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      const never = spy({ state: "off", reason: "disconnected" });
+      assert.equal(await processRemoteControlOff({ listAgents: async () => (unsettle(), agent()), disconnect: never.disconnect }), null);
+      assert.deepEqual(never.calls, []);
+      record({ settledAt: "2030-01-01T00:00:00.000Z" }, { remoteControl: true, remoteControlOff: { state: "pending" } });
+      assert.equal(await processRemoteControlOff({ listAgents: async () => agent(), disconnect: async () => (unsettle(), { state: "off", reason: "disconnected" }) }), null);
+      assert.equal(off(), undefined, "the reactivation stands");
     });
   });
 
