@@ -217,39 +217,140 @@ describe("settling a Codex session archives it in the ChatGPT app", () => {
     );
   });
 
-  it("settled while a takeover's release is archiving it: archived again after the release's unarchive", async () => {
+  it("settled while a takeover's release is archiving it: archived after the release's unarchive, for good", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
         const threadId = seed(6, { status: "idle" });
         const archive = daemon.handlers["thread/archive"];
-        // The settle lands while the release has the thread archived (its own archive refused: archived already).
-        daemon.handlers["thread/archive"] = async (params, conn) => {
+        let settling;
+        // The settle comes while the release has the thread archived: it waits for the release to finish.
+        daemon.handlers["thread/archive"] = (params, conn) => {
           const res = archive(params, conn);
-          if (count("thread/archive", 6) === 1) assert.equal((await settleSession({}, threadId)).app.archived, true);
+          if (count("thread/archive", 6) === 1) settling = settleSession({}, threadId);
           return res;
         };
         updateTakeover(threadId, () => ({ bot: BOT_ID, state: "taken-over", at: new Date().toISOString() }));
         await codexBackend.handoff.release({}, threadId);
         assert.equal(count("thread/unarchive", 6), 1, "the release unarchived it");
-        assert.equal(threads[codexUuid(6)].archived, true, "and archived it again: it is settled");
+        assert.equal((await settling).app.archived, true);
+        assert.equal(threads[codexUuid(6)].archived, true, "and the settle archived it after: it is settled");
       }),
     );
   });
 
-  it("reactivated while the settle is archiving it: unarchived again", async () => {
+  it("reactivated while the settle is archiving it: unarchived after, so the app matches the mark", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
         const threadId = seed(7, { status: "idle" });
         const archive = daemon.handlers["thread/archive"];
-        daemon.handlers["thread/archive"] = async (params, conn) => {
-          // Reactivated before this archive lands: its unarchive finds nothing archived yet.
-          if (count("thread/archive", 7) === 1) await unsettleSession({}, threadId);
+        let unsettling;
+        daemon.handlers["thread/archive"] = (params, conn) => {
+          // Reactivated while this archive is on its way: the unsettle waits for it, then unarchives.
+          if (count("thread/archive", 7) === 1) unsettling = unsettleSession({}, threadId);
           return archive(params, conn);
         };
-        const out = await settleSession({}, threadId);
-        assert.equal(out.app.archived, false);
+        assert.equal((await settleSession({}, threadId)).app.archived, true);
+        assert.deepEqual(await unsettling, { settled: false, app: { archived: false } });
         assert.equal(findSession(threadId).settledAt, undefined);
-        assert.equal(threads[codexUuid(7)].archived, false, "the settle saw the reactivation and unarchived it");
+        assert.equal(threads[codexUuid(7)].archived, false);
+      }),
+    );
+  });
+
+  it("a send and a settle at once: the archive never lands on the turn the send started (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        // The send starts its turn first, slowly; the settle comes meanwhile and must wait for it.
+        const threadId = seed(13, { status: "notLoaded" });
+        let startTurn;
+        const turnStarted = new Promise((r) => {
+          startTurn = r;
+        });
+        daemon.handlers["turn/start"] = async ({ threadId: sid }) => {
+          await turnStarted;
+          threads[sid].status = { type: "active" };
+          return { turn: { id: "turn-2", status: "inProgress" } };
+        };
+        const sent = sendPrompt({ bot: BOT_ID }, threadId, "go on");
+        await until(() => daemon.callsOf("turn/start").length === 1, "the send is starting its turn");
+        const settled = settleSession({}, threadId);
+        for (let i = 0; i < 5; i++) await tick();
+        assert.equal(count("thread/archive", 13), 0, "the settle waits for the send");
+        startTurn();
+        await sent;
+        const out = await settled;
+        assert.equal(out.app.reason, "turn-running", "it sees the turn the send started and leaves it running");
+        assert.equal(count("thread/archive", 13), 0);
+        assert.equal(threads[codexUuid(13)].status.type, "active");
+
+        // The settle first, slowly; a send into the (now settled) session comes meanwhile and reactivates it after.
+        const otherId = seed(14, { status: "idle" });
+        let archiveNow;
+        const archiving = new Promise((r) => {
+          archiveNow = r;
+        });
+        const archive = daemon.handlers["thread/archive"];
+        daemon.handlers["thread/archive"] = async (params, conn) => {
+          await archiving;
+          return archive(params, conn);
+        };
+        daemon.handlers["turn/start"] = ({ threadId: sid }) => {
+          threads[sid].status = { type: "active" };
+          return { turn: { id: "turn-3", status: "inProgress" } };
+        };
+        const settling = settleSession({}, otherId);
+        await until(() => count("thread/archive", 14) === 1, "the settle is archiving");
+        const sending = sendPrompt({ bot: BOT_ID }, otherId, "one more");
+        for (let i = 0; i < 5; i++) await tick();
+        assert.equal(count("turn/start", 14), 0, "the send waits for the archive");
+        archiveNow();
+        assert.equal((await settling).app.archived, true);
+        assert.equal((await sending).reactivated, true);
+        assert.equal(threads[codexUuid(14)].archived, false);
+        assert.equal(threads[codexUuid(14)].status.type, "active", "its turn runs, not interrupted");
+        assert.equal(findSession(otherId).settledAt, undefined);
+      }),
+    );
+  });
+
+  it("an unsettle and a settle at once: the later one stands in the app, never settled and unarchived (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(15, { status: "notLoaded" });
+        await settleSession({}, threadId);
+        let unarchiveNow;
+        const unarchiving = new Promise((r) => {
+          unarchiveNow = r;
+        });
+        const unarchive = daemon.handlers["thread/unarchive"];
+        daemon.handlers["thread/unarchive"] = async (params, conn) => {
+          await unarchiving;
+          return unarchive(params, conn);
+        };
+        const unsettling = unsettleSession({}, threadId);
+        await until(() => count("thread/unarchive", 15) === 1, "the unsettle is unarchiving");
+        // Settled again while that unarchive is on its way.
+        const settling = settleSession({}, threadId);
+        for (let i = 0; i < 5; i++) await tick();
+        unarchiveNow();
+        await unsettling;
+        assert.equal((await settling).app.archived, true);
+        assert.ok(findSession(threadId).settledAt);
+        assert.equal(threads[codexUuid(15)].archived, true, "settled last: archived");
+      }),
+    );
+  });
+
+  it("a stopped session settled while Codex is out of reach is still archived by the watcher (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(16, { state: "stopped", status: "notLoaded" });
+        assert.equal((await settleSession({}, threadId, { connect: unreachable })).app.pending, true);
+        const { stream, step } = watch();
+        await until(() => threads[codexUuid(16)].archived, "archived", step);
+        await until(() => !findSession(threadId).codex?.releaseAfterTurn, "nothing left pending", step);
+        assert.equal(count("thread/resume", 16), 0, "a stopped session is never followed");
+        stream.stop();
       }),
     );
   });
