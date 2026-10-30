@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { CAPABILITIES, openWorker, registerBackend } from "../lib/backend/index.js";
 import { codexBackend } from "../lib/backend/codex/backend.js";
+import { wantedSessions } from "../lib/backend/codex/live.js";
 import { run as runSettle } from "../lib/cli/commands/settle.js";
 import { run as runTakeover } from "../lib/cli/commands/takeover.js";
 import { run as runDoctor } from "../lib/cli/commands/doctor.js";
@@ -65,17 +66,18 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
     }
   }
 
-  it("settle from the CLI: one backend call, and the thread's takeover ends (takeoverCleared)", async () => {
+  it("settle from the CLI: one backend call; the takeover stands until the watcher moves the thread (a final wake owed stays held)", async () => {
     org.calls.length = 0;
     await withHome(newHome(), async () => {
       seed();
       updateTakeover("org_1", () => held(BOT_ID));
       updateTakeover("org_2", () => held(BOT_ID));
       const out = await runSettle(parsed(BOT_ID, "org_1"), "settle");
-      assert.deepEqual(out, { ok: true, threadId: "org_1", action: "settle", settled: true, takeoverCleared: true });
+      assert.deepEqual(out, { ok: true, threadId: "org_1", action: "settle", settled: true });
       assert.deepEqual(org.calls, [["settle", "org_1"]]);
-      assert.equal(readTakeovers().threads.org_1, undefined, "settling ends the takeover");
-      assert.equal(readTakeovers().threads.org_2.state, "taken-over", "another thread's stays");
+      // Dropped only once the watcher moves it to Settled (settledWriter, below): until then a final wake still owed
+      // for a turn that ended across a restart is held as the user's (finals.js records it "paused").
+      assert.equal(readTakeovers().threads.org_1.state, "taken-over");
       // Unsettle: the same command, the other way; no takeover to end.
       assert.deepEqual(await runSettle(parsed(BOT_ID, "org_1"), "unsettle"), { ok: true, threadId: "org_1", action: "unsettle", settled: false });
       await assert.rejects(runSettle(parsed(BOT_ID, "org_other"), "settle"), /not one of this bot's threads/);
@@ -100,7 +102,7 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       ]);
       assert.deepEqual([out.done, out.failed], [3, 2]);
       assert.deepEqual(org.calls.map(([m, id]) => `${m} ${id}`).sort(), ["settle org_1", "settle org_2", "settle org_other", "settle org_refused"], "each once, a repeated id too");
-      assert.equal(readTakeovers().threads.org_2, undefined, "the page's settle ends a takeover as the CLI's does");
+      assert.equal(readTakeovers().threads.org_2.state, "taken-over", "the page's settle leaves the takeover to the watcher, as the CLI's does");
       assert.equal(watcherStarts, 1, "the watcher is started (it moves the thread to Settled), as the CLI starts it");
 
       const back = await actions.threadAction({ action: "unsettle", threadIds: ["org_1"] });
@@ -277,6 +279,22 @@ describe("the codex backend settles and unsettles (its session's marks in the re
       await assert.rejects(worker.organize.rename(threadId, "x"), { code: "unsupported-capability" });
       await assert.rejects(worker.organize.fork({ threadId }), { code: "unsupported-capability" });
     });
+  });
+
+  it("a session settled mid-turn is still followed until that turn ends, so the watcher can move it to Settled", () => {
+    const rec = (n, o) => ({ threadId: `codex-${codexUuid(n)}`, bot: BOT_ID, backend: "codex", sessionId: codexUuid(n), ...o });
+    const registry = {
+      sessions: Object.fromEntries(
+        [
+          rec(1, { state: "busy", settledAt: T0 }),
+          rec(2, { state: "waiting-approval", archivedAt: T0 }),
+          rec(3, { state: "idle", settledAt: T0 }),
+          rec(4, { state: "idle" }),
+          rec(5, { state: "stopped" }),
+        ].map((r) => [r.threadId, r]),
+      ),
+    };
+    assert.deepEqual([...wantedSessions(registry).keys()].sort(), [codexUuid(1), codexUuid(2), codexUuid(4)].sort());
   });
 });
 
