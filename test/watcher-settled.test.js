@@ -31,7 +31,7 @@ const shell = (id, o = {}) => ({
 });
 
 /** A core on a fake clock with its Settled section in memory; `writes` counts the section's writes. */
-function setup({ tracked = ["a"], state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
+function setup({ tracked = ["a"], storeSettled = {}, state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
   const clock = { now: DONE_MS + 10_000 };
   const posts = [];
   const logs = [];
@@ -49,7 +49,7 @@ function setup({ tracked = ["a"], state: given, settled: givenSettled, onPersist
     },
     persist: () => onPersist(state),
     ...(ownsState ? { ownsState } : {}),
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId, ...(storeSettled[threadId] ? { settled: true, settledAt: storeSettled[threadId] } : {}) })),
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
     post: async (_e, payload) => {
       posts.push(payload);
@@ -114,6 +114,18 @@ describe("the Settled section", () => {
     await s.pass();
     assert.deepEqual(s.posts.map((p) => p.status), ["completed", "completed"]);
     assert.equal(s.state.threads.a.key, "completed:run_a_2");
+  });
+
+  it("a thread the store settled behind the watcher's back (its backend had deleted it) joins the section, so a running watcher stops tracking it", async () => {
+    const storeSettled = { gone: at(MIN), missing: at(2 * MIN), live: at(3 * MIN) };
+    const s = setup({ tracked: ["gone", "missing", "live"], storeSettled });
+    s.core.applyHttpSnapshot({ threads: [shell("gone", { deletedAt: at(MIN) }), shell("live")] });
+    await s.pass();
+    assert.deepEqual(Object.keys(s.settled.threads).sort(), ["gone", "missing"], "deleted, and absent from the backend: moved");
+    assert.deepEqual([s.settled.threads.gone.settledAt, s.settled.threads.missing.settledAt], [at(MIN), at(2 * MIN)], "settled when the store says");
+    assert.deepEqual(s.posts.map((p) => p.threadId), ["live"], "no wake for the moved ones; a live thread is still the backend's to say");
+    assert.deepEqual([s.core.stats.activeThreads, s.core.stats.settledThreads], [1, 2]);
+    assert.equal(s.writes.settled, 1);
   });
 
   it("is filled on the first pass after an upgrade, once, and old result blocks leave the state file", async () => {

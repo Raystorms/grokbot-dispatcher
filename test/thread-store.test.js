@@ -152,7 +152,7 @@ describe("thread store: Active and Settled", () => {
     // Settled again with a newer record: updated in place; the same again changes nothing.
     assert.equal(settleThreads([{ threadId: THREAD_ID, settledAt: T2, wakeRecord: { ...wakeRecord, key: "completed:run_2" } }], deps), 1);
     assert.equal(settleThreads([{ threadId: THREAD_ID, settledAt: T2, wakeRecord: { ...wakeRecord, key: "completed:run_2" } }], deps), 0);
-    assert.deepEqual(trackedThreads(deps).find((t) => t.threadId === THREAD_ID), { bot: BOT_ID, threadId: THREAD_ID, backend: "t3", settled: true });
+    assert.deepEqual(trackedThreads(deps).find((t) => t.threadId === THREAD_ID), { bot: BOT_ID, threadId: THREAD_ID, backend: "t3", settled: true, settledAt: T2 });
 
     assert.equal(unsettleThreads([THREAD_ID, CLAUDE_THREAD], deps), 1, "only a Settled thread moves back");
     const back = getThread(THREAD_ID, deps);
