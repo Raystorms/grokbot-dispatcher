@@ -16,3 +16,15 @@ export const streamOf = (fixture) => fixture.messages.filter((m) => m.notificati
 
 /** The result of the fixture's first answer to `method`. */
 export const responseOf = (fixture, method) => fixture.messages.find((m) => m.response?.method === method)?.response.result;
+
+/** About when the fixtures were recorded (their turns, and the ones the tests make up next to them, end by then). */
+export const RECORDED_AT_MS = Date.parse("2026-10-29T10:00:00.000Z");
+
+/**
+ * The real clock, set back to a minute after the fixtures were recorded: a watcher core on it sees their turns as
+ * just ended, whatever today's date (on the real clock they age into the idle-for-a-day reminder).
+ */
+export function recordedClock() {
+  const start = Date.now();
+  return () => RECORDED_AT_MS + 60_000 + (Date.now() - start);
+}

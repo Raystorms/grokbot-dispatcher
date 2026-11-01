@@ -264,7 +264,8 @@ describe("wake usage: cache, timeout and failure", () => {
   it("gives up on a slow read within the timeout and sends an error marker, then uses the read once it lands", async () => {
     let release;
     let reads = 0;
-    const reader = createUsageReader({ read: () => (reads++, new Promise((r) => (release = () => r(accountsOf(CLAUDE))))), timeoutMs: 50 });
+    // On the fixtures' clock: their windows reset at fixed times, which the real clock passes.
+    const reader = createUsageReader({ read: () => (reads++, new Promise((r) => (release = () => r(accountsOf(CLAUDE))))), timeoutMs: 50, now: () => NOW });
     const started = Date.now();
     const usage = await reader.forWake("claudeAgent");
     assert.ok(Date.now() - started < 1000, "the wake is not held past the timeout");
