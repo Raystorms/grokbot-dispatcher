@@ -83,6 +83,7 @@ describe("failure codes", () => {
       "sync-dirty",
       "sync-diverged",
       "sync-held",
+      "thread-gone",
       "unknown-backend",
       "unsupported-capability",
       "watcher-starting",

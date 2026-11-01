@@ -38,13 +38,32 @@ describe("a row's actions follow its state", () => {
     assert.match(rowHtml(row(), NOW, true), /class="is-selected"[^]*class="row-select"[^>]*checked/);
   });
 
+  it("a Settled row says when its thread was already deleted in the backend when it was settled", () => {
+    assert.match(rowHtml(row({ state: "settled", note: "deleted in the backend before it was settled" }), NOW), /<span class="sub">deleted in the backend before it was settled<\/span>/);
+    assert.doesNotMatch(rowHtml(row({ state: "active", note: "x" }), NOW), /class="sub">x</);
+  });
+
   it("what a toast says: how many were done, and why each that failed did", () => {
     const titleOf = (id) => ({ a: "Fix login", b: "Docs" })[id] ?? "";
     assert.deepEqual(actionOutcome("settle", { results: [{ threadId: "a", ok: true }] }, titleOf), { ok: "Settled Fix login: the watcher stops tracking it, no wake sent.", error: "" });
+    // Some done and one failed: one message, with the numbers and the reason.
     assert.deepEqual(actionOutcome("settle", { results: [{ threadId: "a", ok: true }, { threadId: "c", ok: true }, { threadId: "b", ok: false, error: "T3 refused" }] }, titleOf), {
-      ok: "Settled 2 threads: the watcher stops tracking them, no wake sent.",
-      error: "Could not settle Docs: T3 refused",
+      ok: "",
+      error: "2 settled, 1 failed: T3 refused",
     });
+    // A thread the backend had deleted counts as settled, said apart.
+    const gone = (threadId) => ({ threadId, ok: true, alreadyDeleted: true });
+    assert.deepEqual(actionOutcome("settle", { results: [{ threadId: "a", ok: true }, { threadId: "c", ok: true }, gone("d"), gone("e")] }, titleOf), {
+      ok: "2 settled, 2 already deleted: the watcher stops tracking them, no wake sent.",
+      error: "",
+    });
+    assert.deepEqual(actionOutcome("settle", { results: [gone("d"), gone("e"), { threadId: "b", ok: false, error: "T3 refused" }, { threadId: "c", ok: false, error: "T3 refused" }] }, titleOf), {
+      ok: "",
+      error: "2 already deleted, 2 failed: T3 refused",
+    });
+    assert.deepEqual(actionOutcome("settle", { results: [gone("a")] }, titleOf), { ok: "Fix login was already deleted: it is settled, no wake sent.", error: "" });
+    assert.deepEqual(actionOutcome("settle", { results: [gone("d"), gone("e")] }, titleOf), { ok: "2 already deleted: the watcher stops tracking them, no wake sent.", error: "" });
+    assert.deepEqual(actionOutcome("unsettle", { results: [{ threadId: "a", ok: true }, { threadId: "b", ok: false, error: "x" }, { threadId: "c", ok: false, error: "y" }] }, titleOf), { ok: "", error: "1 reactivated, 2 failed: x · y" });
     assert.deepEqual(actionOutcome("handback", { results: [{ threadId: "a", ok: false, error: "x" }, { threadId: "b", ok: false, error: "x" }] }, titleOf), { ok: "", error: "Could not hand back 2 threads: x" });
   });
 });
@@ -160,6 +179,29 @@ describe("the page's row actions", () => {
     assert.deepEqual(posts, [["/api/thread-action", { action: "settle", threadIds: ["th_1", "th_2"] }]]);
     assert.match(page.el("toasts").innerHTML, /Settled 2 threads/);
     assert.equal(page.el("bulk-bar").hidden, true, "the selection is done with");
+  });
+
+  it("a bulk Settle with some already deleted and one failed: one message with the numbers, the other rows done, the list read again at once", async () => {
+    const rows = ["th_1", "th_2", "th_3", "th_4"].map((threadId) => row({ threadId, title: threadId }));
+    const results = [{ threadId: "th_1", ok: true }, { threadId: "th_2", ok: true, alreadyDeleted: true }, { threadId: "th_3", ok: true, alreadyDeleted: true }, { threadId: "th_4", ok: false, error: "T3 could not be reached" }];
+    const { page } = pageWith(rows, (_url, body) => ({ ok: true, action: body.action, results, done: 3, alreadyDeleted: 2, failed: 1 }));
+    const dialog = page.el("confirm-dialog");
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    runPage(page);
+    await page.settle();
+    page.el("select-all").checked = true;
+    page.el("select-all").fire("change");
+    page.el("bulk-settle").fire("click");
+    const before = page.fetched.length;
+    page.el("confirm-ok").fire("click");
+    await page.settle();
+    const toasts = page.el("toasts").innerHTML;
+    assert.match(toasts, /role="alert"><span>1 settled, 2 already deleted, 1 failed: T3 could not be reached</);
+    assert.doesNotMatch(toasts, /role="status"/, "one message, not a success and an error");
+    // The failed row is back as it was; the others are under way until the list says they moved.
+    assert.match(page.el("threads-body").innerHTML, /data-thread="th_4"[^]*?data-action="settle"(?![^>]*disabled)/);
+    assert.ok(page.fetched.slice(before).some((u) => u.startsWith("/api/threads")), "the list is read again without waiting for the timers");
   });
 
   it("Escape closes the confirm dialog as Cancel does", async () => {

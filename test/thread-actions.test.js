@@ -17,7 +17,7 @@ import { createSetupActions } from "../lib/setup-ui/actions.js";
 import { liveFields } from "../lib/sessions/overview.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
-import { clearSettledTakeovers, ensureThreadStore, getThread, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, upsertThread } from "../lib/state/thread-store.js";
+import { clearSettledTakeovers, DELETED_NOTE, ensureThreadStore, getThread, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, unsettleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { settledWriter } from "../lib/watcher/lane.js";
 import { takeoverStatePath } from "../lib/paths.js";
 import { BOT_ID, OTHER_BOT_ID, codexUuid } from "./fixtures.js";
@@ -45,6 +45,8 @@ function organizer() {
       async (_s, id) => {
         calls.push([m, id]);
         if (id === "org_refused") throw Object.assign(new Error("the backend said no"), { code: "unsupported-capability" });
+        if (id === "org_down") throw new Error("T3 could not be reached");
+        if (id.startsWith("org_gone")) throw Object.assign(new Error(`T3 rejected thread.${m}: OrchestrationV2DispatchCommandError: Thread ${id} is deleted.`), { code: "thread-gone" });
         return m === "settle" || m === "unsettle" ? { settled: m === "settle" } : {};
       },
     ]),
@@ -62,7 +64,7 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
   after(() => unregister());
 
   function seed() {
-    for (const [id, bot] of [["org_1", BOT_ID], ["org_2", BOT_ID], ["org_3", BOT_ID], ["org_refused", BOT_ID], ["org_other", OTHER_BOT_ID]]) {
+    for (const [id, bot] of [["org_1", BOT_ID], ["org_2", BOT_ID], ["org_3", BOT_ID], ["org_refused", BOT_ID], ["org_down", BOT_ID], ["org_gone1", BOT_ID], ["org_gone2", BOT_ID], ["org_gone3", BOT_ID], ["org_other", OTHER_BOT_ID]]) {
       upsertThread({ bot, threadId: id, backend: NAME, title: `CoreBot · ${id}`, createdAt: T0 });
     }
   }
@@ -112,6 +114,80 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       await assert.rejects(actions.threadAction({ action: "delete", threadIds: ["org_1"] }), /settle, unsettle, takeover, handback/);
       await assert.rejects(actions.threadAction({ action: "settle", threadIds: [] }), /No threads given/);
       await assert.rejects(actions.threadAction({ action: "settle", threadIds: Array.from({ length: 201 }, (_, i) => `org_${i}`) }), /At most 200/);
+    });
+  });
+
+  it("a thread the backend says is deleted is settled in the store at once, noted, its takeover ended, and its CLI settle succeeds", async () => {
+    await withHome(newHome(), async () => {
+      seed();
+      updateTakeover("org_gone1", () => held(BOT_ID));
+      const out = await runSettle(parsed(BOT_ID, "org_gone1"), "settle");
+      assert.deepEqual(out, { ok: true, threadId: "org_gone1", action: "settle", settled: true, alreadyDeleted: true });
+      const rec = getThread("org_gone1");
+      assert.deepEqual([rec.state, rec.settledNote], ["settled", DELETED_NOTE]);
+      assert.ok(rec.settledAt);
+      assert.equal(readTakeovers().threads.org_gone1, undefined, "nothing is left for the watcher to move, so the takeover ends now");
+      assert.equal(getThread("org_1").state, "active", "no other thread moved");
+      // archive is the same; settling it again changes nothing.
+      assert.equal((await runSettle(parsed(BOT_ID, "org_gone2"), "archive")).alreadyDeleted, true);
+      assert.equal(getThread("org_gone2").state, "settled");
+      assert.equal((await runSettle(parsed(BOT_ID, "org_gone1"), "settle")).alreadyDeleted, true);
+      // A deleted thread can't be reactivated: that still fails (the code says why), and it stays settled.
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_gone1"), "unsettle"), (e) => e.code === "thread-gone" && /is deleted/.test(e.message));
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_gone1"), "unarchive"), (e) => e.code === "thread-gone");
+      assert.equal(getThread("org_gone1").state, "settled");
+      // Real failures stay failures, and leave the thread where it was.
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"), /could not be reached/);
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_refused"), "settle"), /said no/);
+      assert.deepEqual([getThread("org_down").state, getThread("org_refused").state], ["active", "active"]);
+      // Reactivating through the store (as the watcher does) drops the note.
+      unsettleThreads(["org_gone1"]);
+      assert.equal(getThread("org_gone1").settledNote, undefined);
+    });
+  });
+
+  it("the page's bulk Settle goes through every thread: the settled, the already deleted and each failure are told apart, and the lists move", async () => {
+    org.calls.length = 0;
+    await withHome(newHome(), async () => {
+      seed();
+      let watcherStarts = 0;
+      const actions = createSetupActions({}, { ensureWatcher: () => watcherStarts++, readLiveThreads: async () => new Map() });
+      const ids = ["org_gone1", "org_1", "org_gone2", "org_down", "org_2", "org_refused", "org_gone3"];
+      const out = await actions.threadAction({ action: "settle", threadIds: ids });
+      assert.deepEqual(out.results, [
+        { threadId: "org_gone1", ok: true, alreadyDeleted: true },
+        { threadId: "org_1", ok: true },
+        { threadId: "org_gone2", ok: true, alreadyDeleted: true },
+        { threadId: "org_down", ok: false, error: "T3 could not be reached" },
+        { threadId: "org_2", ok: true },
+        { threadId: "org_refused", ok: false, error: "the backend said no", code: "unsupported-capability" },
+        { threadId: "org_gone3", ok: true, alreadyDeleted: true },
+      ]);
+      assert.deepEqual([out.done, out.alreadyDeleted, out.failed], [5, 3, 2]);
+      assert.equal(org.calls.length, ids.length, "every thread was tried, none skipped after a failure");
+      assert.equal(watcherStarts, 1);
+      const rows = Object.fromEntries((await actions.listThreads({})).threads.map((r) => [r.threadId, r]));
+      assert.deepEqual(["org_gone1", "org_gone2", "org_gone3"].map((id) => [rows[id].state, rows[id].note]), Array(3).fill(["settled", DELETED_NOTE]));
+      assert.deepEqual(["org_1", "org_2", "org_down", "org_refused"].map((id) => [rows[id].state, rows[id].note]), Array(4).fill(["active", null]), "moved by the watcher, not now");
+      const settledTab = await actions.listThreads({ state: "settled" });
+      assert.deepEqual(settledTab.threads.map((r) => r.threadId).sort(), ["org_gone1", "org_gone2", "org_gone3"]);
+      assert.equal(settledTab.counts.settled, 3);
+    });
+  });
+
+  it("a selection of only deleted threads settles them all (the case that used to fail as a whole)", async () => {
+    await withHome(newHome(), async () => {
+      seed();
+      let watcherStarts = 0;
+      const actions = createSetupActions({}, { ensureWatcher: () => watcherStarts++, readLiveThreads: async () => new Map() });
+      const out = await actions.threadAction({ action: "settle", threadIds: ["org_gone1", "org_gone2", "org_gone3"] });
+      assert.deepEqual([out.done, out.alreadyDeleted, out.failed], [3, 3, 0]);
+      assert.deepEqual(["org_gone1", "org_gone2", "org_gone3"].map((id) => getThread(id).state), ["settled", "settled", "settled"]);
+      assert.equal(watcherStarts, 0, "nothing for the watcher to move");
+      // Reactivate says why for each, and does not stop at the first.
+      const back = await actions.threadAction({ action: "unsettle", threadIds: ["org_gone1", "org_gone2"] });
+      assert.deepEqual([back.done, back.failed], [0, 2]);
+      assert.deepEqual(back.results.map((r) => r.code), ["thread-gone", "thread-gone"]);
     });
   });
 
