@@ -104,9 +104,30 @@ describe("error text", () => {
       assert.equal(rejected(message).code, "thread-gone", message);
     }
     assert.equal(rejected("Thread th_1 is deleted.").message, "T3 rejected thread.settle: OrchestrationV2DispatchCommandError: Thread th_1 is deleted.", "the message is unchanged");
-    for (const message of ["Project p1 is deleted.", "Thread th_1 is archived.", "No running provider turn found for active run r2.", "Permission denied"]) {
+    for (const message of ["Project p1 is deleted.", "Project p1 is archived.", "Thread th_1 is not archived.", "No running provider turn found for active run r2.", "Permission denied"]) {
       assert.equal(rejected(message).code, undefined, message);
     }
+  });
+
+  it("marks a T3 rejection that says the thread is archived with the code thread-archived, and no other", () => {
+    const rejected = (message) => rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message } }] }, { type: "thread.settle" });
+    for (const message of ["Thread th_1 is archived.", "Thread thread:project:p1:th_1 is archived.", "Thread th_1 is already archived.", "Thread th_1 was archived", "Thread th_1 has been archived"]) {
+      assert.equal(rejected(message).code, "thread-archived", message);
+    }
+    assert.equal(rejected("Thread th_1 is archived.").message, "T3 rejected thread.settle: OrchestrationV2DispatchCommandError: Thread th_1 is archived.", "the message is unchanged");
+    assert.equal(rejected("Thread th_1 is deleted.").code, "thread-gone", "deleted stays deleted");
+  });
+
+  it("counts an archived refusal only when it is about the thread the command named", () => {
+    const rejected = (message, threadId) => rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message } }] }, { type: "thread.settle", threadId });
+    const id = "thread:project:p1:th_1";
+    assert.equal(rejected(`Thread ${id} is archived.`, id).code, "thread-archived");
+    assert.equal(rejected(`Thread ${id} is already archived.`, id).code, "thread-archived");
+    for (const message of ["Project Thread is archived.", `Cannot settle: message "Thread th_other is archived." failed validation.`, `Thread th_other is archived.`, "Thread th_1.x is archived."]) {
+      assert.equal(rejected(message, id).code, undefined, message);
+    }
+    assert.equal(rejected("Project Thread is archived.").code, undefined, "without a thread id in the command too");
+    assert.equal(rejected("x Thread-th_1 is archived.", "th_1").code, undefined);
   });
 
   it("says to re-run auth on a 401", async () => {

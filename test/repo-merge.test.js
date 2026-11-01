@@ -13,7 +13,8 @@ import { resolveMergeMethod, runMerge } from "../lib/repo/merge.js";
 import { setMergeMethod } from "../lib/state/settings.js";
 import { insideThread } from "../lib/repo/thread-guard.js";
 import { recordSession } from "../lib/state/session-registry.js";
-import { upsertThread } from "../lib/state/thread-store.js";
+import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
+import { ARCHIVED_NOTE, getThread, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -38,6 +39,7 @@ function fakeThreads(summaries) {
       threads: { get: async (id) => summaries[id] ?? null },
       organize: {
         settle: async (id) => {
+          if (summaries[id]?.settleError) throw summaries[id].settleError;
           settled.push(id);
         },
       },
@@ -91,6 +93,26 @@ describe("merge", () => {
       assert.equal(out.mergeCommit, "c".repeat(40));
       assert.match(out.summary, /^Merged PR #7 \(merge\)/);
       assert.deepEqual([out.method, out.methodSource], ["merge", "default"]);
+    });
+  });
+
+  it("a thread of the PR's branch that T3 has archived is recorded as settled (the settle path's), one already settled is skipped, and nothing is unarchived", async () => {
+    const r = makeRepos();
+    let done = false;
+    const { run } = fakeGh(() => prFields(r.head, done ? { state: "MERGED" } : {}), { onMerge: () => ((done = true), { code: 0 }) });
+    const refused = rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message: `Thread ${THREAD_ID} is archived.` } }] }, { type: "thread.settle" });
+    const threads = fakeThreads({
+      [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false, archived: true, settleError: refused },
+      [OTHER_THREAD_ID]: { id: OTHER_THREAD_ID, worktreePath: r.wt, branch: "feature", settled: true, archived: true },
+    });
+    await withHome(r.home, async () => {
+      upsertThread({ bot: BOT,  threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: BOT,  threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
+      assert.deepEqual(out.settled, [THREAD_ID]);
+      assert.equal(out.warnings?.length ?? 0, 0);
+      const rec = getThread(THREAD_ID);
+      assert.deepEqual([rec.state, rec.settledNote], ["settled", ARCHIVED_NOTE]);
     });
   });
 

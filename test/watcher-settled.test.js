@@ -128,6 +128,24 @@ describe("the Settled section", () => {
     assert.equal(s.writes.settled, 1);
   });
 
+  it("a thread the store settled because T3 has it archived joins the section, stays there while archived, and comes back once unarchived in the app", async () => {
+    const storeSettled = { arch: at(MIN), unarch: at(2 * MIN) };
+    const s = setup({ tracked: ["arch", "unarch"], storeSettled });
+    s.core.applyHttpSnapshot({ threads: [shell("arch", { archivedAt: at(MIN) }), shell("unarch", { archivedAt: at(MIN) })] });
+    await s.pass();
+    assert.deepEqual(Object.keys(s.settled.threads).sort(), ["arch", "unarch"], "archived and settled in the store: moved, never settled in T3's own state");
+    assert.deepEqual(s.posts, [], "no wake for them");
+    // A later snapshot still shows both archived: they stay in the section (not brought back as 'unsettled').
+    s.core.applyHttpSnapshot({ threads: [shell("arch", { archivedAt: at(MIN) }), shell("unarch", { archivedAt: at(MIN) })] });
+    await s.pass();
+    assert.deepEqual(Object.keys(s.settled.threads).sort(), ["arch", "unarch"]);
+    // One unarchived in the app shows live again and not settled: the rule for any settled thread brings it back.
+    s.core.applyHttpSnapshot({ threads: [shell("arch", { archivedAt: at(MIN) }), shell("unarch")] });
+    await s.pass();
+    assert.deepEqual(Object.keys(s.settled.threads), ["arch"]);
+    assert.equal(s.core.stats.settledThreads, 1);
+  });
+
   it("is filled on the first pass after an upgrade, once, and old result blocks leave the state file", async () => {
     const rec = (id) => ({ bot: "CoreBot", key: `completed:run_${id}_1`, status: "completed", at: T_DONE, outcome: "notified", payload: { status: "completed", result: { text: "x".repeat(2000) } } });
     const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: { a: rec("a"), b: rec("b"), c: rec("c") } };
