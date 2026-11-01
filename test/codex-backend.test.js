@@ -30,7 +30,7 @@ import { updateTakeover } from "../lib/state/takeover-store.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { withHome } from "./cli-env.js";
 import { codexUuid } from "./fixtures.js";
-import { CODEX_VERSION, codexFixture, responseOf, streamOf } from "./codex-fixtures.js";
+import { CODEX_VERSION, codexFixture, recordedClock, responseOf, streamOf } from "./codex-fixtures.js";
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { fakeTimers, flush } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
@@ -362,6 +362,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
           ownsState: () => true,
           excludePids: () => [process.pid],
           later: (ms, fn) => setTimeout(fn, ms).unref(),
+          now: recordedClock(),
         });
         lane.core.applyHttpSnapshot(await worker.events.snapshot());
         await lane.core.evaluate();
@@ -465,6 +466,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
           ownsState: () => true,
           excludePids: () => [process.pid],
           later: (ms, fn) => setTimeout(fn, ms).unref(),
+          now: recordedClock(),
         });
         lane.core.applyHttpSnapshot(await worker.events.snapshot());
         await lane.core.evaluate();

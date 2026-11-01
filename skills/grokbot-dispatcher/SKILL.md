@@ -67,7 +67,7 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 ## Wake-ups, not polling
 
-The watcher on the computer posts to your webhook routine when one of your threads completes, fails, is interrupted, hits a usage limit, pauses for low usage, asks a question, waits on an approval, the user steps in, or has sat idle and unsettled for a day. **Don't poll**: no loops, no repeated `read`. Use `--wait` only for jobs under a minute.
+The watcher on the computer posts to your webhook routine when one of your threads completes, fails, is interrupted, hits a usage limit, pauses for low usage, asks a question, waits on an approval, the user steps in, or has sat idle and unsettled for a day with its last turn's end never having reached you. Each finished turn wakes you once, a restart or reboot included. **Don't poll**: no loops, no repeated `read`. Use `--wait` only for jobs under a minute.
 
 What a wake holds:
 
@@ -96,7 +96,7 @@ If the computer can't be reached on a wake, save the thread id and status to you
 - **`failed`, `interrupted`, `cancelled`**: `result.error` says why; inspect with `read`, then fix with `send`, or tell the user. An `interrupted` or `cancelled` wake with `unstarted: true` means a follow-up never ran: if it was your message, send it again.
 - On `claude`, a turn the user stops in the session (Esc) has no end of its own to report: it wakes you a few seconds later as `completed`, with the last message it wrote (if any). `read` shows how far it got.
 - **`stalled`** (it waited too long on a task) and **`job-running`** (background jobs still running, with each job's pid and command): nudge the thread with `send`, ask for a status, or tell it to stop the job. Kill a process only by pid, and only if it is clearly stuck.
-- **`idle-unsettled`**: settle it, archive it or follow up.
+- **`idle-unsettled`** (its last turn's end never reached you): `read` it, then settle it, archive it or follow up.
 - **`limit`**, **`paused-low-usage`**: see Usage limits.
 - **`auth-failing`** (no thread): the shared T3 key couldn't be renewed or T3 refuses it, so no other wake can come. Run `auth --renew`; if it fails again, tell the user what it says (often npx, the network or T3 not running). Commands failing with `auth-renew-failed` or `auth-required` get the same fix. On `claude` or `codex`, `auth-required` means the user isn't signed in to that CLI: ask them to run `claude` (`/login`) or `codex login` themselves.
 - **`user-stepped-in`**: see Taking over.
@@ -153,7 +153,7 @@ Threads never merge their own PR (`merge` refuses inside a dispatched thread wit
 
 - `gate --pr <n> [--repo-path <repo path>] [--test-timeout <min>]` is read only: the PR's head is pushed and is what's checked out, it has the base's latest, the tree is clean, the repo's privacy scan passes, the full test run passes, no test process is left behind, and GitHub says it is mergeable. A thread can run it on its own PR before saying it is done. A failure is `gate-failed`, with each check.
 - `merge --bot <agent id> --pr <n> [--method merge|squash|rebase] [--repo-path <repo path>] [--sync <checkout>]... [--restart-watcher] [--test-timeout <min>]` runs the gate (refusing on any failure), merges exactly the gated head (`--method`; left out, the user's setting from the setup page, else a merge commit; a method the repository has turned off fails with `merge-method-not-allowed` naming the ones it allows: tell the user, or pass one of those if they said so), settles the thread that owned the branch (its worktree is kept) and fast-forwards each `--sync` checkout. Use `--restart-watcher` only when the PR changed grokbot-dispatcher itself. Report the `summary`, `mergeCommit` and the gate's test counts. Skim the merged diff yourself where you merged without asking.
-- `sync --repo-path <checkout> [--branch <name>] [--restart-watcher]` alone fast-forwards a checkout to origin. It refuses when the tree is dirty (`sync-dirty`), the branch diverged (`sync-diverged`), or a thread that isn't settled holds the checkout (`sync-held`).
+- `sync --repo-path <checkout> [--branch <name>] [--restart-watcher]` alone fast-forwards a checkout to origin. It refuses when the tree is dirty (`sync-dirty`), the branch diverged (`sync-diverged`), or a thread that isn't settled holds the checkout (`sync-held`). With T3 not running at all, its threads can't be mid-turn, so they don't hold the checkout (the output's `warnings` says so); T3 running but not answering still counts them.
 - None of these delete a branch or a worktree; cleanup is the user's. `gate` and `merge` need `git` and the GitHub CLI, signed in.
 
 ## Safety and limits

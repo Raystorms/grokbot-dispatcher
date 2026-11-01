@@ -66,6 +66,8 @@ describe("failure codes", () => {
       "codex-unsupported-platform",
       "gate-failed",
       "hook-inbox-full",
+      "login-start-failed",
+      "login-start-unsupported",
       "merge-failed",
       "merge-in-thread",
       "merge-method-not-allowed",
