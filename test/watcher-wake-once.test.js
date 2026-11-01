@@ -153,6 +153,33 @@ describe("one wake per finished turn", () => {
     });
   });
 
+  it("a worktree stall whose delivery was given up on is tried once more after a restart, and only once", async () => {
+    await withHome(home(), async () => {
+      const runId = RUNS.t3;
+      const clock = { now: DONE_MS + 1_000 };
+      const worktreeSignals = async () => ({ dirty: true, processes: [{ pid: 42, elapsedSec: 35 * 60, comm: "node", cmd: "node long.mjs" }] });
+      let stallDown = true;
+      const post = (p) => (p.status === "stalled" && stallDown ? { ok: false, status: 503, attempts: 1, error: "down" } : { ok: true, status: 200, attempts: 1 });
+      const first = watcher("t3", clock, { post, worktreeSignals });
+      await first.show(shell(runId));
+      for (let i = 0; i < MAX_DELIVERY_ROUNDS + 3; i++) await first.tick(11 * MIN);
+      assert.deepEqual([...new Set(first.posts.map((p) => p.status))], ["completed", "stalled"]);
+      assert.ok(first.posts.filter((p) => p.status === "stalled").length >= 1, "the stall was tried");
+      first.stop();
+
+      stallDown = false;
+      const second = watcher("t3", clock, { post, worktreeSignals });
+      await second.show(shell(runId));
+      await second.tick(11 * MIN);
+      assert.deepEqual(second.posts.map((p) => p.status), ["stalled"], "the stall goes out, the completed doesn't again");
+      second.stop();
+      const third = watcher("t3", clock, { post, worktreeSignals });
+      await third.show(shell(runId));
+      await third.tick(11 * MIN);
+      assert.deepEqual(third.posts, []);
+    });
+  });
+
   it("a turn whose end never reached the bot still gets the idle reminder, once", async () => {
     await withHome(home(), async () => {
       const clock = { now: DONE_MS + 1_000 };

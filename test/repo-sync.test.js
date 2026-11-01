@@ -1,7 +1,8 @@
 // `sync --repo-path <p>`: fast-forward only, never over changes, a diverged branch or a thread that holds the checkout.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import http from "node:http";
 import path from "node:path";
 import { THREAD_ID } from "./fixtures.js";
@@ -218,27 +219,38 @@ describe("which threads hold a checkout", () => {
   });
 
   it("whether T3 runs: only a missing runtime file or a refused connection says stopped", async () => {
-    const runtime = (port) => () => ({ baseUrl: `http://127.0.0.1:${port}` });
-    const missing = () => {
-      throw new Error("Missing T3 server runtime at /Users/me/.t3/userdata/server-runtime.json (is T3 Code running?)");
-    };
-    assert.equal(await t3ServerState({}, { readServerRuntime: missing }), "stopped");
-    assert.equal(await t3ServerState({}, { readServerRuntime: () => JSON.parse("{") }), "unknown", "a damaged file says nothing");
-    assert.equal(await t3ServerState({}, { readServerRuntime: runtime(await closedPort()) }), "stopped");
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-t3-runtime-"));
+    const file = path.join(dir, "server-runtime.json");
+    writeFileSync(file, "{}");
+    const runtime = (port) => ({ runtimeFile: file, readServerRuntime: () => ({ baseUrl: `http://127.0.0.1:${port}` }) });
+    assert.equal(await t3ServerState({}, { runtimeFile: path.join(dir, "none.json") }), "stopped");
+    assert.equal(await t3ServerState({}, { runtimeFile: file, readServerRuntime: () => JSON.parse("{") }), "unknown", "a damaged file says nothing");
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      // A folder it may not look into: the file may well be there, T3 running.
+      const locked = path.join(dir, "locked");
+      mkdirSync(locked);
+      chmodSync(locked, 0o000);
+      try {
+        assert.equal(await t3ServerState({}, { runtimeFile: path.join(locked, "server-runtime.json") }), "unknown");
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
+    assert.equal(await t3ServerState({}, runtime(await closedPort())), "stopped");
     const up = await answering(500);
     try {
-      assert.equal(await t3ServerState({}, { readServerRuntime: runtime(up.port) }), "running");
+      assert.equal(await t3ServerState({}, runtime(up.port)), "running");
     } finally {
       await up.close();
     }
     const timedOut = async () => {
       throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
     };
-    assert.equal(await t3ServerState({}, { readServerRuntime: runtime(1), fetch: timedOut }), "unknown", "no answer in time may be a busy T3");
+    assert.equal(await t3ServerState({}, { ...runtime(1), fetch: timedOut }), "unknown", "no answer in time may be a busy T3");
     const reset = async () => {
       throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
     };
-    assert.equal(await t3ServerState({}, { readServerRuntime: runtime(1), fetch: reset }), "unknown");
+    assert.equal(await t3ServerState({}, { ...runtime(1), fetch: reset }), "unknown");
   });
 
   it("T3: a thread that isn't settled holds its worktree; a thread in the project folder only while it runs", async () => {
