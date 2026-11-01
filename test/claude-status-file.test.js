@@ -121,8 +121,10 @@ async function withStream(fn, { activity = { turn: 1, runStatus: "running", runS
       const clock = { now: T };
       let asked = 0;
       const timers = [];
+      const logs = [];
       const stream = createClaudeStream({
         onValues: () => {},
+        log: (event) => logs.push(event),
         timers: { setTimeout: (f, ms) => timers.push({ f, ms }), clearTimeout: () => {} },
         now: () => clock.now,
         listAgents: async () => (asked++, agents()),
@@ -137,7 +139,7 @@ async function withStream(fn, { activity = { turn: 1, runStatus: "running", runS
       };
       const events = () => claimHookEvents("claude").events.map((e) => e.event);
       try {
-        await fn({ status, lookAt, events, asked: () => asked, home });
+        await fn({ status, lookAt, events, asked: () => asked, home, logs });
       } finally {
         stream.stop();
       }
@@ -248,6 +250,43 @@ describe("the watcher's look at the status files", () => {
         assert.deepEqual(events(), ["turn-ended"]);
       },
       { agents: () => [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: process.ppid }] },
+    );
+  });
+
+  it("doesn't count a record's time without a status toward its being gone (a restart after that ends nothing)", async () => {
+    await withStream(
+      async ({ status, lookAt, events, asked }) => {
+        status({ status: "busy", statusUpdatedAt: T + 100 });
+        await lookAt(QUIET_MS);
+        status({ startedAt: T + 1 });
+        await lookAt(QUIET_MS + 2_000);
+        await lookAt(QUIET_MS + 2_000 + GONE_HOLD_MS);
+        assert.equal(asked(), 1, "no status for GONE_HOLD_MS: claude agents says it is busy");
+        // Its process restarts: no file for a moment.
+        status(null);
+        await lookAt(QUIET_MS + 4_000 + GONE_HOLD_MS);
+        assert.deepEqual(events(), []);
+      },
+      { agents: () => [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "busy", pid: process.pid }] },
+    );
+  });
+
+  it("still acts on what the files say of one session when claude agents fails for another", async () => {
+    await withStream(
+      async ({ status, lookAt, events, asked, logs }) => {
+        // A second session the files say nothing of (claude agents is asked for it, and fails every time).
+        recordSession({ bot: "CoreBot", backend: "claude", threadId: threadIdFor(OTHER_CLAUDE_SESSION_UUID), sessionId: OTHER_CLAUDE_SESSION_UUID, startedAt: iso(T) });
+        status({ status: "idle", statusUpdatedAt: T + 1_000 });
+        await lookAt(QUIET_MS + 5_000);
+        assert.equal(asked(), 1);
+        assert.deepEqual(events(), ["turn-ended"]);
+        assert.ok(logs.includes("session-reconcile-failed"));
+      },
+      {
+        agents: () => {
+          throw new Error("claude agents --json timed out");
+        },
+      },
     );
   });
 
