@@ -105,7 +105,7 @@ If the computer can't be reached on a wake, save the thread id and status to you
 
 `send --bot <agent id> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path>]... [--wait] [--timeout <sec>]` continues a thread; keep a thread open while there is more to ask. The output's `landed` says where it went: `started`, `steered` (into the running turn), `queued` (behind the current turn), `held` or `stuck`; on `stuck`, `read` the thread before sending again.
 
-Other thread commands: `interrupt` (cancels the current run, keeps the session), `stop` (ends the provider session), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive` (not on `codex`: `settle` archives there), `fork` (T3's fork currently fails on its first turn; prefer a fresh thread, see Handing off). Never undo, roll back, delete, pin or snooze; leave those to the user.
+Other thread commands: `interrupt` (cancels the current run, keeps the session), `stop` (ends the provider session), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive` (not on `codex`: `settle` archives there), `fork` (T3's fork currently fails on its first turn; prefer a fresh thread, see Handing off). `settle` and `archive` of a thread the app has deleted succeed with `alreadyDeleted: true` (it is moved to Settled, nothing else to do); `unsettle` of one fails with `code: "thread-gone"`. Never undo, roll back, delete, pin or snooze; leave those to the user.
 
 ## Taking over and handing back
 

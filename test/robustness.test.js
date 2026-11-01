@@ -98,6 +98,17 @@ describe("error text", () => {
     assert.equal(nested.message, "T3 rejected x: defect TypeError: boom; interrupted");
   });
 
+  it("marks a T3 rejection that says the thread is deleted or gone with the code thread-gone, and no other", () => {
+    const rejected = (message) => rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message } }] }, { type: "thread.settle" });
+    for (const message of ["Thread th_1 is deleted.", "Thread thread:project:p1:th_1 is deleted.", "Thread th_1 does not exist.", "Thread th_1 was not found", "Thread not found: th_1"]) {
+      assert.equal(rejected(message).code, "thread-gone", message);
+    }
+    assert.equal(rejected("Thread th_1 is deleted.").message, "T3 rejected thread.settle: OrchestrationV2DispatchCommandError: Thread th_1 is deleted.", "the message is unchanged");
+    for (const message of ["Project p1 is deleted.", "Thread th_1 is archived.", "No running provider turn found for active run r2.", "Permission denied"]) {
+      assert.equal(rejected(message).code, undefined, message);
+    }
+  });
+
   it("says to re-run auth on a 401", async () => {
     const fetch = async () => new Response(JSON.stringify({ _tag: "AuthError", code: "auth_invalid", reason: "invalid_credential" }), { status: 401 });
     await assert.rejects(
