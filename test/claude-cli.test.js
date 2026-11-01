@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BOT_ID, CLAUDE_SESSION_UUID } from "./fixtures.js";
+import { BOT_ID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { openWorker } from "../lib/backend/index.js";
@@ -177,6 +177,33 @@ describe("a Claude Code permission prompt's kind", () => {
         kinds.push(findSession(THREAD).activity.approval.kind);
       }
       assert.deepEqual(kinds, ["file-read", "file-change", "command"]);
+    });
+  });
+});
+
+describe("which session a hook's event is for", () => {
+  it("is the session_id in the hook's own input, whatever session the hook process's environment came from", async () => {
+    // Claude Code's background service runs every session's process, and a long-running process keeps the
+    // environment of whatever started it: here the hook runs with another session's variables (its id, its settings'
+    // env block, a Claude Code parent), as it would under a process another session started.
+    const home = mkdtempSync(path.join(tmpdir(), "gd-claude-hook-env-"));
+    mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+    const other = threadIdFor(OTHER_CLAUDE_SESSION_UUID);
+    await withHome(home, async () => {
+      recordSession({ bot: BOT, backend: "claude", threadId: THREAD, sessionId: CLAUDE_SESSION_UUID, startedAt: T0 });
+      recordSession({ bot: BOT, backend: "claude", threadId: other, sessionId: OTHER_CLAUDE_SESSION_UUID, startedAt: T0 });
+      const env = cliEnv(home, { ...sessionSettings({ home: path.join(home, ".grokbot-dispatcher") }).env, CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: OTHER_CLAUDE_SESSION_UUID });
+      const args = sessionSettings().hooks.Stop[0].hooks[0].args.slice(1);
+      const input = JSON.stringify({ session_id: CLAUDE_SESSION_UUID, hook_event_name: "Stop", last_assistant_message: "Done in the first session." });
+      const out = await new Promise((resolve) => {
+        const child = execFile(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout) => resolve({ code: error ? error.code : 0, json: JSON.parse(stdout.trim()) }));
+        child.stdin.end(input);
+      });
+      assert.equal(out.code, 0);
+      assert.equal(out.json.sessionId, CLAUDE_SESSION_UUID);
+      ingestHookEvents("claude");
+      assert.equal(findSession(THREAD).activity.messages.at(-1).text, "Done in the first session.");
+      assert.equal(findSession(other).activity?.messages?.length ?? 0, 0, "the other session got nothing");
     });
   });
 });

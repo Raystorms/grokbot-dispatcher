@@ -14,7 +14,7 @@ import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
 import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
 import { launchSession, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
 import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
-import { createClaudeStream, RECONCILE_IDLE_MS, RECONCILE_MS, reconcileEvents } from "../lib/backend/claude/reconcile.js";
+import { createClaudeStream, reconcileEvents, STATUS_POLL_MS } from "../lib/backend/claude/reconcile.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
 import { applyHookEvent, sessionShellThread } from "../lib/sessions/session-feed.js";
 import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
@@ -632,7 +632,7 @@ describe("what claude agents shows that the hooks didn't", () => {
   });
 });
 
-describe("the watcher's claude agents check", () => {
+describe("the watcher's claude agents check (no status files to read)", () => {
   it("writes nothing when a hook fired while claude agents was being asked", async () => {
     await inHome({}, async ({ worktree }) => {
       recorded(worktree);
@@ -647,9 +647,9 @@ describe("the watcher's claude agents check", () => {
         return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 }];
       };
       const logs = [];
-      const stream = createClaudeStream({ onValues: () => {}, log: (event) => logs.push(event), timers: fakeTimers, reconcileMs: 15_000, now: () => Date.now() + 60_000, listAgents });
+      const stream = createClaudeStream({ onValues: () => {}, log: (event) => logs.push(event), timers: fakeTimers, now: () => Date.now() + 60_000, listAgents });
       stream.start();
-      await timers.find((t) => t.ms === 15_000).fn();
+      await timers.find((t) => t.ms === STATUS_POLL_MS).fn();
       stream.stop();
       assert.deepEqual(claimHookEvents("claude").events.map((e) => [e.event, e.message ?? null]), [["turn-ended", "Done."]], "only the hook's own event");
       assert.equal(logs.includes("session-reconciled"), false);
@@ -672,9 +672,9 @@ describe("the watcher's claude agents check", () => {
         });
         return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 }];
       };
-      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, reconcileMs: 15_000, now: () => Date.now() + 60_000, listAgents });
+      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, now: () => Date.now() + 60_000, listAgents });
       stream.start();
-      await timers.find((t) => t.ms === 15_000).fn();
+      await timers.find((t) => t.ms === STATUS_POLL_MS).fn();
       stream.stop();
       assert.deepEqual(claimHookEvents("claude").events, []);
     });
@@ -689,52 +689,13 @@ describe("the watcher's claude agents check", () => {
       const timers = [];
       const fakeTimers = { setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
       const listAgents = async () => [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 }];
-      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, reconcileMs: 15_000, now: () => Date.now() + 60_000, listAgents });
+      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, now: () => Date.now() + 60_000, listAgents });
       stream.start();
-      await timers.find((t) => t.ms === 15_000).fn();
+      await timers.find((t) => t.ms === STATUS_POLL_MS).fn();
       stream.stop();
       // No reply of this turn's own in the transcript (all of it is older than the turn): none is made up.
       assert.deepEqual(claimHookEvents("claude").events.map((e) => [e.event, e.message ?? null]), [["turn-ended", null]]);
     });
-  });
-});
-
-describe("how often the watcher asks claude agents", () => {
-  /** Run the reconcile timer `looks` times, `RECONCILE_MS` apart; returns how many times claude agents was asked. */
-  async function asked(looks, activity, extra = {}) {
-    let n = 0;
-    await inHome({}, async ({ worktree }) => {
-      recorded(worktree, { state: activity.state ?? "idle", ...extra });
-      updateSessions((sessions) => {
-        sessions[THREAD].activity = activity.activity;
-        if (extra.archivedAt) sessions[THREAD].archivedAt = extra.archivedAt;
-      });
-      const timers = [];
-      const fakeTimers = { setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {} };
-      let clock = Date.parse("2030-01-01T00:00:00.000Z");
-      const listAgents = async () => {
-        n++;
-        return [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: activity.state === "busy" ? "busy" : "idle", pid: 4242 }];
-      };
-      // The Remote Control pass on a timer of its own (rcOffMs), so the looks counted here are the reconcile timer's.
-      const stream = createClaudeStream({ onValues: () => {}, timers: fakeTimers, now: () => clock, listAgents, rcOffMs: 1 });
-      stream.start();
-      for (let i = 0; i < looks; i++) {
-        clock += RECONCILE_MS;
-        const at = timers.findIndex((t) => t.ms === RECONCILE_MS);
-        await timers.splice(at, 1)[0].fn();
-      }
-      stream.stop();
-    });
-    return n;
-  }
-
-  it("every RECONCILE_MS while a turn runs, every RECONCILE_IDLE_MS otherwise, never for a done session", async () => {
-    // Ten minutes.
-    const looks = (10 * 60_000) / RECONCILE_MS;
-    assert.equal(await asked(looks, { state: "busy", activity: { turn: 1, runStatus: "running", runStartedAt: "2030-01-01T00:00:00.000Z" } }), looks);
-    assert.equal(await asked(looks, { state: "idle", activity: { turn: 1, runStatus: "completed" } }), (10 * 60_000) / RECONCILE_IDLE_MS);
-    assert.equal(await asked(looks, { state: "idle", activity: { turn: 1, runStatus: "completed" } }, { archivedAt: "2030-01-01T00:00:00.000Z" }), 0);
   });
 });
 
