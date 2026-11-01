@@ -43,6 +43,17 @@ describe("a row's actions follow its state", () => {
     assert.doesNotMatch(rowHtml(row({ state: "active", note: "x" }), NOW), /class="sub">x</);
   });
 
+  it("a toast tells the settled, the already deleted and the already archived apart", () => {
+    const titleOf = (id) => ({ a: "Fix login" })[id] ?? "";
+    const gone = (threadId) => ({ threadId, ok: true, alreadyDeleted: true });
+    const arch = (threadId) => ({ threadId, ok: true, alreadyArchived: true });
+    const many = (make, n, from) => Array.from({ length: n }, (_, i) => make(`${from}${i}`));
+    assert.deepEqual(actionOutcome("settle", { results: [...many(gone, 16, "g"), ...many(arch, 3, "r")] }, titleOf), { ok: "16 already deleted, 3 already archived: the watcher stops tracking them, no wake sent.", error: "" });
+    assert.deepEqual(actionOutcome("settle", { results: [{ threadId: "a", ok: true }, gone("g"), arch("r"), arch("s"), { threadId: "b", ok: false, error: "T3 refused" }] }, titleOf), { ok: "", error: "1 settled, 1 already deleted, 2 already archived, 1 failed: T3 refused" });
+    assert.deepEqual(actionOutcome("settle", { results: [arch("a")] }, titleOf), { ok: "Fix login was already archived: it is settled, no wake sent.", error: "" });
+    assert.deepEqual(actionOutcome("settle", { results: [arch("r"), arch("s")] }, titleOf), { ok: "2 already archived: the watcher stops tracking them, no wake sent.", error: "" });
+  });
+
   it("what a toast says: how many were done, and why each that failed did", () => {
     const titleOf = (id) => ({ a: "Fix login", b: "Docs" })[id] ?? "";
     assert.deepEqual(actionOutcome("settle", { results: [{ threadId: "a", ok: true }] }, titleOf), { ok: "Settled Fix login: the watcher stops tracking it, no wake sent.", error: "" });
@@ -179,6 +190,25 @@ describe("the page's row actions", () => {
     assert.deepEqual(posts, [["/api/thread-action", { action: "settle", threadIds: ["th_1", "th_2"] }]]);
     assert.match(page.el("toasts").innerHTML, /Settled 2 threads/);
     assert.equal(page.el("bulk-bar").hidden, true, "the selection is done with");
+  });
+
+  it("a bulk Settle with already archived threads reads the list at once and says so", async () => {
+    const rows = ["th_1", "th_2"].map((threadId) => row({ threadId, title: threadId }));
+    const results = [{ threadId: "th_1", ok: true, alreadyArchived: true }, { threadId: "th_2", ok: true, alreadyArchived: true }];
+    const { page } = pageWith(rows, (_url, body) => ({ ok: true, action: body.action, results, done: 2, alreadyDeleted: 0, alreadyArchived: 2, failed: 0 }));
+    const dialog = page.el("confirm-dialog");
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    runPage(page);
+    await page.settle();
+    page.el("select-all").checked = true;
+    page.el("select-all").fire("change");
+    page.el("bulk-settle").fire("click");
+    const before = page.fetched.length;
+    page.el("confirm-ok").fire("click");
+    await page.settle();
+    assert.match(page.el("toasts").innerHTML, /role="status"><span>2 already archived: the watcher stops tracking them, no wake sent\.</);
+    assert.ok(page.fetched.slice(before).some((u) => u.startsWith("/api/threads")), "the list is read again without waiting for the timers");
   });
 
   it("a bulk Settle with some already deleted and one failed: one message with the numbers, the other rows done, the list read again at once", async () => {
