@@ -60,8 +60,8 @@ describe("login start: Windows (the user's Run key)", () => {
   });
 
   it("carries the data folder, and quotes what PowerShell would read otherwise", () => {
-    const cmd = windowsCommand({ ...win, execPath: "C:\\Users\\O'Neil\\node.exe", env: { [DATA_DIR_ENV]: "D:\\gd data" } });
-    assert.equal(cmd, `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command $env:${DATA_DIR_ENV}='D:\\gd data'; & 'C:\\Users\\O''Neil\\node.exe' 'C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs' watch`);
+    const cmd = windowsCommand({ ...win, execPath: "C:\\Users\\me\\it's\\node.exe", env: { [DATA_DIR_ENV]: "D:\\gd data" } });
+    assert.equal(cmd, `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command $env:${DATA_DIR_ENV}='D:\\gd data'; & 'C:\\Users\\me\\it''s\\node.exe' 'C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs' watch`);
   });
 
   it("reads the value out of reg's own output, and reports a failed write", async () => {
