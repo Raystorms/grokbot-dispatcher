@@ -118,6 +118,18 @@ describe("error text", () => {
     assert.equal(rejected("Thread th_1 is deleted.").code, "thread-gone", "deleted stays deleted");
   });
 
+  it("counts an archived refusal only when it is about the thread the command named", () => {
+    const rejected = (message, threadId) => rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message } }] }, { type: "thread.settle", threadId });
+    const id = "thread:project:p1:th_1";
+    assert.equal(rejected(`Thread ${id} is archived.`, id).code, "thread-archived");
+    assert.equal(rejected(`Thread ${id} is already archived.`, id).code, "thread-archived");
+    for (const message of ["Project Thread is archived.", `Cannot settle: message "Thread th_other is archived." failed validation.`, `Thread th_other is archived.`, "Thread th_1.x is archived."]) {
+      assert.equal(rejected(message, id).code, undefined, message);
+    }
+    assert.equal(rejected("Project Thread is archived.").code, undefined, "without a thread id in the command too");
+    assert.equal(rejected("x Thread-th_1 is archived.", "th_1").code, undefined);
+  });
+
   it("says to re-run auth on a 401", async () => {
     const fetch = async () => new Response(JSON.stringify({ _tag: "AuthError", code: "auth_invalid", reason: "invalid_credential" }), { status: 401 });
     await assert.rejects(

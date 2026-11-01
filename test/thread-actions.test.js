@@ -35,7 +35,7 @@ const newHome = () => {
 
 /** What T3 answers for a thread it has archived: the real error the T3 client builds from the rejection. */
 const archivedRejection = (m, id, what = "is archived") =>
-  rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message: `Thread ${id} ${what}.` } }] }, { type: `thread.${m}` });
+  rpcFailureError("orchestration.dispatchCommand", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", message: `Thread ${id} ${what}.` } }] }, { type: `thread.${m}`, threadId: id });
 
 /** A backend that settles and unsettles (one call each, recorded) and takes `org_…` ids for its own. */
 function organizer() {
