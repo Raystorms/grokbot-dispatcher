@@ -4,7 +4,8 @@
 // for what they can't.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,6 +67,26 @@ describe("Claude Code's status files", () => {
     assert.equal(readStatusFiles({ dir: wrongPid, isPidAlive: () => true }), null);
     // An empty folder answers: nothing runs.
     assert.deepEqual(readStatusFiles({ dir: mkdtempSync(path.join(tmpdir(), "gd-claude-status-")), isPidAlive: () => true }), []);
+  });
+
+  it("keeps the record started last when two live ones name the same session (a killed process's pid taken by another)", () => {
+    const dir = fixtureDir();
+    // 4242's process was killed mid-turn and its pid went to some other program; the session runs on as 4248.
+    writeFileSync(path.join(dir, "4248.json"), JSON.stringify({ pid: 4248, sessionId: "session-0001", kind: "bg", jobId: "5e550001", startedAt: 1793545700000, status: "waiting", waitingFor: "permission prompt", statusUpdatedAt: 1793545701000 }));
+    const mine = readStatusFiles({ dir, isPidAlive: () => true }).filter((a) => a.sessionId === "session-0001");
+    assert.deepEqual(mine.map((a) => [a.pid, a.status]), [[4248, "waiting"]]);
+  });
+
+  it("never follows a link or waits on a pipe in place of a status file", { skip: process.platform === "win32" ? "POSIX links and pipes" : false }, () => {
+    const linked = fixtureDir();
+    const outside = path.join(mkdtempSync(path.join(tmpdir(), "gd-claude-status-")), "elsewhere.json");
+    writeFileSync(outside, JSON.stringify({ pid: 4249, sessionId: "session-0009", kind: "bg", status: "idle" }));
+    symlinkSync(outside, path.join(linked, "4249.json"));
+    assert.equal(readStatusFiles({ dir: linked, isPidAlive: () => true }), null);
+    const piped = fixtureDir();
+    execFileSync("mkfifo", [path.join(piped, "4250.json")]);
+    // Opened for reading with no writer, a pipe would block the watcher here.
+    assert.equal(readStatusFiles({ dir: piped, isPidAlive: () => true }), null);
   });
 
   it("lives in Claude Code's config folder: CLAUDE_CONFIG_DIR, else ~/.claude", () => {
@@ -209,6 +230,24 @@ describe("the watcher's look at the status files", () => {
         assert.deepEqual(events(), []);
       },
       { agents: () => [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "busy", pid: process.pid }] },
+    );
+  });
+
+  it("asks claude agents for a session it saw whose new process writes no status (after GONE_HOLD_MS, not at once)", async () => {
+    await withStream(
+      async ({ status, lookAt, events, asked }) => {
+        status({ status: "busy", statusUpdatedAt: T + 100 });
+        await lookAt(QUIET_MS);
+        // Restarted (a new pid) under a Claude Code that writes no status.
+        status(null);
+        status({ startedAt: T + QUIET_MS + 500 }, process.ppid);
+        await lookAt(QUIET_MS + 2_000);
+        assert.equal(asked(), 0, "a new process's first moment");
+        await lookAt(QUIET_MS + 2_000 + GONE_HOLD_MS);
+        assert.equal(asked(), 1);
+        assert.deepEqual(events(), ["turn-ended"]);
+      },
+      { agents: () => [{ id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: process.ppid }] },
     );
   });
 
