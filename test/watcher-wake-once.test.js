@@ -11,6 +11,7 @@ import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { deriveNotifyState, IDLE_UNSETTLED_MS } from "../lib/watcher/core/planning.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { MAX_DELIVERY_ROUNDS } from "../lib/watcher/core/constants.js";
+import { beginWait, endWait, sentByThread } from "../lib/state/sent-log.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -45,7 +46,7 @@ const shell = (runId, o = {}) => ({
  * lib/watcher/lane.js does), on a shared fake clock, with the default wake policy. `post` answers each delivery
  * (default: delivered).
  */
-function watcher(backend, clock, { post, worktreeSignals } = {}) {
+function watcher(backend, clock, { post, worktreeSignals, readSent } = {}) {
   const held = readNotifyState({ backend });
   held.state.createdAt ??= at(-HOUR);
   const posts = [];
@@ -65,6 +66,7 @@ function watcher(backend, clock, { post, worktreeSignals } = {}) {
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [], checkpoints: [] }),
     headCommit: async () => null,
+    ...(readSent ? { readSent } : {}),
     ...(worktreeSignals ? { worktreeSignals, worktreeStallMs: 10 * MIN } : {}),
   });
   const tick = async (ms) => {
@@ -177,6 +179,19 @@ describe("one wake per finished turn", () => {
       await third.show(shell(runId));
       await third.tick(11 * MIN);
       assert.deepEqual(third.posts, []);
+    });
+  });
+
+  it("a turn the bot's --wait returned while no watcher ran gets no idle reminder from a watcher started a day later", async () => {
+    await withHome(home(), async () => {
+      const runId = RUNS.claude;
+      beginWait("CoreBot", "a", DONE_MS + HOUR);
+      endWait("CoreBot", "a", [`completed:${runId}`]);
+      const clock = { now: DONE_MS + IDLE_UNSETTLED_MS + HOUR };
+      const w = watcher("claude", clock, { readSent: (id) => sentByThread(id) });
+      await w.show(shell(runId));
+      await w.tick(IDLE_UNSETTLED_MS);
+      assert.deepEqual(w.posts, []);
     });
   });
 

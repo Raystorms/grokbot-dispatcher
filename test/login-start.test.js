@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cliEnv } from "./cli-env.js";
-import { AGENT_LABEL, launchAgentPath, loginStartStatus, parseRegQuery, RUN_KEY, RUN_VALUE, setLoginStart, windowsCommand } from "../lib/watcher/login-start.js";
+import { AGENT_LABEL, launchAgentPath, loginStartStatus, parseRegQuery, RUN_KEY, RUN_VALUE, RUN_VALUE_MAX, setLoginStart, windowsCommand, windowsScript, windowsScriptPath } from "../lib/watcher/login-start.js";
 import { DATA_DIR_ENV } from "../lib/paths.js";
 
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
@@ -39,41 +39,53 @@ function fakeReg() {
 }
 
 describe("login start: Windows (the user's Run key)", () => {
-  const win = { platform: "win32", execPath: "C:\\Program Files\\nodejs\\node.exe", binPath: "C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs", env: {} };
+  const win = (dataDir) => ({ platform: "win32", execPath: "C:\\Program Files\\nodejs\\node.exe", binPath: "C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs", env: {}, dataDir });
 
-  it("runs `watch` with this install's node and bin, hidden, and is on, current and removable", async () => {
+  it("runs a script in the data folder, hidden, which runs `watch` with this install's node and bin; on, current and removable", async () => {
     const reg = fakeReg();
-    const deps = { ...win, run: reg.run };
+    const dir = tempHome();
+    const deps = { ...win(dir), run: reg.run };
     assert.deepEqual(await loginStartStatus(deps), { on: false, where: `${RUN_KEY}\\${RUN_VALUE}`, platform: "win32" });
     const on = await setLoginStart(true, deps);
     assert.deepEqual([on.on, on.current], [true, true]);
     const value = reg.values.get(RUN_VALUE);
-    assert.equal(value, "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command & 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs' watch");
+    assert.equal(value, `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command & '${windowsScriptPath(dir)}'`);
     assert.ok(!value.includes('"'), "no double quotes: reg add takes it as it is");
+    const script = readFileSync(windowsScriptPath(dir), "utf8");
+    assert.ok(script.startsWith("\uFEFF"), "with a BOM: PowerShell 5.1 reads it as UTF-8");
+    assert.match(script, /^& 'C:\\Program Files\\nodejs\\node\.exe' 'C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher\.mjs' watch\r$/m);
     // A moved install: still on, no longer current until it is turned on again.
     assert.equal((await loginStartStatus({ ...deps, binPath: "D:\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs" })).current, false);
     const off = await setLoginStart(false, deps);
     assert.equal(off.on, false);
     assert.equal(reg.values.size, 0);
+    assert.equal(existsSync(windowsScriptPath(dir)), false, "the script goes with it");
     assert.equal((await setLoginStart(false, deps)).on, false, "turning it off twice is fine");
     assert.ok(reg.calls.every(([, , key]) => key === RUN_KEY), "only the user's own Run key (HKCU): no admin rights");
   });
 
-  it("carries the data folder, and quotes what PowerShell would read otherwise", () => {
-    const cmd = windowsCommand({ ...win, execPath: "C:\\Users\\me\\it's\\node.exe", env: { [DATA_DIR_ENV]: "D:\\gd data" } });
-    assert.equal(cmd, `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command $env:${DATA_DIR_ENV}='D:\\gd data'; & 'C:\\Users\\me\\it''s\\node.exe' 'C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs' watch`);
+  it("keeps the Run value short whatever the paths, and refuses one Windows wouldn't run", async () => {
+    const long = "C:\\Users\\me\\AppData\\Roaming\\nvm\\v22.11.0-with-a-very-long-folder-name-for-node-versions\\node.exe";
+    const deep = `C:\\Users\\me\\${"projects\\".repeat(12)}grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs`;
+    const dir = tempHome();
+    const cmd = windowsCommand({ ...win(dir), execPath: long, binPath: deep, env: { [DATA_DIR_ENV]: dir } });
+    assert.ok(cmd.length <= RUN_VALUE_MAX, `${cmd.length} characters`);
+    assert.match(windowsScript({ ...win(dir), execPath: "C:\\Users\\me\\it's\\node.exe", env: { [DATA_DIR_ENV]: "D:\\gd data" } }), new RegExp(`\\$env:${DATA_DIR_ENV} = 'D:\\\\gd data'\\r\\n& 'C:\\\\Users\\\\me\\\\it''s\\\\node\\.exe'`));
+    const reg = fakeReg();
+    await assert.rejects(setLoginStart(true, { ...win(`C:\\Users\\me\\${"x".repeat(200)}`), run: reg.run }), (e) => e.code === "login-start-failed" && /260/.test(e.message));
+    assert.equal(reg.values.size, 0, "nothing written");
   });
 
   it("reads the value out of reg's own output, and reports a failed write", async () => {
     assert.equal(parseRegQuery("\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    OneDrive    REG_SZ    x.exe\r\n    grokbot-dispatcher    REG_SZ    powershell.exe -Command & 'a b' watch\r\n"), "powershell.exe -Command & 'a b' watch");
     assert.equal(parseRegQuery("    other    REG_SZ    x"), null);
     const denied = async () => ({ code: 1, stdout: "", stderr: "ERROR: Access is denied.\r\n" });
-    await assert.rejects(setLoginStart(true, { ...win, run: denied }), (e) => e.code === "login-start-failed" && /Access is denied/.test(e.message));
+    await assert.rejects(setLoginStart(true, { ...win(tempHome()), run: denied }), (e) => e.code === "login-start-failed" && /Access is denied/.test(e.message));
   });
 
   it("on Windows: the real Run key takes the value and gives it back, then it is gone", { skip: process.platform !== "win32" && "Windows only" }, async () => {
-    // A value of the test's own, so a real login start is never touched.
-    const deps = { valueName: `grokbot-dispatcher-test-${process.pid}` };
+    // A value and a data folder of the test's own, so a real login start is never touched.
+    const deps = { valueName: `grokbot-dispatcher-test-${process.pid}`, dataDir: tempHome() };
     try {
       const on = await setLoginStart(true, deps);
       assert.deepEqual([on.on, on.current], [true, true]);

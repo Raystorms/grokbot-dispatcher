@@ -192,7 +192,7 @@ grokbot-dispatcher notify list
    grokbot-dispatcher watch --login on
    ```
 
-   Expect `"loginStart": { "on": true, "current": true, … }`. It is per user and needs no admin rights: on Windows a value in the user's own Run key, on macOS a LaunchAgent in `~/Library/LaunchAgents`. Tell the user it is there and that `grokbot-dispatcher watch --login off` removes it; if they don't want it, run that. Run `--login on` again after moving the install or Node (`watch --status` then shows `"current": false`). On Linux it fails with `login-start-unsupported`: tell the user to add `grokbot-dispatcher watch` to their own login items if they want it.
+   Expect `"loginStart": { "on": true, "current": true, … }`. It is per user and needs no admin rights: on Windows a value in the user's own Run key (running `login-start.ps1` in `~/.grokbot-dispatcher`), on macOS a LaunchAgent in `~/Library/LaunchAgents`. Tell the user it is there and that `grokbot-dispatcher watch --login off` removes it; if they don't want it, run that. Run `--login on` again after moving the install or Node (`watch --status` then shows `"current": false`). On Linux it fails with `login-start-unsupported`: tell the user to add `grokbot-dispatcher watch` to their own login items if they want it.
 
 2. Launch a tiny test thread or session, on whichever backend the user chose.
 
