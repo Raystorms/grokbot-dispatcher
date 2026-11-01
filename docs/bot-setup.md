@@ -186,6 +186,14 @@ grokbot-dispatcher notify list
 
    Expect `"running": true`. If not, run `grokbot-dispatcher watch` (it starts the watcher and prints the same status). On Windows and macOS a small tray (menu bar) icon appears while the watcher runs; tell the user it is normal, and that its menu opens the setup page or stops the watcher. There is none on Linux.
 
+   On Windows and macOS, make the watcher (and its tray) start when the user logs in, so wakes keep coming after a reboot:
+
+   ```powershell
+   grokbot-dispatcher watch --login on
+   ```
+
+   Expect `"loginStart": { "on": true, "current": true, … }`. It is per user and needs no admin rights: on Windows a value in the user's own Run key, on macOS a LaunchAgent in `~/Library/LaunchAgents`. Tell the user it is there and that `grokbot-dispatcher watch --login off` removes it; if they don't want it, run that. Run `--login on` again after moving the install or Node (`watch --status` then shows `"current": false`). On Linux it fails with `login-start-unsupported`: tell the user to add `grokbot-dispatcher watch` to their own login items if they want it.
+
 2. Launch a tiny test thread or session, on whichever backend the user chose.
 
    **T3 Code:** run `projects --bot <bot-id>` and ask the user which project to use for a quick read-only test, or offer to register the clone itself (`grokbot-dispatcher project add --bot <bot-id> --path <install-path>`). Ask which T3 account (instance) and a cheap model to use, offering T3's default from `~/.t3/userdata/settings.json`. Then:

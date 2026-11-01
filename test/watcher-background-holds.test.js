@@ -288,10 +288,10 @@ describe("watcher: completed wake held for background work", () => {
     await tick(10 * MIN + 100);
     await tick(MIN);
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
-    // A day later (the idle reminder replaces the record), a pull-request update starts r2.
+    // A day later (no idle reminder: the bot has r1's end), a pull-request update starts r2.
     await tick(25 * 60 * MIN);
     await show(shell({ pendingBackgroundTasks: [PR_WATCH] }));
-    assert.equal(posts.at(-1).status, "idle-unsettled");
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
     await show(running("r2"));
     await show(shell({ latestRunId: "r2", latestRunStartedAt: at(26 * 60 * MIN), latestRunCompletedAt: at(26 * 60 * MIN + MIN) }));
     await tick(MIN);

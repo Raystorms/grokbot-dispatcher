@@ -125,6 +125,15 @@ function launchSession(url) {
   recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, name: "CoreBot-fix-tests", worktree: "/Users/me/wt/fix", branch: "fix/tests", startedAt: T0 });
 }
 
+/**
+ * The real clock, set back to just after the sessions' made-up events (T0 and the minutes after it): the watcher sees
+ * their turns as just ended, whatever today's date (a day on, the idle reminder would stand in for them).
+ */
+function sessionClock() {
+  const start = Date.now();
+  return () => Date.parse(T0) + 15 * 60_000 + (Date.now() - start);
+}
+
 function openLane(backend) {
   const worker = openWorker({ backend });
   const logs = [];
@@ -143,6 +152,7 @@ function openLane(backend) {
     excludePids: () => [process.pid],
     // The core's re-checks (a stall window, minutes away) must not hold the test process open.
     later: (ms, fn) => setTimeout(fn, ms).unref(),
+    now: sessionClock(),
   });
   /** A few of the stream's ticks: drain the hook inbox, the sessions into the core, evaluate. */
   const poll = async () => {

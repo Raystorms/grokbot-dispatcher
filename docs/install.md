@@ -57,6 +57,14 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
 
 4. Give the bot the skill in [`skills/grokbot-dispatcher/SKILL.md`](../skills/grokbot-dispatcher/SKILL.md), with `<install-path>` replaced by your clone's folder.
 
+5. On Windows or macOS, have the watcher (and its tray icon) start when you log in, so wakes keep coming after a reboot:
+
+   ```powershell
+   grokbot-dispatcher watch --login on
+   ```
+
+   It is per user and needs no admin rights (a value in your Run key on Windows, a LaunchAgent on macOS); `grokbot-dispatcher watch --login off` removes it. See [`watch --login`](reference.md#watch---status----stop----restart---dry-run--wake-bots-when-their-threads-settle).
+
 ## Where things are kept
 
 The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKBOT_DISPATCHER_HOME`). Details are in [Install details](reference.md#install-details) in the reference.
@@ -68,7 +76,7 @@ Run `git pull` in the clone, or click **Update** in the tray icon's menu (Window
 ## Check it works
 
 ```powershell
-grokbot-dispatcher watch --status     # "running": true
+grokbot-dispatcher watch --status     # "running": true, and "loginStart": { "on": true, … }
 grokbot-dispatcher sessions           # every thread or session your bots run
 grokbot-dispatcher setup ui --open    # the local setup page, in your browser
 ```
