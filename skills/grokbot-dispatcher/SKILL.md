@@ -22,7 +22,7 @@ cd <install-path>; .\grokbot-dispatcher.cmd <command> ...
 
 Run every grokbot-dispatcher command yourself, in the same turn, as one Shell call on that computer (write the prompt file and launch in the same call). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake for one short command. Report to the user in that same turn, and never end a turn with leftover plain text.
 
-If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user keeps it updated (the tray's **Update**).
+If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user keeps it updated (**Update** in the tray, or on the setup page's Config tab, which on Linux replaces the tray).
 
 ## Who you are: `--bot <agent id>`
 
