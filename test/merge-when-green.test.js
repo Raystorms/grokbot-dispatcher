@@ -251,16 +251,15 @@ describe("merge-when-green", () => {
     });
   });
 
-  it("is idempotent: a second call updates the waiting merge (re-pinning a new head), another bot is refused, and --cancel drops it", async () => {
+  it("is idempotent for the same head: a second call updates the waiting merge, another bot is refused, and --cancel drops it", async () => {
     const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
     await w.in(async () => {
       await w.queue();
-      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
       const again = await w.queue({ method: "squash" });
-      assert.deepEqual([again.updated, again.repinned], [true, { from: HEAD, to: NEW_HEAD }]);
+      assert.deepEqual([again.queued, again.updated, again.repinned], [true, true, undefined]);
       const all = readPendingMerges();
       assert.equal(Object.keys(all).length, 1);
-      assert.deepEqual([all[`${REPO}#7`].method, all[`${REPO}#7`].headSha], ["squash", NEW_HEAD]);
+      assert.deepEqual([all[`${REPO}#7`].method, all[`${REPO}#7`].headSha], ["squash", HEAD]);
 
       const other = await refusal(() => mergeWhenGreen({ values: { bot: "GuideBot", pr: "7", repo: REPO }, flags: {}, lists: {} }, "merge-when-green", w.deps));
       assert.equal(other.code, "merge-already-pending");
@@ -270,6 +269,41 @@ describe("merge-when-green", () => {
       assert.deepEqual(readPendingMerges(), {});
       await w.watcher().pass();
       assert.equal(w.wakes.length, 0);
+    });
+  });
+
+  it("a second call after the head moved is refused (head-moved), leaves the queued merge untouched, and that merge still ends in the head-moved wake", async () => {
+    const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue({ timeout: "60" });
+      const before = readPendingMerges();
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      const moved = await refusal(() => w.queue({ method: "squash", timeout: "600" }));
+      assert.equal(moved.code, "head-moved");
+      assert.deepEqual([moved.details.pinnedSha, moved.details.headSha], [HEAD, NEW_HEAD]);
+      assert.match(moved.message, /--repin/);
+      assert.match(moved.message, new RegExp(`${HEAD.slice(0, 12)}.*${NEW_HEAD.slice(0, 12)}`));
+      assert.deepEqual(readPendingMerges(), before, "nothing changed: not the pin, the method or the timeout");
+
+      w.gh.state.checks = [check("build", "pass")];
+      await w.watcher().pass();
+      assert.equal(w.gh.count("pr", "merge"), 0, "the new head is never merged without --repin");
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.headSha, w.wakes[0].merge.headNow], ["head-moved", HEAD, NEW_HEAD]);
+    });
+  });
+
+  it("--repin replaces the pin with the new head, which is then merged", async () => {
+    const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      const out = await w.queue({}, { repin: true });
+      assert.deepEqual([out.updated, out.repinned, out.pending.headSha], [true, { from: HEAD, to: NEW_HEAD }, NEW_HEAD]);
+      w.gh.state.checks = [check("build", "pass")];
+      await w.watcher().pass();
+      assert.deepEqual(w.gh.calls.find((c) => c[0] === "pr" && c[1] === "merge").slice(-2), ["--match-head-commit", NEW_HEAD]);
+      assert.equal(w.wakes[0].merge.outcome, "merged");
     });
   });
 
@@ -435,7 +469,7 @@ describe("merge-when-green", () => {
 
       // A new head: its first failure gets the re-run asked for.
       w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
-      await w.queue({}, { "rerun-failed-once": true });
+      await w.queue({}, { "rerun-failed-once": true, repin: true });
       w.tick(MIN);
       w.gh.state.checks = failing(new Date(Date.parse("2026-11-03T09:01:30Z")).toISOString());
       await watcher.pass();
@@ -456,7 +490,7 @@ describe("merge-when-green", () => {
       // A fix is pushed and the merge queued again; its CI hasn't shown up yet.
       w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
       w.gh.state.checks = [];
-      await w.queue();
+      await w.queue({}, { repin: true });
       await watcher.pass();
       assert.equal(w.gh.count("pr", "merge"), 0, "no checks yet on the new head: waited for");
       w.tick(6 * MIN);

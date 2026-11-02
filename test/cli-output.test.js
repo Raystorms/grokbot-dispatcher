@@ -65,6 +65,7 @@ describe("failure codes", () => {
       "codex-unreachable",
       "codex-unsupported-platform",
       "gate-failed",
+      "head-moved",
       "hook-inbox-full",
       "login-start-failed",
       "login-start-unsupported",
