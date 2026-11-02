@@ -185,6 +185,28 @@ describe("the page's watcher controls, against a stand-in watcher", () => {
     assert.equal(existsSync(deps.pidFile), false);
   });
 
+  it("Update restarts a watcher a thread command started while it fetched (it was stopped when Update began)", async () => {
+    let lazyPid = null;
+    const control = createWatcherControl({
+      ...deps,
+      // A lazy start by a thread command lands while Update is fetching.
+      updateInstall: async (opts, d) => {
+        lazyPid = launchStandIn(deps.pidFile);
+        deps.spawned.push({ pid: lazyPid });
+        await waitUntil(() => readPidFile(deps)?.pid === lazyPid);
+        const { updateInstall } = await import("../lib/watcher/self-update.js");
+        return updateInstall(opts, d);
+      },
+    });
+    const landed = landOnMain(r);
+    const out = await control.run({ action: "update" });
+    assert.equal(out.state, "updated", out.message);
+    assert.equal(out.to, landed);
+    assert.equal(out.restarted?.oldPid, lazyPid, "the watcher started meanwhile was restarted, not reported as stopped");
+    assert.ok(await waitUntil(() => !isPidAlive(lazyPid)), "the old-code watcher exited");
+    assert.equal(readPidFile(deps).pid, out.restarted.newPid);
+  });
+
   it("the status reads local refs only; Check for updates fetches, and then says what Update would get", async () => {
     const control = createWatcherControl(deps);
     // Pushed from another clone (the bot worktree shares the install's refs): the install learns of it only by a fetch.
