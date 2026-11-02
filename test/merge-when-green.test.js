@@ -8,10 +8,10 @@ import path from "node:path";
 import { OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { makeRepos } from "./repo-helpers.js";
+import { gitIn, makeRepos } from "./repo-helpers.js";
 import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
-import { MAX_WAKE_TRIES, readPendingMerges } from "../lib/repo/merge-queue.js";
+import { BLOCKED_GRACE_MS, MAX_WAKE_TRIES, readPendingMerges } from "../lib/repo/merge-queue.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { wakeHints } from "../lib/wake/hints.js";
@@ -89,7 +89,9 @@ describe("merge-when-green", () => {
   it("pins the head and returns at once; the watcher waits for the required checks, merges that head, settles, syncs and wakes once", async () => {
     const w = world({ ci: { checks: [check("build", "pending"), check("lint", "fail", { job: 201 })], required: ["build"] } });
     await w.in(async () => {
-      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", branch: "feature" });
+      // Linked to the PR; another thread on a branch of the same name, in no known checkout, isn't the PR's.
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", branch: "feature", prUrls: [pr().url] });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", branch: "feature" });
       const out = await w.queue({}, {}, { sync: [w.home] });
       assert.equal(out.ok, true);
       assert.equal(out.queued, true);
@@ -351,6 +353,90 @@ describe("merge-when-green", () => {
       upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
       const out = await mergeWhenGreen({ values: { bot: BOT, pr: "7", "repo-path": r.app }, flags: {}, lists: {} }, "merge-when-green", w.deps);
       assert.deepEqual(out.pending.threads, [OTHER_THREAD_ID]);
+    });
+  });
+
+  it("with only --repo, a thread on a branch of the same name in another repository is not the PR's (review fix)", async () => {
+    const r = makeRepos();
+    const other = makeRepos();
+    gitIn(r.app, "remote", "set-url", "origin", `https://github.com/${REPO}.git`);
+    gitIn(other.app, "remote", "set-url", "origin", "https://github.com/example/other.git");
+    const w = world({ home: r.home, ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: other.wt, branch: "feature" });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      const out = await w.queue();
+      assert.deepEqual(out.pending.threads, [OTHER_THREAD_ID]);
+    });
+  });
+
+  it("a merge cancelled and queued again gets a revision the old one never had, so a pass about the old one can't claim it (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      // The revision is what the watcher's compare-and-set checks: read through the module's reader.
+      const first = readPendingMerges()[`${REPO}#7`].rev;
+      await mergeWhenGreen({ values: { bot: BOT, pr: "7" }, flags: { cancel: true }, lists: {} }, "merge-when-green", w.deps);
+      await w.queue();
+      assert.ok(readPendingMerges()[`${REPO}#7`].rev > first);
+    });
+  });
+
+  it("waits while GitHub says BLOCKED with the checks green, merges once it clears, and reports not-mergeable after the grace (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: [], pr: pr({ mergeStateStatus: "BLOCKED" }) } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 0);
+      w.tick(5 * MIN);
+      w.gh.state.pr = pr({ mergeStateStatus: "CLEAN" });
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 1);
+      assert.equal(w.wakes[0].merge.outcome, "merged");
+    });
+    const v = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BLOCKED" }) } });
+    await v.in(async () => {
+      await v.queue();
+      const watcher = v.watcher();
+      await watcher.pass();
+      v.tick(BLOCKED_GRACE_MS);
+      await watcher.pass();
+      assert.equal(v.gh.count("pr", "merge"), 0);
+      assert.deepEqual([v.wakes[0].merge.reason, v.wakes[0].merge.mergeStateStatus], ["not-mergeable", "BLOCKED"]);
+    });
+  });
+
+  it("a re-run used on one head is offered again after the merge is re-queued on a new head, and kept when the merge is updated mid-re-run (review fix)", async () => {
+    const failing = (completedAt) => [check("Seedcheck", "fail", { run: 900, job: 901, extra: { completedAt } })];
+    const w = world({ ci: { checks: failing("2026-11-03T08:59:00Z"), required: ["Seedcheck"] } });
+    await w.in(async () => {
+      await w.queue({}, { "rerun-failed-once": true });
+      // The bot updates the queued merge (same head) while the watcher is starting the re-run.
+      const realRun = w.gh.run;
+      let requeued = false;
+      w.deps.run = async (cmd, args, opts) => {
+        if (!requeued && args[0] === "run" && args[1] === "rerun") {
+          requeued = true;
+          await w.queue({}, { "rerun-failed-once": true });
+        }
+        return realRun(cmd, args, opts);
+      };
+      const watcher = w.watcher();
+      await watcher.pass();
+      assert.equal(w.gh.count("run", "rerun"), 1);
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.gh.count("run", "rerun"), 1, "the re-run was recorded: not started again");
+
+      // A new head: its first failure gets the re-run asked for.
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      await w.queue({}, { "rerun-failed-once": true });
+      w.tick(MIN);
+      w.gh.state.checks = failing(new Date(Date.parse("2026-11-03T09:01:30Z")).toISOString());
+      await watcher.pass();
+      assert.equal(w.gh.count("run", "rerun"), 2);
+      assert.equal(w.wakes.length, 0);
     });
   });
 });
