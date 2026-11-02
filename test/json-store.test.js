@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -63,6 +63,9 @@ describe("json store", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-store-"));
     const file = path.join(dir, "noop.json");
     writeJsonAtomic(file, { a: 1 });
+    // Set the file's time well back: two writes in one tick of a coarse kernel clock (Linux) have the same mtime.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(file, old, old);
     const before = statSync(file).mtimeMs;
     updateJsonFile(file, () => {});
     assert.equal(statSync(file).mtimeMs, before, "mtime unchanged when data unchanged");
@@ -84,7 +87,6 @@ describe("json store", () => {
     writeFileSync(`${file}.lock`, "", "utf8");
     assert.throws(() => withFileLock(file, () => 1, { lockWaitMs: 50 }), /locked by another grokbot-dispatcher process/);
     // An old lock (mtime past LOCK_STALE_MS) is taken over.
-    const { utimesSync } = process.getBuiltinModule("node:fs");
     const old = new Date(Date.now() - 60_000);
     utimesSync(`${file}.lock`, old, old);
     assert.equal(withFileLock(file, () => 2, { lockWaitMs: 50 }), 2);
@@ -95,7 +97,6 @@ describe("json store", () => {
     const file = path.join(dir, "empty-lock.json");
     writeFileSync(`${file}.lock`, "", "utf8");
     // Back-date the mtime so it looks like it has been sitting there.
-    const { utimesSync } = process.getBuiltinModule("node:fs");
     const stale = new Date(Date.now() - 2_000);
     utimesSync(`${file}.lock`, stale, stale);
     // Should break the empty stale lock and succeed.

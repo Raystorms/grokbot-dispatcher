@@ -207,11 +207,60 @@ describe("gate's parts", () => {
     try {
       await new Promise((resolve) => child.once("spawn", resolve));
       const found = await processesInside(r.wt);
+      // On Linux the scan needs neither lsof nor anything else that may be missing: it must see the child, not shrug.
+      if (process.platform === "linux") assert.ok(found, "the scan can tell on Linux");
       assert.ok(found === null || found.some((p) => p.pid === child.pid), JSON.stringify(found));
     } finally {
       child.kill();
       await new Promise((resolve) => child.once("exit", resolve));
     }
+  });
+
+  describe("without a process table it can't tell, rather than finding nothing", () => {
+    const wt = "/Users/me/app-wt-CoreBot-1";
+    const ps = async () => ({ stdout: ` 1 0 /sbin/init\n 50 1 node server.js\n 51 1 sleep 100\n` });
+    const fakeProc = (links) => ({
+      readdir: async () => ["1", "50", "51", "self", "cpuinfo"],
+      readlink: async (p) => {
+        const v = links[p.split("/")[2]];
+        if (!v) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        return v;
+      },
+    });
+
+    it("a cwd table that can't be built is null, not an empty one that puts every process outside", async () => {
+      assert.equal(await processesInside(wt, { exec: ps, platform: "darwin", cwdTable: async () => null }), null);
+      const lsofMissing = async (cmd) => {
+        if (cmd === "lsof") throw Object.assign(new Error("spawn lsof ENOENT"), { code: "ENOENT" });
+        return ps();
+      };
+      assert.equal(await processesInside(wt, { exec: lsofMissing, platform: "darwin" }), null);
+    });
+
+    it("on Linux a process is found from a fake /proc, with lsof never asked for", async () => {
+      const exec = async (cmd) => {
+        assert.equal(cmd, "ps", "no lsof on Linux");
+        return ps();
+      };
+      const found = await processesInside(wt, { exec, platform: "linux", pid: 999, procFs: fakeProc({ 1: "/", 50: `${wt}/web`, 51: "/tmp" }) });
+      assert.deepEqual(found.map((p) => [p.pid, p.orphan]), [[50, true]]);
+    });
+
+    it("on Linux an unreadable /proc is null, whether it can't be listed or no link in it can be read", async () => {
+      const exec = async () => ps();
+      const unlisted = { readdir: async () => { throw new Error("ENOENT"); }, readlink: async () => "/" };
+      assert.equal(await processesInside(wt, { exec, platform: "linux", procFs: unlisted }), null);
+      assert.equal(await processesInside(wt, { exec, platform: "linux", procFs: fakeProc({}) }), null);
+    });
+
+    it("the gate then skips its leftovers check as unknown", async () => {
+      const r = makeRepos();
+      const { run } = fakeGh(prFields(r.head));
+      const blind = await runGate({ pr: 7, repoPath: r.wt }, { ...quick, run, scan: async () => null });
+      const left = blind.checks.find((c) => c.name === "leftovers");
+      assert.equal(left.status, "skip");
+      assert.match(left.detail, /process table could not be read/);
+    });
   });
 
   it("runs a command that can't start, or doesn't end, without throwing", async () => {

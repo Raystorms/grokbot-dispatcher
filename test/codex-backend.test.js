@@ -1496,8 +1496,9 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
-  it("a gone session is marked only once its end is in the inbox; a failed write is tried again", async () => {
-    if (process.platform === "win32") return;
+  // The inbox is made unwritable with chmod, which Windows ignores and root (a container's default user) overrides.
+  const modeIgnored = (process.platform === "win32" && "chmod does not lock a folder on Windows") || (process.getuid?.() === 0 && "root ignores a folder's mode");
+  it("a gone session is marked only once its end is in the inbox; a failed write is tried again", { skip: modeIgnored }, async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
         const session = codexUuid(25);
