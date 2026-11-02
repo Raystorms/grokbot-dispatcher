@@ -177,7 +177,7 @@ describe("worktree signals (lib/worktree/signals.js)", () => {
 
   it("a clean worktree costs one git status: no process scan", async () => {
     const { exec, calls } = fakeExec();
-    const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: sharedCall(() => readCwdTable({ exec })) });
+    const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: sharedCall(() => readCwdTable({ exec, platform: "darwin" })) });
     for (const id of ids(100)) assert.deepEqual(await signals({ worktreePath: WT(id) }), { dirty: false, processes: [] });
     assert.deepEqual(calls, { git: 100, lsof: 0, ps: 0 });
   });
@@ -186,7 +186,7 @@ describe("worktree signals (lib/worktree/signals.js)", () => {
     const all = ids(100);
     const { exec, calls } = fakeExec({ dirty: new Set(all.map(WT)), procs: new Map([[42, WT("th_7")], [43, `${WT("th_9")}/sub`]]) });
     let now = 0;
-    const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: sharedCall(() => readCwdTable({ exec }), { now: () => now }) });
+    const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: sharedCall(() => readCwdTable({ exec, platform: "darwin" }), { now: () => now }) });
     const out = await Promise.all(all.map((id) => signals({ worktreePath: WT(id) })));
     assert.deepEqual(calls, { git: 100, lsof: 1, ps: 2 });
     assert.equal(out[6].processes[0].pid, 42);
@@ -202,18 +202,18 @@ describe("worktree signals (lib/worktree/signals.js)", () => {
       if (cmd === "lsof") throw new Error("lsof timed out");
       return lsofFails.exec(cmd, args);
     };
-    assert.equal(await createWorktreeSignals({ exec: failing, platform: "darwin", cwdTable: () => readCwdTable({ exec: failing }) })({ worktreePath: WT("th_1") }), null);
+    assert.equal(await createWorktreeSignals({ exec: failing, platform: "darwin", cwdTable: () => readCwdTable({ exec: failing, platform: "darwin" }) })({ worktreePath: WT("th_1") }), null);
     const psFails = fakeExec({ dirty: new Set([WT("th_1")]), procs: new Map([[42, WT("th_1")]]) });
     const noPs = async (cmd, args) => {
       if (cmd === "ps") throw new Error("ps failed");
       return psFails.exec(cmd, args);
     };
-    assert.equal(await createWorktreeSignals({ exec: noPs, platform: "darwin", cwdTable: () => readCwdTable({ exec: noPs }) })({ worktreePath: WT("th_1") }), null);
+    assert.equal(await createWorktreeSignals({ exec: noPs, platform: "darwin", cwdTable: () => readCwdTable({ exec: noPs, platform: "darwin" }) })({ worktreePath: WT("th_1") }), null);
   });
 
   it("the backend's own processes are filtered out", async () => {
     const { exec } = fakeExec({ dirty: new Set([WT("th_1")]), procs: new Map([[42, WT("th_1")], [43, WT("th_1")]]) });
-    const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: () => readCwdTable({ exec }), filter: async (ps) => ps.filter((p) => p.pid !== 42) });
+    const signals = createWorktreeSignals({ exec, platform: "darwin", cwdTable: () => readCwdTable({ exec, platform: "darwin" }), filter: async (ps) => ps.filter((p) => p.pid !== 42) });
     assert.deepEqual((await signals({ worktreePath: WT("th_1") })).processes.map((p) => p.pid), [43]);
   });
 
