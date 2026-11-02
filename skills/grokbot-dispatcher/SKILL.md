@@ -100,6 +100,12 @@ If the computer can't be reached on a wake, save the thread id and status to you
 - **`limit`**, **`paused-low-usage`**: see Usage limits.
 - **`auth-failing`** (no thread): the shared T3 key couldn't be renewed or T3 refuses it, so no other wake can come. Run `auth --renew`; if it fails again, tell the user what it says (often npx, the network or T3 not running). Commands failing with `auth-renew-failed` or `auth-required` get the same fix. On `claude` or `codex`, `auth-required` means the user isn't signed in to that CLI: ask them to run `claude` (`/login`) or `codex login` themselves.
 - **`user-stepped-in`**: see Taking over.
+- **`merge-result`** (from `merge-when-green`): `merge.outcome` `merged` means done: tell the user, then start the next task (`next`). `not-merged` says why in `merge.reason` (`checks-failed` with each failed check's `logExcerpt` and `onBase` flaky hint, `head-moved`, `conflict`, `timeout`, …): fix it with a `send` to the thread (`threadId`), or ask the user.
+
+### A PR wake in 1-2 steps
+
+1. `pr-status --pr <n> --repo-path <repo path> --bot <agent id>`: checks (required or not), each failure's log excerpt and whether it also fails on the base branch (`onBase.hint`), mergeability, and the thread by its full id (`headMatches` false: the PR and the thread's branch differ). Don't run `gh` yourself. Report to the user and ask for the go.
+2. After the go: `merge-when-green --bot <agent id> --pr <n> --repo-path <repo path> [--sync <checkout>]` and end your turn. Never call it before the user approved the merge (unless they said you may merge on that repo yourself).
 
 ## Follow-ups
 
@@ -120,7 +126,7 @@ On `claude` and `codex` sessions, while the user has the session `send`, `compac
 ## Settling and reactivating
 
 - `doctor` says whether each backend (T3 Code, Claude Code, Codex) is ready, not installed, needs login or unreachable, with how to fix it: run it when a launch or the watcher fails for a reason you can't see, and pass the hint on.
-- When work is done, `settle --bot <agent id> --thread <id>` any thread with no PR (reviews, questions, research). T3 settles a thread itself when its PR merges, and `merge` settles the owning thread. A settled thread releases its worktree for reuse and is no longer tracked or polled, but it is **kept**. A thread T3 has already deleted or archived is done too: `settle` (and `archive`) succeed with `alreadyDeleted: true` or `alreadyArchived: true` and nothing is unarchived.
+- When work is done, `settle --bot <agent id> --thread <id>` any thread with no PR (reviews, questions, research). T3 settles a thread itself when its PR merges, and `merge` and `merge-when-green` settle the owning thread. A settled thread releases its worktree for reuse and is no longer tracked or polled, but it is **kept**. A thread T3 has already deleted or archived is done too: `settle` (and `archive`) succeed with `alreadyDeleted: true` or `alreadyArchived: true` and nothing is unarchived.
 - To reuse a settled thread, just `send` into it (it unsettles itself), or `unsettle` it explicitly; `unarchive` for an archived one (on `codex`, `unsettle`; `unsettle` of an archived T3 thread fails with `thread-archived` until you `unarchive` it). Find it with `store --search`, then reuse it instead of launching a new thread when the context is still relevant.
 - Unsettled threads keep their worktree, even when idle.
 - On `claude` and `codex`, `stop` also counts as done: it archives the session, and the watcher sets it aside until you `send` into it again. On `codex`, `settle` also archives the thread in the ChatGPT app and `unsettle` (or a `send`) unarchives it; when the archive has to wait (a turn running, the thread open in the app, Codex out of reach) the output's `app.pending` says so and the watcher does it later. `session-archived` means the thread is archived in the app: `unsettle` it first. `archive`, `unarchive`, `rename`, `fork`, `auto-resume`, `projects` and `project add` fail with `unsupported-capability` there. On `claude`, `settle` also has the watcher turn the session's Remote Control off once it is idle (the output's `remoteControl`: `pending`, then `off`, or `failed` with how the user can do it by hand); don't do it yourself, and never type into a session to do it.
@@ -141,6 +147,8 @@ On `claude` and `codex` sessions, while the user has the session `send`, `compac
 
 When a thread's context is too long, its direction changed, or it should continue on another model, start a new thread on the same branch and worktree instead of forking:
 
+For the usual case, the next task on the same worktree and branch (or `--branch <new>` for a new one), one call settles the finished thread and launches the next one with its project, instance and model: `next --bot <agent id> --thread <finished id> --title <text> --prompt-file <path>`. Step by step:
+
 1. Ask the old thread (when it is idle) to commit and push its work and end with a handoff: what is done, what was decided, what is left, how to run the tests. Its wake carries that message whole.
 2. Check the branch state, and that the old thread is idle (`read`; `interrupt` it if the user wants it cut short).
 3. `settle` the old thread (on `claude` and `codex`, `stop` it) so it no longer holds the worktree.
@@ -153,8 +161,9 @@ Threads never merge their own PR (`merge` refuses inside a dispatched thread wit
 
 - `gate --pr <n> [--repo-path <repo path>] [--test-timeout <min>]` is read only: the PR's head is pushed and is what's checked out, it has the base's latest, the tree is clean, the repo's privacy scan passes, the full test run passes, no test process is left behind, and GitHub says it is mergeable. A thread can run it on its own PR before saying it is done. A failure is `gate-failed`, with each check.
 - `merge --bot <agent id> --pr <n> [--method merge|squash|rebase] [--repo-path <repo path>] [--sync <checkout>]... [--restart-watcher] [--test-timeout <min>]` runs the gate (refusing on any failure), merges exactly the gated head (`--method`; left out, the user's setting from the setup page, else a merge commit; a method the repository has turned off fails with `merge-method-not-allowed` naming the ones it allows: tell the user, or pass one of those if they said so), settles the thread that owned the branch (its worktree is kept) and fast-forwards each `--sync` checkout. Use `--restart-watcher` only when the PR changed grokbot-dispatcher itself. Report the `summary`, `mergeCommit` and the gate's test counts. Skim the merged diff yourself where you merged without asking.
+- `merge-when-green --bot <agent id> --pr <n> [--repo-path <repo path> | --repo <owner/name>] [--method merge|squash|rebase] [--sync <checkout>]... [--rerun-failed-once] [--timeout <min>]` is for repos whose checks run on GitHub (slow or flaky CI): only after the user's go. It pins the PR's head and returns at once; the watcher waits for the required checks, merges exactly that head, settles the thread, syncs and wakes you once (`merge-result`). With `--rerun-failed-once` it re-runs failed jobs once before giving up (for checks known to be flaky). Calling it again updates the queued merge; `merge-when-green --cancel --bot <agent id> --pr <n>` drops it. Same method rules and in-thread refusal as `merge`.
 - `sync --repo-path <checkout> [--branch <name>] [--restart-watcher]` alone fast-forwards a checkout to origin. It refuses when the tree is dirty (`sync-dirty`), the branch diverged (`sync-diverged`), or a thread that isn't settled holds the checkout (`sync-held`). With T3 not running at all, its threads can't be mid-turn, so they don't hold the checkout (the output's `warnings` says so); T3 running but not answering still counts them.
-- None of these delete a branch or a worktree; cleanup is the user's. `gate` and `merge` need `git` and the GitHub CLI, signed in.
+- None of these delete a branch or a worktree; cleanup is the user's. `gate`, `merge`, `pr-status` and `merge-when-green` need `git` and the GitHub CLI, signed in.
 
 ## Safety and limits
 
