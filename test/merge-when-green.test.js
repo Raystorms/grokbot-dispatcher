@@ -499,6 +499,59 @@ describe("merge-when-green", () => {
       assert.match(v.wakes[0].next, /^merge-unknown/);
     });
   });
+
+  it("a gh pr merge that fails after GitHub merged it is reported merged, and settles and syncs (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "feature", prUrls: [pr().url] });
+      await w.queue({}, {}, { sync: [w.home] });
+      const realRun = w.gh.run;
+      // gh times out after GitHub took the merge.
+      w.deps.run = async (cmd, args, opts) => {
+        const r = await realRun(cmd, args, opts);
+        return args[0] === "pr" && args[1] === "merge" ? { ...r, code: null, timedOut: true } : r;
+      };
+      await w.watcher().pass();
+      assert.equal(w.wakes[0].merge.outcome, "merged");
+      assert.deepEqual(w.settled, [THREAD_ID]);
+      assert.deepEqual(w.synced, [w.home]);
+    });
+  });
+
+  it("a merge stopped mid-way whose PR GitHub can't be read gives up at the timeout and tells the bot (review fix)", async () => {
+    const v = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await v.in(async () => {
+      await v.queue({ timeout: "30" });
+      const realRun = v.gh.run;
+      v.deps.run = async (cmd, args, opts) => (args[0] === "pr" && args[1] === "merge" ? new Promise(() => {}) : realRun(cmd, args, opts));
+      v.watcher().pass();
+      for (let i = 0; i < 200 && readPendingMerges()[`${REPO}#7`]?.stage !== "merging"; i++) await new Promise((r) => setTimeout(r, 5));
+      v.deps.run = async (cmd, args, opts) => (cmd === "gh" ? { code: 1, stdout: "", stderr: "HTTP 401", timedOut: false, ms: 1 } : realRun(cmd, args, opts));
+      const watcher = v.watcher();
+      await watcher.pass();
+      assert.equal(v.wakes.length, 0, "tried again until the timeout");
+      v.tick(31 * MIN);
+      await watcher.pass();
+      assert.equal(v.wakes.length, 1);
+      assert.equal(v.wakes[0].merge.outcome, "unknown");
+    });
+  });
+
+  it("a BLOCKED spell is over while GitHub works out mergeability, so a later one gets its whole grace (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BLOCKED" }) } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.pr = pr({ mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" });
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(20 * MIN);
+      w.gh.state.pr = pr({ mergeStateStatus: "BLOCKED" });
+      await watcher.pass();
+      assert.equal(w.wakes.length, 0);
+    });
+  });
 });
 
 describe("merge-result wake hints", () => {

@@ -64,7 +64,11 @@ export function fakeCi(initial = {}) {
       const url = args[1];
       if (/\/commits\?sha=/.test(url)) return ok(Object.keys(state.base).map((sha) => ({ sha })));
       const m = /\/commits\/([0-9a-f]+)\/check-runs/.exec(url);
-      if (m) return ok({ check_runs: (state.base[m[1]] ?? []).map((r) => ({ status: "completed", ...r })) });
+      if (m) {
+        const runs = (state.base[m[1]] ?? []).map((r) => ({ status: "completed", output: { text: "x".repeat(1000) }, ...r }));
+        // `--jq` keeps only what it projects, as gh does.
+        return ok(args.includes("--jq") ? runs.map(({ name, status, conclusion }) => ({ name, status, conclusion })) : { check_runs: runs });
+      }
       return no(`unexpected api ${url}`);
     }
     if (a === "pr" && b === "merge") {

@@ -35,6 +35,7 @@ describe("pr-status", () => {
       assert.equal(failed.logExcerpt, "assertion failed: seed 42");
       assert.deepEqual([failed.onBase.runs, failed.onBase.passed, failed.onBase.flaky], [2, 2, false]);
       assert.match(failed.onBase.hint, /likely this PR/);
+      assert.ok(gh.calls.filter((c) => /check-runs/.test(c[1] ?? "")).every((c) => c.includes("--jq")), "only the fields it needs: a full answer can outgrow the output kept (review fix)");
       assert.equal(out.thread.threadId, THREAD_ID, "the full id");
       assert.equal(out.thread.reportedCommit, r.head);
       assert.equal(out.thread.headMatches, true);
