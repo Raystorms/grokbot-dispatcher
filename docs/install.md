@@ -71,7 +71,7 @@ The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKB
 
 ## Update
 
-Run `git pull` in the clone, or click **Update** in the tray icon's menu (Windows and macOS), which fast-forwards from origin's `main` and restarts the watcher on the new code.
+Run `git pull` in the clone, or click **Update** in the tray icon's menu (Windows and macOS) or on the setup page's Config tab (`grokbot-dispatcher setup ui --open`; on Linux, which has no tray, that is the place), which fast-forwards from origin's `main` and restarts the watcher on the new code.
 
 ## Check it works
 

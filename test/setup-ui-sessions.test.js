@@ -34,7 +34,7 @@ describe("gatherStatus: the Remote Control setting", () => {
 
   it("has no thread list: the tabs read GET /api/threads, so a status poll asks no backend for its threads", async () => {
     const out = await makeActions().gatherStatus();
-    assert.deepEqual(Object.keys(out).sort(), ["backends", "bots", "claudeRemoteControl", "mergeMethod", "selected", "watcher"]);
+    assert.deepEqual(Object.keys(out).sort(), ["backends", "bots", "claudeRemoteControl", "mergeMethod", "selected", "watcher", "watcherControl"]);
   });
 
   it("claudeRemoteControl reflects settings.json, off by default", async () => {

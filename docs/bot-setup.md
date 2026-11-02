@@ -184,7 +184,7 @@ grokbot-dispatcher notify list
    grokbot-dispatcher watch --status
    ```
 
-   Expect `"running": true`. If not, run `grokbot-dispatcher watch` (it starts the watcher and prints the same status). On Windows and macOS a small tray (menu bar) icon appears while the watcher runs; tell the user it is normal, and that its menu opens the setup page or stops the watcher. There is none on Linux.
+   Expect `"running": true`. If not, run `grokbot-dispatcher watch` (it starts the watcher and prints the same status). On Windows and macOS a small tray (menu bar) icon appears while the watcher runs; tell the user it is normal, and that its menu opens the setup page or stops the watcher. There is none on Linux: there the setup page's Config tab (`setup ui --open`) has the watcher's Start, Stop and Update buttons instead.
 
    On Windows and macOS, make the watcher (and its tray) start when the user logs in, so wakes keep coming after a reboot:
 
