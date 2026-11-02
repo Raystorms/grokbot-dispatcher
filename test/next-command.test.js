@@ -18,6 +18,7 @@ function fakes({ launchError } = {}) {
     deps: {
       resolveThread: async (raw) => ({ threadId: THREAD_ID.endsWith(raw) || THREAD_ID === raw ? THREAD_ID : raw }),
       getThread: (id) => (id === THREAD_ID ? record : null),
+      selectedBackend: "t3",
       organizeThread: async ({ thread, action }) => {
         order.push(`${action} ${thread}`);
         return { threadId: thread, action };
@@ -60,6 +61,17 @@ describe("next", () => {
     const f = fakes({ launchError: "T3 rejected launch" });
     await assert.rejects(() => next({ values: values(), flags: {}, lists: {} }, "next", f.deps), /T3 rejected launch/);
     assert.deepEqual(f.order, ["launch"]);
+  });
+
+  it("doesn't reuse another backend's project, instance or model, and needs --branch for a thread with no recorded one (review fix)", async () => {
+    const f = fakes();
+    f.deps.getThread = (id) => (id === THREAD_ID ? { ...record, backend: "codex" } : null);
+    const out = await next({ values: values(), flags: {}, lists: {} }, "next", f.deps);
+    const l = f.launches[0];
+    assert.deepEqual([l.values.project, l.values.instance, l.values.model], [undefined, undefined, undefined]);
+    assert.match(out.warnings.join(" "), /ran on the codex backend/);
+    f.deps.getThread = (id) => (id === THREAD_ID ? { ...record, branch: undefined } : null);
+    await assert.rejects(() => next({ values: values(), flags: {}, lists: {} }, "next", f.deps), /no recorded branch/);
   });
 
   it("keeps a workspace flag of its own, and refuses another bot's thread or a missing prompt", async () => {

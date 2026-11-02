@@ -61,7 +61,7 @@ describe("pr-status", () => {
     await withHome(r.home, async () => {
       const out = await prStatus({ values: { pr: "#7", repo: REPO } }, "pr-status", { run: gh.run, cwd: r.root });
       assert.deepEqual(out.checks, []);
-      assert.equal(out.green, false);
+      assert.deepEqual([out.green, out.noChecks], [null, true], "nothing to be green or red");
       assert.equal(Object.hasOwn(out, "thread"), false);
       assert.ok(gh.calls.every((c) => c[0] === "api" || c.includes("-R")), "every gh call names the repository");
     });

@@ -90,7 +90,7 @@ describe("merge-when-green", () => {
     const w = world({ ci: { checks: [check("build", "pending"), check("lint", "fail", { job: 201 })], required: ["build"] } });
     await w.in(async () => {
       // Linked to the PR; another thread on a branch of the same name, in no known checkout, isn't the PR's.
-      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", branch: "feature", prUrls: [pr().url] });
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "feature", prUrls: [pr().url] });
       upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", branch: "feature" });
       const out = await w.queue({}, {}, { sync: [w.home] });
       assert.equal(out.ok, true);
@@ -330,11 +330,15 @@ describe("merge-when-green", () => {
     });
   });
 
-  it("settles the thread given with --thread (by a short id), not the one found by branch", async () => {
+  it("settles the thread given with --thread (by a short id), not the one found by branch, and only one of the bot's own", async () => {
     const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
     w.deps.resolveThread = async (raw) => ({ threadId: raw === "f00daaaa" ? OTHER_THREAD_ID : raw });
     await w.in(async () => {
-      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", branch: "feature" });
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", branch: "feature", prUrls: [pr().url] });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", branch: "other" });
+      upsertThread({ bot: "GuideBot", threadId: "th_guide", backend: "t3", branch: "feature" });
+      const theirs = await refusal(() => w.queue({ thread: "th_guide" }));
+      assert.match(theirs.message, /not one of this bot's threads/, "another bot's thread is refused (review fix)");
       const out = await w.queue({ thread: "f00daaaa" });
       assert.deepEqual(out.pending.threads, [OTHER_THREAD_ID]);
       await w.watcher().pass();
@@ -437,6 +441,62 @@ describe("merge-when-green", () => {
       await watcher.pass();
       assert.equal(w.gh.count("run", "rerun"), 2);
       assert.equal(w.wakes.length, 0);
+    });
+  });
+
+  it("never settles a T3 thread in a project's own folder (T3 does), and gives a re-pinned head's CI the no-checks grace (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", branch: "feature", prUrls: [pr().url] });
+      const out = await w.queue();
+      assert.deepEqual(out.pending.threads, []);
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.tick(10 * MIN);
+      // A fix is pushed and the merge queued again; its CI hasn't shown up yet.
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      w.gh.state.checks = [];
+      await w.queue();
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 0, "no checks yet on the new head: waited for");
+      w.tick(6 * MIN);
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 1, "no CI after the grace: taken as green");
+    });
+  });
+
+  it("a BLOCKED spell that cleared doesn't use up the grace of a later one (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BLOCKED" }) } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.checks = [check("build", "pending")];
+      w.gh.state.pr = pr();
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(30 * MIN);
+      w.gh.state.checks = [check("build", "pass")];
+      w.gh.state.pr = pr({ mergeStateStatus: "BLOCKED" });
+      await watcher.pass();
+      assert.equal(w.wakes.length, 0, "a new BLOCKED spell starts its own grace");
+    });
+  });
+
+  it("a watcher stopped mid-merge with the PR still open tells the bot instead of merging again (review fix)", async () => {
+    const v = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await v.in(async () => {
+      await v.queue();
+      const realRun = v.gh.run;
+      // gh is asked, and the watcher dies before the answer; GitHub queued it (the PR stays open).
+      v.deps.run = async (cmd, args, opts) => (args[0] === "pr" && args[1] === "merge" ? new Promise(() => {}) : realRun(cmd, args, opts));
+      v.watcher().pass();
+      for (let i = 0; i < 200 && readPendingMerges()[`${REPO}#7`]?.stage !== "merging"; i++) await new Promise((r) => setTimeout(r, 5));
+      v.deps.run = realRun;
+      await v.watcher().pass();
+      assert.equal(v.gh.count("pr", "merge"), 0, "not asked again");
+      assert.equal(v.wakes[0].merge.outcome, "unknown");
+      assert.match(v.wakes[0].next, /^merge-unknown/);
     });
   });
 });
