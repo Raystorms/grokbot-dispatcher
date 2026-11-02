@@ -282,6 +282,7 @@ describe("merge-when-green", () => {
       assert.equal(moved.code, "head-moved");
       assert.deepEqual([moved.details.pinnedSha, moved.details.headSha], [HEAD, NEW_HEAD]);
       assert.match(moved.message, /--repin/);
+      assert.match(moved.message, /ends with a head-moved wake/, "says what happens to the queued merge (review fix)");
       assert.match(moved.message, new RegExp(`${HEAD.slice(0, 12)}.*${NEW_HEAD.slice(0, 12)}`));
       assert.deepEqual(readPendingMerges(), before, "nothing changed: not the pin, the method or the timeout");
 
@@ -304,6 +305,42 @@ describe("merge-when-green", () => {
       await w.watcher().pass();
       assert.deepEqual(w.gh.calls.find((c) => c[0] === "pr" && c[1] === "merge").slice(-2), ["--match-head-commit", NEW_HEAD]);
       assert.equal(w.wakes[0].merge.outcome, "merged");
+    });
+  });
+
+  it("the pin still holds after the head-moved wake went out: a call on the new head needs --repin (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      await w.watcher().pass();
+      assert.equal(w.wakes[0].merge.reason, "head-moved");
+      assert.deepEqual(readPendingMerges(), {}, "the merge is over");
+      const again = await refusal(() => w.queue());
+      assert.deepEqual([again.code, again.details.pinnedSha, again.details.headSha], ["head-moved", HEAD, NEW_HEAD]);
+      assert.equal(w.gh.count("repo", "view"), 1, "refused before the slower checks");
+      const out = await w.queue({}, { repin: true });
+      assert.deepEqual(out.repinned, { from: HEAD, to: NEW_HEAD });
+      // Approved and queued: a later call on that head is a plain update.
+      const update = await w.queue();
+      assert.equal(update.updated, true);
+    });
+  });
+
+  it("--repin replaces a head-moved merge whose wake hasn't gone out yet, and says when it had nothing to replace (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pending")], required: ["build"] } });
+    await w.in(async () => {
+      const first = await w.queue({}, { repin: true });
+      assert.match(first.warnings.join(" "), /nothing to replace/);
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      w.deliver.result = () => ({ ok: false, attempts: 4, error: "HTTP 503" });
+      await w.watcher().pass();
+      assert.equal(readPendingMerges()[`${REPO}#7`].stage, "done");
+      assert.equal((await refusal(() => w.queue())).code, "head-moved");
+      const out = await w.queue({}, { repin: true });
+      assert.deepEqual([out.queued, out.repinned, out.pending.stage], [true, { from: HEAD, to: NEW_HEAD }, "waiting"]);
+      const cancel = await mergeWhenGreen({ values: { bot: BOT, pr: "7" }, flags: { cancel: true, repin: true }, lists: {} }, "merge-when-green", w.deps);
+      assert.match(cancel.warnings.join(" "), /--repin does nothing with --cancel/);
     });
   });
 
