@@ -247,9 +247,13 @@ describe("the CLI on the claude backend", { skip: process.platform === "win32" ?
     });
     const calls = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
-    const launched = await runCli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "haiku", "--title", "Fix tests", "--prompt", "Fix the failing test", "--local", "--project", project], env);
+    const launched = await runCli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "haiku", "--title", "Fix tests", "--prompt", "Fix the failing test", "--local", "--project", project, "--group", "ship"], env);
     assert.equal(launched.json?.ok, true, JSON.stringify(launched.json));
     assert.equal(launched.json.threadId, THREAD);
+    // Its wake group is kept with the thread: taking it out says which group it left.
+    assert.equal(launched.json.group, "ship");
+    const ungrouped = await runCli(["group", "--bot", BOT, "--thread", SHORT, "--off"], env);
+    assert.deepEqual([ungrouped.json?.ok, ungrouped.json?.left], [true, "ship"], JSON.stringify(ungrouped.json));
     assert.deepEqual(launched.json.session, { sessionId: CLAUDE_SESSION_UUID, id: SHORT, name: "CoreBot-fix-tests", open: `claude attach ${SHORT}`, list: "claude agents" });
     const bg = calls().find((c) => c.args[0] === "--bg");
     assert.deepEqual(bg.claudeVars, ["CLAUDE_CONFIG_DIR"]);
@@ -270,9 +274,16 @@ describe("the CLI on the claude backend", { skip: process.platform === "win32" ?
     Object.assign(s.agents[0], { status: "idle", state: "done" });
     writeFileSync(state, JSON.stringify(s));
     const before = calls().length;
-    const sent = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR"], env);
+    const sent = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR", "--key", "open-pr-1"], env);
     assert.equal(sent.json?.ok, true, JSON.stringify(sent.json));
     assert.deepEqual([sent.json.landed, sent.json.restarted], ["started", true]);
+    // A retry with the same key (its reply lost) gets that output back and sends nothing; other text under it is refused.
+    const sentCalls = calls().length;
+    const again = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR", "--key", "open-pr-1"], env);
+    assert.deepEqual([again.json?.ok, again.json?.replayed, again.json?.messageId], [true, true, sent.json.messageId], JSON.stringify(again.json));
+    assert.equal(calls().length, sentCalls, "nothing reached Claude Code");
+    const reused = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Something else", "--key", "open-pr-1"], env);
+    assert.deepEqual([reused.json?.ok, reused.json?.code], [false, "command-key-reused"], JSON.stringify(reused.json));
     const used = calls().slice(before).filter((c) => c.args[0] !== "agents").map((c) => c.args);
     assert.deepEqual(used, [["stop", SHORT], ["--resume", CLAUDE_SESSION_UUID, "--bg", "--", "Now open a PR"]]);
 

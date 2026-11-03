@@ -12,7 +12,7 @@ import { CLAUDE_COPY_UUID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from
 import { withHome } from "./cli-env.js";
 import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
 import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
-import { launchSession, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
+import { launchSession, promptLanding, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
 import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
 import { createClaudeStream, reconcileEvents, STATUS_POLL_MS } from "../lib/backend/claude/reconcile.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
@@ -368,6 +368,9 @@ describe("a follow-up", () => {
       // The second "Continue" the bot sends here: numbered, as the session will number it.
       assert.deepEqual(ids, [`${promptDigest("Continue")}#2`]);
       assert.deepEqual(out, { messageId: ids[0], resumed: true });
+      // Where it landed: started, as this process saw; a prompt it didn't see go in is unknown (a --key retry looks).
+      assert.deepEqual(promptLanding(ids[0]), { landed: "started" });
+      assert.deepEqual(promptLanding(`${promptDigest("Continue")}#3`), { landed: "unknown" });
     });
   });
 
