@@ -65,6 +65,7 @@ describe("failure codes", () => {
       "codex-unreachable",
       "codex-unsupported-platform",
       "command-key-reused",
+      "command-key-running",
       "command-key-unfinished",
       "gate-failed",
       "head-moved",

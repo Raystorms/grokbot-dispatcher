@@ -56,7 +56,7 @@ describe("command keys", () => {
     const req = { bot: "CoreBot", key: "k2", command: "send", digest: "d" };
     claimKey(req, deps);
     noteKey("CoreBot", "k2", { messageId: "m9" }, deps);
-    assert.throws(() => claimKey(req, deps), (e) => e.code === "command-key-unfinished" && /still running/.test(e.message));
+    assert.throws(() => claimKey(req, deps), (e) => e.code === "command-key-running" && /still running/.test(e.message));
     now += KEY_PENDING_MS + 1;
     assert.deepEqual(claimKey(req, deps).unsure.messageId, "m9");
     markKeyUnknown("CoreBot", "k2", deps);
@@ -71,7 +71,7 @@ describe("command keys", () => {
     const req = { bot: "CoreBot", key: "k4", command: "send", digest: "d" };
     claimKey(req, deps);
     noteKey("CoreBot", "k4", { messageId: "m4" }, deps);
-    assert.throws(() => claimKey(req, { ...deps, isAlive: () => true }), (e) => e.code === "command-key-unfinished");
+    assert.throws(() => claimKey(req, { ...deps, isAlive: () => true }), (e) => e.code === "command-key-running");
     assert.equal(claimKey(req, { ...deps, isAlive: (pid) => pid !== 4242 }).unsure.messageId, "m4");
   });
 
@@ -88,6 +88,19 @@ describe("command keys", () => {
     assert.equal(readKey("CoreBot", "k0", deps), null);
     finishKey("CoreBot", "slow", { ok: true, threadId: "th_1" }, deps);
     assert.deepEqual(readKey("CoreBot", "slow", deps).result, { ok: true, threadId: "th_1" }, "its result was kept to replay");
+  });
+
+  it("unfinished keys past the cap are all kept until they expire", () => {
+    let now = T0;
+    const deps = { ...fresh(), now: () => now, isAlive: () => false };
+    for (let i = 0; i < KEYS_MAX + 3; i++) {
+      now += 1000;
+      claimKey({ bot: "CoreBot", key: `p${i}`, command: "send", digest: "d" }, deps);
+    }
+    assert.equal(readKey("CoreBot", "p0", deps).state, "pending");
+    now += KEY_TTL_MS;
+    claimKey({ bot: "CoreBot", key: "fresh", command: "send", digest: "d" }, deps);
+    assert.equal(readKey("CoreBot", "p0", deps), null);
   });
 
   it("attachments count by path and content: the same name and size with other bytes is other content", () => {
@@ -201,6 +214,16 @@ describe("command keys through send and launch", () => {
       const out = await sendWith("k2");
       assert.deepEqual([out.ok, out.replayed, out.messageId, out.landed], [true, true, "msg_1", "started"]);
       assert.deepEqual(fake.calls.map((c) => c[0]), ["send", "landing", "landing"], "sent once");
+    }));
+
+  it("a launch retry replays though the bot's display name changed in between", () =>
+    inHome(async (fake) => {
+      const values = { bot: BOT_ID, model: "m1", title: "Fix the build", prompt: "Fix it.", key: "l2" };
+      await launch({ values, flags: {}, lists: {} });
+      setBotName(BOT_ID, "GuideBot");
+      const again = await launch({ values, flags: {}, lists: {} });
+      assert.deepEqual([again.replayed, again.threadId], [true, "th_new"]);
+      assert.equal(fake.calls.length, 1);
     }));
 
   it("a launch retry with another --group or --effort is refused, not replayed", () =>
