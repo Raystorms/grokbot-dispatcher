@@ -47,6 +47,15 @@ describe("threadProgress", () => {
     assert.equal(p.lastMessage, undefined);
     assert.equal(threadProgress({ runs: [], visibleTurnItems: [] }), null);
   });
+
+  it("redacts before it clips: a token cut at the title's limit leaks no part of it", () => {
+    const token = "Q7f".repeat(14);
+    const input = `run ${"word ".repeat(15)}${token}`;
+    const p = threadProgress(projection([item(1, { type: "command_execution", input, status: "running" })]));
+    assert.ok(!p.step.title.includes(token.slice(0, 12)), p.step.title);
+    const msg = threadProgress(projection([item(1, { type: "assistant_message", text: `${"done ".repeat(29)}${token}` })]));
+    assert.ok(!msg.lastMessage.includes(token.slice(0, 12)), msg.lastMessage);
+  });
 });
 
 describe("addProgress", () => {

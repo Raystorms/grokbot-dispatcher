@@ -3,7 +3,7 @@
 // retry look first.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -18,6 +18,13 @@ import {
   parseCommandKey,
   readKey,
 } from "../lib/state/command-keys.js";
+import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
+import { run as send } from "../lib/cli/commands/send.js";
+import { run as launch } from "../lib/cli/commands/launch.js";
+import { setBotName } from "../lib/state/bots.js";
+import { upsertThread } from "../lib/state/thread-store.js";
+import { withHome } from "./cli-env.js";
+import { BOT_ID } from "./fixtures.js";
 
 const fresh = () => ({ file: path.join(mkdtempSync(path.join(tmpdir(), "gd-keys-")), "command-keys.json") });
 const T0 = Date.parse("2026-10-23T09:00:00.000Z");
@@ -66,4 +73,110 @@ describe("command keys", () => {
     now += KEY_TTL_MS + 1;
     assert.deepEqual(claimKey(req, deps), { claimed: true });
   });
+});
+
+/** A stand-in backend whose connect, send and landing fail on cue; `calls` lists what reached it. */
+function keyedBackend() {
+  const fail = { connect: false, send: false, landing: false };
+  const calls = [];
+  const boom = (what) => {
+    const e = new Error(`${what} failed`);
+    if (what === "send") e.outcomeUnknown = true;
+    return e;
+  };
+  const backend = {
+    name: "keyed",
+    connect: async () => {
+      if (fail.connect) throw boom("connect");
+      return {};
+    },
+    threads: {
+      list: async () => [],
+      get: async () => null,
+      snapshot: async () => ({}),
+      resolveId: async (_session, id) => id,
+      owns: () => false,
+      progress: async () => null,
+    },
+    turns: {
+      launchOptions: () => ({ required: [] }),
+      launch: async (_session, spec) => {
+        calls.push(["launch", spec.title]);
+        return { threadId: "th_new", resumed: false, attachments: [], projectId: null, workspaceStrategy: null, branch: null, messageId: "msg_l" };
+      },
+      send: async (_session, _threadId, _text, opts) => {
+        calls.push(["send"]);
+        opts.beforeDispatch?.("msg_1");
+        if (fail.send) throw boom("send");
+        return { messageId: "msg_1" };
+      },
+      landing: async () => {
+        calls.push(["landing"]);
+        if (fail.landing) throw boom("landing");
+        return { landed: "started" };
+      },
+      wait: async () => ({}),
+    },
+    models: {
+      validate: (_session, args) => ({ modelSelection: { model: args.model }, warnings: [] }),
+      instanceOf: async () => null,
+      set: async () => ({}),
+    },
+  };
+  return { backend, fail, calls };
+}
+
+describe("command keys through send and launch", () => {
+  const inHome = async (fn) => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-keys-cli-"));
+    const fake = keyedBackend();
+    const unregister = registerBackend(fake.backend);
+    try {
+      return await withHome(home, async () => {
+        process.env[BACKEND_ENV] = "keyed";
+        setBotName(BOT_ID, "CoreBot");
+        upsertThread({ bot: BOT_ID, threadId: "th_1", backend: "keyed", title: "CoreBot · Fix", createdAt: new Date().toISOString() });
+        return fn(fake);
+      });
+    } finally {
+      unregister();
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+  const sendWith = (key) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Run the tests", key }, flags: {}, lists: {} });
+
+  it("a connect that fails sent nothing: the key is free for the retry", () =>
+    inHome(async (fake) => {
+      fake.fail.connect = true;
+      await assert.rejects(sendWith("k1"), /connect failed/);
+      assert.equal(readKey(BOT_ID, "k1"), null);
+      fake.fail.connect = false;
+      const out = await sendWith("k1");
+      assert.deepEqual([out.ok, out.replayed, out.landed], [true, undefined, "started"]);
+      assert.deepEqual(fake.calls.map((c) => c[0]), ["send", "landing"]);
+    }));
+
+  it("a landing read that fails after the message went out: the retry looks where it landed at once", () =>
+    inHome(async (fake) => {
+      fake.fail.landing = true;
+      await assert.rejects(sendWith("k2"), /landing failed/);
+      assert.equal(readKey(BOT_ID, "k2").state, "unknown");
+      fake.fail.landing = false;
+      const out = await sendWith("k2");
+      assert.deepEqual([out.ok, out.replayed, out.messageId, out.landed], [true, true, "msg_1", "started"]);
+      assert.deepEqual(fake.calls.map((c) => c[0]), ["send", "landing", "landing"], "sent once");
+    }));
+
+  it("a launch retry with another --group or --effort is refused, not replayed", () =>
+    inHome(async (fake) => {
+      const values = { bot: BOT_ID, model: "m1", title: "Fix the build", prompt: "Fix it.", key: "l1", group: "ship" };
+      const first = await launch({ values, flags: {}, lists: {} });
+      assert.equal(first.ok, true);
+      const again = await launch({ values, flags: {}, lists: {} });
+      assert.equal(again.replayed, true);
+      for (const changed of [{ group: "ship2" }, { effort: "high" }, { "pause-at": "10" }]) {
+        await assert.rejects(launch({ values: { ...values, ...changed }, flags: {}, lists: {} }), (e) => e.code === "command-key-reused", JSON.stringify(changed));
+      }
+      assert.deepEqual(fake.calls.map((c) => c[0]), ["launch"]);
+    }));
 });

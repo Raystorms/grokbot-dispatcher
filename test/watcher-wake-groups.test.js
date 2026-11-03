@@ -43,7 +43,7 @@ const completed = (id, n, doneMin, o = {}) => shell(id, { latestRunId: run(id, n
 const asking = (id, n = 1) => running(id, n, { pendingRuntimeRequest: { id: "req_1", kind: "user_input" } });
 
 /** Two threads of CoreBot in group `ship` (and any `extra` tracked records), on a fake clock; no settle window. */
-function setup({ state: saved, tracked: trackedIn, settleSeconds = 0 } = {}) {
+function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = false, gate = null } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -66,7 +66,8 @@ function setup({ state: saved, tracked: trackedIn, settleSeconds = 0 } = {}) {
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async (threadId) => ({
+    dryRun,
+    fetchResultProjection: async (threadId) => (await gate?.(threadId), {
       runs: [],
       visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: iso(1) } }],
     }),
@@ -197,6 +198,46 @@ describe("wake groups: holding and carrying", () => {
     assert.deepEqual(s.posts[0].group, { name: "ship", complete: true, members: [] });
   });
 
+  it("a held member taken out of its group goes out by itself, once", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    assert.deepEqual(s.posts, []);
+    // `group --off` on A: the watcher's next list has A in no group.
+    s.tracked[0] = { bot: "CoreBot", threadId: "th_a" };
+    await s.show(3, completed("th_a", 1, 1), running("th_b"));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status, p.group]), [["th_a", "completed", undefined]]);
+    assert.match(s.posts[0].result.lastMessage.text, /Done with th_a/);
+    await s.show(9, completed("th_a", 1, 1), completed("th_b", 1, 9));
+    assert.deepEqual(s.posts.map((p) => p.threadId), ["th_a", "th_b"], "B's wake, A not listed");
+    assert.equal(s.posts[1].group, undefined);
+  });
+
+  it("a plan waiting for approval is never held", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1, { hasActionableProposedPlan: true }), running("th_b"));
+    assert.equal(s.posts.length, 1);
+    assert.deepEqual([s.posts[0].threadId, s.posts[0].awaiting, s.posts[0].group.complete], ["th_a", "plan-ready", false]);
+  });
+
+  it("a held member moved on is folded into its next wake once, not on every pass", async () => {
+    // Counts writes of A's folded ends (each one schedules a state write): the hot path's cost, not the layout.
+    let writes = 0;
+    const foldedEnds = new Proxy({}, { set: (t, k, v) => ((writes += k === "th_a" ? 1 : 0), (t[k] = v), true) });
+    const s = setup({ state: { createdAt: "2026-10-23T06:00:00.000Z", threads: {}, foldedEnds } });
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    await s.show(2, running("th_a", 2), running("th_b"));
+    assert.equal(writes, 1, "folded when A moved on");
+    for (let m = 3; m < 8; m++) await s.show(m, running("th_a", 2), running("th_b"));
+    assert.equal(writes, 1, "and not again on each pass");
+    await s.show(9, completed("th_a", 2, 9), running("th_b"));
+    await s.show(10, completed("th_a", 2, 9), completed("th_b", 1, 10));
+    const a = s.posts.at(-1).group.members.find((m) => m.threadId === "th_a");
+    assert.deepEqual((a.foldedEnds ?? []).map((e) => e.runId), [run("th_a", 1)]);
+  });
+
   it("a thread in no group, or alone in one, is woken as before", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", group: "solo" }, { bot: "CoreBot", threadId: "th_b" }] });
     await s.start(running("th_a"), running("th_b"));
@@ -235,6 +276,24 @@ describe("wake groups: holding and carrying", () => {
     await s.show(5, completed("th_b", 1, 5));
     assert.equal(s.posts.length, 1);
     assert.deepEqual(s.posts[0].group.members.map((m) => [m.threadId, m.state]), [["th_a", "carried"]]);
+  });
+
+  it("a dry run reading the held results is in flight: a pass meanwhile doesn't log the wake twice", async () => {
+    let open = null;
+    const s = setup({ dryRun: true, gate: (id) => (id === "th_a" && open ? open.promise : null) });
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    assert.equal(s.logs.filter((l) => l.event === "wake-group-held").length, 1);
+    let release;
+    open = { promise: new Promise((r) => (release = r)) };
+    await s.show(5, completed("th_b", 1, 5));
+    await s.show(5.5, completed("th_b", 1, 5));
+    release();
+    await flush();
+    await s.show(6, completed("th_b", 1, 5));
+    const dry = s.logs.filter((l) => l.event === "notify-dry-run");
+    assert.equal(dry.length, 1, JSON.stringify(dry.map((l) => l.payload.threadId)));
+    assert.deepEqual(dry[0].payload.group.members.map((m) => m.state), ["carried"]);
   });
 
   it("a restart keeps the hold: the next watcher's wake for the last member carries it", async () => {
