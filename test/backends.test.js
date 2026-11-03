@@ -69,7 +69,7 @@ describe("backend contract", () => {
 
   it("refuses a group supported only in part, and an unknown group", () => {
     const partial = { name: "x", connect() {}, threads: { list() {}, get() {} } };
-    assert.throws(() => assertBackend(partial), /supports threads only in part \(missing snapshot, resolveId, owns\)/);
+    assert.throws(() => assertBackend(partial), /supports threads only in part \(missing snapshot, resolveId, owns, progress\)/);
     assert.throws(() => assertBackend({ name: "x", connect() {}, telepathy: {} }), /unknown capability group "telepathy"/);
   });
 

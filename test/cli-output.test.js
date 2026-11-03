@@ -64,6 +64,8 @@ describe("failure codes", () => {
       "codex-timeout",
       "codex-unreachable",
       "codex-unsupported-platform",
+      "command-key-reused",
+      "command-key-unfinished",
       "gate-failed",
       "head-moved",
       "hook-inbox-full",

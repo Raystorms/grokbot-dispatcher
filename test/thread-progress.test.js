@@ -1,0 +1,78 @@
+// `threads --bot`'s `progress` line: what a busy thread's current turn is doing (lib/backend/t3/progress.js), read
+// only for busy threads, each read bounded (lib/cli/commands/threads.js addProgress).
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { threadProgress } from "../lib/backend/t3/progress.js";
+import { addProgress, PROGRESS_MAX } from "../lib/cli/commands/threads.js";
+
+const RUN1 = "run:th_1:ordinal:1";
+const RUN2 = "run:th_1:ordinal:2";
+const item = (position, o) => ({ position, item: { id: `i${position}`, runId: RUN2, ...o } });
+
+const projection = (items, runs) => ({
+  runs: runs ?? [
+    { id: RUN1, ordinal: 1, status: "completed", startedAt: "2026-10-23T09:00:00.000Z" },
+    { id: RUN2, ordinal: 2, status: "running", startedAt: "2026-10-23T09:10:00.000Z" },
+  ],
+  visibleTurnItems: items,
+});
+
+describe("threadProgress", () => {
+  it("names the step running now, the delegated task still out and the turn's latest message, for the current run only", () => {
+    const p = threadProgress(
+      projection([
+        item(1, { runId: RUN1, type: "assistant_message", text: "an older turn" }),
+        item(2, { type: "assistant_message", text: "\nFixing the two failing fixtures.\nThen the docs." }),
+        item(3, { type: "file_change", fileName: "a.js", status: "completed", startedAt: "2026-10-23T09:11:00.000Z" }),
+        item(4, { type: "subagent", title: "Codex review: fixtures", status: "running" }),
+        item(5, { type: "command_execution", input: "npm test", status: "running", startedAt: "2026-10-23T09:12:00.000Z" }),
+      ]),
+    );
+    assert.deepEqual(p, {
+      runId: RUN2,
+      state: "running",
+      since: "2026-10-23T09:10:00.000Z",
+      steps: 2,
+      step: { title: "npm test", open: true, since: "2026-10-23T09:12:00.000Z" },
+      waitingOn: ["Codex review: fixtures"],
+      lastMessage: "Fixing the two failing fixtures.",
+    });
+  });
+
+  it("falls back to the turn's last step, redacts secrets in step titles, and is null without a run", () => {
+    const secret = `ghp_${"a".repeat(36)}`;
+    const p = threadProgress(projection([item(1, { type: "command_execution", input: `GH_TOKEN=${secret} gh pr view`, status: "completed" })]));
+    assert.equal(p.step.open, false);
+    assert.ok(!p.step.title.includes(secret), p.step.title);
+    assert.equal(p.lastMessage, undefined);
+    assert.equal(threadProgress({ runs: [], visibleTurnItems: [] }), null);
+  });
+});
+
+describe("addProgress", () => {
+  it("reads only busy, unsettled threads of a backend it has, at most PROGRESS_MAX, and leaves out a read that fails", async () => {
+    const asked = [];
+    const worker = {
+      threads: {
+        progress: async (id) => {
+          asked.push(id);
+          if (id === "th_bad") throw new Error("projection unreadable");
+          return { runId: `run:${id}`, steps: 1 };
+        },
+      },
+    };
+    const records = [
+      { threadId: "th_run", backend: "t3", status: "running" },
+      { threadId: "th_done", backend: "t3", status: "completed" },
+      { threadId: "th_settled", backend: "t3", status: "running", settled: true },
+      { threadId: "th_other", backend: "gone", status: "running" },
+      { threadId: "th_bad", backend: "t3", status: "queued" },
+      ...Array.from({ length: PROGRESS_MAX + 2 }, (_, i) => ({ threadId: `th_${i}`, backend: "t3", status: "running" })),
+    ];
+    await addProgress(records, (b) => (b === "t3" ? worker : undefined));
+    assert.deepEqual(records[0].progress, { runId: "run:th_run", steps: 1 });
+    for (const r of records.slice(1, 5)) assert.equal(r.progress, undefined, r.threadId);
+    assert.equal(asked.length, PROGRESS_MAX);
+    assert.ok(!asked.includes("th_done") && !asked.includes("th_settled") && !asked.includes("th_other"));
+  });
+});
