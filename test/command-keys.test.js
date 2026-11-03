@@ -3,12 +3,14 @@
 // retry look first.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   KEY_PENDING_MS,
   KEY_TTL_MS,
+  KEYS_MAX,
+  attachmentsDigest,
   claimKey,
   commandDigest,
   dropKey,
@@ -71,6 +73,32 @@ describe("command keys", () => {
     noteKey("CoreBot", "k4", { messageId: "m4" }, deps);
     assert.throws(() => claimKey(req, { ...deps, isAlive: () => true }), (e) => e.code === "command-key-unfinished");
     assert.equal(claimKey(req, { ...deps, isAlive: (pid) => pid !== 4242 }).unsure.messageId, "m4");
+  });
+
+  it("past the cap the oldest finished keys go, never one still pending", () => {
+    let now = T0;
+    const deps = { ...fresh(), now: () => now, isAlive: () => true };
+    claimKey({ bot: "CoreBot", key: "slow", command: "launch", digest: "d" }, deps);
+    for (let i = 0; i < KEYS_MAX + 5; i++) {
+      now += 1000;
+      claimKey({ bot: "CoreBot", key: `k${i}`, command: "send", digest: "d" }, deps);
+      finishKey("CoreBot", `k${i}`, { ok: true }, deps);
+    }
+    assert.equal(readKey("CoreBot", "slow", deps).state, "pending");
+    assert.equal(readKey("CoreBot", "k0", deps), null);
+    finishKey("CoreBot", "slow", { ok: true, threadId: "th_1" }, deps);
+    assert.deepEqual(readKey("CoreBot", "slow", deps).result, { ok: true, threadId: "th_1" }, "its result was kept to replay");
+  });
+
+  it("attachments count by path and content: the same name and size with other bytes is other content", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-keys-att-"));
+    const file = path.join(dir, "report.txt");
+    writeFileSync(file, "aaaa");
+    const first = commandDigest("send", "th_1", "See attached", attachmentsDigest([{ path: file, name: "report.txt", sizeBytes: 4 }]));
+    writeFileSync(file, "bbbb");
+    const second = commandDigest("send", "th_1", "See attached", attachmentsDigest([{ path: file, name: "report.txt", sizeBytes: 4 }]));
+    assert.notEqual(first, second);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("keys expire after a week", () => {

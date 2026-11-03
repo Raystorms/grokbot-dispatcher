@@ -3,7 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { threadProgress } from "../lib/backend/t3/progress.js";
-import { addProgress, PROGRESS_MAX } from "../lib/cli/commands/threads.js";
+import { addProgress, PROGRESS_MAX, PROGRESS_TIMEOUT_MS } from "../lib/cli/commands/threads.js";
 
 const RUN1 = "run:th_1:ordinal:1";
 const RUN2 = "run:th_1:ordinal:2";
@@ -48,6 +48,13 @@ describe("threadProgress", () => {
     assert.equal(threadProgress({ runs: [], visibleTurnItems: [] }), null);
   });
 
+  it("a queued run with nothing shown yet is the current one; a latest run that ended is not passed off as current", () => {
+    const queued = threadProgress(projection([], [{ id: RUN1, ordinal: 1, status: "completed" }, { id: RUN2, ordinal: 2, status: "queued" }]));
+    assert.deepEqual([queued.runId, queued.steps, queued.step], [RUN2, 0, undefined]);
+    const ended = projection([item(1, { type: "assistant_message", text: "All done." })], [{ id: RUN2, ordinal: 2, status: "completed" }]);
+    assert.equal(threadProgress(ended), null);
+  });
+
   it("redacts before it clips: a token cut at the title's limit leaks no part of it", () => {
     const token = "Q7f".repeat(14);
     const input = `run ${"word ".repeat(15)}${token}`;
@@ -61,11 +68,13 @@ describe("threadProgress", () => {
 describe("addProgress", () => {
   it("reads only busy, unsettled threads of a backend it has, at most PROGRESS_MAX, and leaves out a read that fails", async () => {
     const asked = [];
+    const opts = [];
     const worker = {
       supports: (group) => group === "progress",
       progress: {
-        of: async (id) => {
+        of: async (id, o) => {
           asked.push(id);
+          if (id === "th_run") opts.push(o);
           if (id === "th_bad") throw new Error("projection unreadable");
           return { runId: `run:${id}`, steps: 1 };
         },
@@ -83,6 +92,7 @@ describe("addProgress", () => {
     // A backend without the group takes no slot.
     const cli = { supports: () => false, progress: { of: async (id) => (asked.push(id), null) } };
     await addProgress(records, (b) => (b === "t3" ? worker : b === "claude" ? cli : undefined));
+    assert.deepEqual(opts, [{ timeoutMs: PROGRESS_TIMEOUT_MS }], "the read itself gives up too");
     assert.deepEqual(records[0].progress, { runId: "run:th_run", steps: 1 });
     for (const r of records.slice(1, 6)) assert.equal(r.progress, undefined, r.threadId);
     assert.equal(asked.length, PROGRESS_MAX);
