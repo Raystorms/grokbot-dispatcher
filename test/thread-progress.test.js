@@ -62,8 +62,9 @@ describe("addProgress", () => {
   it("reads only busy, unsettled threads of a backend it has, at most PROGRESS_MAX, and leaves out a read that fails", async () => {
     const asked = [];
     const worker = {
-      threads: {
-        progress: async (id) => {
+      supports: (group) => group === "progress",
+      progress: {
+        of: async (id) => {
           asked.push(id);
           if (id === "th_bad") throw new Error("projection unreadable");
           return { runId: `run:${id}`, steps: 1 };
@@ -75,13 +76,16 @@ describe("addProgress", () => {
       { threadId: "th_done", backend: "t3", status: "completed" },
       { threadId: "th_settled", backend: "t3", status: "running", settled: true },
       { threadId: "th_other", backend: "gone", status: "running" },
+      { threadId: "th_cli", backend: "claude", status: "running" },
       { threadId: "th_bad", backend: "t3", status: "queued" },
       ...Array.from({ length: PROGRESS_MAX + 2 }, (_, i) => ({ threadId: `th_${i}`, backend: "t3", status: "running" })),
     ];
-    await addProgress(records, (b) => (b === "t3" ? worker : undefined));
+    // A backend without the group takes no slot.
+    const cli = { supports: () => false, progress: { of: async (id) => (asked.push(id), null) } };
+    await addProgress(records, (b) => (b === "t3" ? worker : b === "claude" ? cli : undefined));
     assert.deepEqual(records[0].progress, { runId: "run:th_run", steps: 1 });
-    for (const r of records.slice(1, 5)) assert.equal(r.progress, undefined, r.threadId);
+    for (const r of records.slice(1, 6)) assert.equal(r.progress, undefined, r.threadId);
     assert.equal(asked.length, PROGRESS_MAX);
-    assert.ok(!asked.includes("th_done") && !asked.includes("th_settled") && !asked.includes("th_other"));
+    assert.ok(!asked.includes("th_done") && !asked.includes("th_settled") && !asked.includes("th_other") && !asked.includes("th_cli"));
   });
 });

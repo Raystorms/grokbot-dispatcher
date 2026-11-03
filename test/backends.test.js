@@ -51,7 +51,7 @@ function fakeBackend(name, groups, { connect } = {}) {
 describe("backend contract", () => {
   it("groups the worker side into named capabilities, each a fixed list of methods", () => {
     assert.deepEqual(Object.keys(CAPABILITIES), [
-      "auth", "health", "projects", "threads", "turns", "messages", "requests", "control", "handoff",
+      "auth", "health", "projects", "threads", "progress", "turns", "messages", "requests", "control", "handoff",
       "models", "organize", "limits", "usage", "runs", "worktrees", "events",
     ]);
     for (const methods of Object.values(CAPABILITIES)) {
@@ -69,7 +69,7 @@ describe("backend contract", () => {
 
   it("refuses a group supported only in part, and an unknown group", () => {
     const partial = { name: "x", connect() {}, threads: { list() {}, get() {} } };
-    assert.throws(() => assertBackend(partial), /supports threads only in part \(missing snapshot, resolveId, owns, progress\)/);
+    assert.throws(() => assertBackend(partial), /supports threads only in part \(missing snapshot, resolveId, owns\)/);
     assert.throws(() => assertBackend({ name: "x", connect() {}, telepathy: {} }), /unknown capability group "telepathy"/);
   });
 

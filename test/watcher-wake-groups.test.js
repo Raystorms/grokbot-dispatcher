@@ -238,6 +238,38 @@ describe("wake groups: holding and carrying", () => {
     assert.deepEqual((a.foldedEnds ?? []).map((e) => e.runId), [run("th_a", 1)]);
   });
 
+  it("a member whose end is held for a delegated task still works: the other's end is held, not sent as group-done", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    const task = { id: "task_1", kind: "subagent", status: "running" };
+    await s.show(1, completed("th_a", 1, 1, { pendingBackgroundTasks: [task] }), running("th_b"));
+    assert.deepEqual(s.posts, [], "A held for its task");
+    await s.show(3, completed("th_a", 1, 1, { pendingBackgroundTasks: [task] }), completed("th_b", 1, 3));
+    assert.deepEqual(s.posts, [], "B held: A's wake is still to come");
+    await s.show(6, completed("th_a", 2, 6), completed("th_b", 1, 3));
+    assert.equal(s.posts.length, 1);
+    assert.deepEqual([s.posts[0].threadId, s.posts[0].group.complete, s.posts[0].group.members.map((m) => m.state)], ["th_a", true, ["carried"]]);
+  });
+
+  it("two members' wakes in flight at once carry a held third only once", async () => {
+    // C's result is read slowly once it is carried, so both wakes are building their group block at once.
+    let slow = false;
+    const s = setup({
+      tracked: ["th_a", "th_b", "th_c"].map((threadId) => ({ bot: "CoreBot", threadId, group: "ship" })),
+      gate: (id) => (slow && id === "th_c" ? new Promise((r) => setTimeout(r, 5)) : null),
+    });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(1, running("th_a"), running("th_b"), completed("th_c", 1, 1));
+    assert.deepEqual(s.posts, []);
+    slow = true;
+    await s.show(2, asking("th_a"), shell("th_b", { status: "failed", latestRunCompletedAt: iso(2) }), completed("th_c", 1, 1));
+    await new Promise((r) => setTimeout(r, 20));
+    await flush();
+    const carriers = s.posts.filter((p) => p.group?.members.some((m) => m.threadId === "th_c" && m.state === "carried"));
+    assert.equal(s.posts.length, 2, JSON.stringify(s.posts.map((p) => p.threadId)));
+    assert.equal(carriers.length, 1);
+  });
+
   it("a thread in no group, or alone in one, is woken as before", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", group: "solo" }, { bot: "CoreBot", threadId: "th_b" }] });
     await s.start(running("th_a"), running("th_b"));
@@ -337,7 +369,9 @@ describe("wake groups: the group command and the thread store", () => {
       [[OTHER_THREAD_ID, "Ship"], [THREAD_ID, "ship"]].sort(),
     );
     assert.deepEqual(cli(dir, "--bot", BOT_ID, "--thread", OTHER_THREAD_ID, "--name", "docs"), { ok: true, threadId: OTHER_THREAD_ID, group: "docs", left: "Ship", members: [OTHER_THREAD_ID] });
-    assert.deepEqual(cli(dir, "--bot", BOT_ID, "--thread", THREAD_ID, "--off"), { ok: true, threadId: THREAD_ID, group: null, left: "ship" });
+    // Only the case changed: the same group, nothing left.
+    assert.equal(cli(dir, "--bot", BOT_ID, "--thread", THREAD_ID, "--name", "SHIP").left, undefined);
+    assert.deepEqual(cli(dir, "--bot", BOT_ID, "--thread", THREAD_ID, "--off"), { ok: true, threadId: THREAD_ID, group: null, left: "SHIP" });
     assert.equal(trackedThreads({ dir: data }).find((t) => t.threadId === THREAD_ID).group, undefined);
   });
 

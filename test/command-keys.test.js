@@ -64,6 +64,15 @@ describe("command keys", () => {
     assert.deepEqual(claimKey(req, deps), { claimed: true });
   });
 
+  it("a pending key whose process is gone is not taken for one still running", () => {
+    const deps = { ...fresh(), now: () => T0, pid: 4242 };
+    const req = { bot: "CoreBot", key: "k4", command: "send", digest: "d" };
+    claimKey(req, deps);
+    noteKey("CoreBot", "k4", { messageId: "m4" }, deps);
+    assert.throws(() => claimKey(req, { ...deps, isAlive: () => true }), (e) => e.code === "command-key-unfinished");
+    assert.equal(claimKey(req, { ...deps, isAlive: (pid) => pid !== 4242 }).unsure.messageId, "m4");
+  });
+
   it("keys expire after a week", () => {
     let now = T0;
     const deps = { ...fresh(), now: () => now };
@@ -96,7 +105,6 @@ function keyedBackend() {
       snapshot: async () => ({}),
       resolveId: async (_session, id) => id,
       owns: () => false,
-      progress: async () => null,
     },
     turns: {
       launchOptions: () => ({ required: [] }),
