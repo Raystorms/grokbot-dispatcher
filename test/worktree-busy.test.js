@@ -172,10 +172,8 @@ describe("worktree busy resolution", () => {
     assert.equal(worktreeHoldVerdict(sub(), byId({ settledAt: "2026-10-01T00:00:00Z" })).holds, false);
     assert.equal(worktreeHoldVerdict(sub(), byId({ archivedAt: "2026-10-01T00:00:00Z" })).holds, false);
     // A root missing from the snapshot: let go, but not shown to be done with.
-    assert.deepEqual(
-      { holds: worktreeHoldVerdict(sub(), byId(null)).holds, uncertain: worktreeHoldVerdict(sub(), byId(null)).uncertain },
-      { holds: false, uncertain: true },
-    );
+    const { holds, uncertain } = worktreeHoldVerdict(sub(), byId(null));
+    assert.deepEqual({ holds, uncertain }, { holds: false, uncertain: true });
     // The root still holds, or the subagent is busy itself: it keeps the worktree.
     assert.equal(worktreeHoldVerdict(sub(), byId({ settledAt: null })).holds, true);
     assert.equal(worktreeHoldVerdict(sub({ status: "running", activeRunId: "run_1" }), byId({ settledAt: "x" })).holds, true);
