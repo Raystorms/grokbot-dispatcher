@@ -99,6 +99,7 @@ describe("failure codes", () => {
       "worktree-branch-checked-out",
       "worktree-branch-mismatch",
       "worktree-dirty",
+      "worktree-held",
       "worktree-not-fast-forward",
     ]);
   });

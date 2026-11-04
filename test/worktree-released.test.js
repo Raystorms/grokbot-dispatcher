@@ -1,16 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { spawnSync as realSpawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
+import { evaluateWorktreeReuse, explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
+import { findMergedPullRequestAtHead } from "../lib/worktree/git-runner.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
 
 const real = (p) => realpathSync.native(p);
+const execFileSyncResult = (cmd, args, opts) => realSpawnSync(cmd, args, opts);
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function commit(cwd, file, text, msg) {
@@ -55,6 +58,8 @@ describe("worktrees left by settled threads", () => {
     const wt1 = path.join(root, "work-wt-grok-1");
     git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
     commit(wt1, "b.txt", "a\n", "unmerged on a branch");
+    // Pushed but never merged: `branch -d` would take it (it is merged into its upstream).
+    git(wt1, "push", "-qu", "origin", "feature/a");
     const branchSha = git(wt1, "rev-parse", "HEAD");
     writeFileSync(path.join(wt1, "a.txt"), "changed\n");
     writeFileSync(path.join(wt1, "scratch.txt"), "untracked\n");
@@ -92,6 +97,92 @@ describe("worktrees left by settled threads", () => {
       // The detached commit got a branch before the switch.
       assert.equal(git(work, "rev-parse", `refs/heads/saved/work-wt-grok-2-${detachedSha.slice(0, 8)}`), detachedSha);
     });
+  });
+
+  it("a clean detached worktree on a merged commit is reused by the command, not only planned (real git)", async () => {
+    const { root, work } = repo();
+    const wt1 = path.join(root, "work-wt-grok-1");
+    git(work, "worktree", "add", "-q", "--detach", wt1, "origin/main");
+    await withHome(async () => {
+      const out = await runWorktreeCommand({ botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/next" }, {});
+      assert.equal(out.action, "reuse");
+      assert.equal(real(out.path), real(wt1));
+      assert.equal(out.reusedDiscarded, undefined);
+    });
+  });
+
+  it("nothing is reverted when a thread takes the worktree while it is being prepared (real git)", async () => {
+    const { root, work } = repo();
+    const wt1 = path.join(root, "work-wt-grok-1");
+    git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
+    writeFileSync(path.join(wt1, "a.txt"), "live edit\n");
+    const p1 = normalizePathNative(real(wt1));
+    let calls = 0;
+    const resolveBusy = async () => {
+      calls++;
+      // Released when the plan is made; held by the time the discard would run.
+      return calls === 1
+        ? { busyPaths: new Set(), heldPaths: new Set(), releasedPaths: new Set([p1]), threadsChecked: true, pathReasons: new Map(), t3Reachable: true }
+        : { busyPaths: new Set([p1]), heldPaths: new Set([p1]), releasedPaths: new Set(), threadsChecked: true, pathReasons: new Map(), t3Reachable: true };
+    };
+    await withHome(async () => {
+      await assert.rejects(
+        runWorktreeCommand({ botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/next" }, { resolveBusy }),
+        (e) => e.code === "worktree-held",
+      );
+    });
+    assert.equal(readFileSync(path.join(wt1, "a.txt"), "utf8"), "live edit\n");
+    assert.equal(git(wt1, "branch", "--show-current"), "feature/a");
+  });
+
+  it("a detached worktree's commits are saved before anything is reverted, under a branch name git accepts", () => {
+    const WT = "/Users/me/my dev/my repo~1-wt-CoreBot-1";
+    const plan = planBotWorktree({
+      repoPath: "/Users/me/my dev/my repo~1",
+      worktreeTag: "CoreBot",
+      branch: "feature/next",
+      worktreeLines: [{ path: WT, detached: true }],
+      porcelain: { [WT]: " M a.txt\n" },
+      mergedBranches: { [WT]: [] },
+      unpushedLog: { [WT]: "abc unmerged\n" },
+      defaultBranch: "main",
+      busyPaths: new Set(),
+      releasedPaths: new Set([WT]),
+    });
+    assert.deepEqual(plan.steps.map((st) => st.cmd), ["save-detached", "discard", "switch"]);
+    const name = `${plan.steps[0].prefix}abcdef12`;
+    assert.equal(name, "saved/my-repo-1-wt-CoreBot-1-abcdef12");
+    execFileSync("git", ["check-ref-format", "--branch", name]);
+  });
+
+  it("a squash-merged worktree with leftovers says so, and no commits are reported as unmerged", () => {
+    const WT = "/Users/me/dev/myrepo-wt-CoreBot-1";
+    const verdict = evaluateWorktreeReuse({
+      candidate: { path: WT, branch: "refs/heads/feature/x" },
+      porcelain: { [WT]: "?? stray.txt\n" },
+      mergedBranches: { [WT]: [] },
+      squashMerged: { [WT]: { via: "pull-request", pr: { number: 9, url: "u" } } },
+      unpushedLog: { [WT]: "abc squashed\n" },
+      defaultBranch: "main",
+      busyPaths: new Set(),
+      releasedPaths: new Set([WT]),
+    });
+    assert.equal(verdict.reusable, true);
+    assert.deepEqual(verdict.discard, { dirty: true, unmergedCommits: false });
+    assert.deepEqual(verdict.squashMerged, { via: "pull-request", pr: { number: 9, url: "u" } });
+  });
+
+  it("offline, a PR head this clone lacks is not fetched", () => {
+    const { work } = repo();
+    const head = git(work, "rev-parse", "HEAD");
+    const ran = [];
+    const spawnSync = (cmd, args, opts) => {
+      ran.push(args.join(" "));
+      return execFileSyncResult(cmd, args, opts);
+    };
+    const prs = [{ number: 3, headRefOid: "f".repeat(40), url: "u" }];
+    assert.equal(findMergedPullRequestAtHead("main", head, work, { offline: true, spawnSync, listMergedPullRequests: () => prs }), null);
+    assert.ok(!ran.some((a) => a.startsWith("fetch")));
   });
 
   it("are not reused without the release: the strict rule still applies", async () => {
@@ -158,7 +249,12 @@ describe("worktrees left by settled threads", () => {
           { id: "th_3", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-2", settledAt: "2026-10-01T00:00:00Z" },
           { id: "th_4", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-2", settledAt: null },
         ],
-        archivedThreads: [{ id: "th_5", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-3", archivedAt: "2026-10-01T00:00:00Z" }],
+        archivedThreads: [
+          { id: "th_5", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-3", archivedAt: "2026-10-01T00:00:00Z" },
+          { id: "th_6", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-4", archivedAt: "2026-10-01T00:00:00Z" },
+        ],
+        // A project's own folder: threads may run there with no worktree of their own.
+        projects: [{ id: "proj_1", workspaceRoot: "/Users/me/dev/repo-wt-grok-4" }],
       },
     });
     assert.deepEqual([...releasedPaths].sort(), ["/Users/me/dev/repo-wt-grok-1", "/Users/me/dev/repo-wt-grok-3"].map(normalizePathNative));

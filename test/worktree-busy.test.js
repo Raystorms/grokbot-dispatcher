@@ -166,12 +166,13 @@ describe("worktree busy resolution", () => {
     assert.equal(worktreeHoldVerdict({ id: "d", status: "completed", deletedAt: "2026-10-01T00:00:00Z" }).holds, false);
   });
 
-  it("a subagent thread lets go when its root thread is settled, archived or deleted, unless it runs or waits", () => {
+  it("a subagent thread lets go when its root thread is settled or archived, unless it runs or waits", () => {
     const sub = (over = {}) => ({ id: "th_sub", status: "idle", settledAt: null, lineage: { relationshipToParent: "subagent", parentThreadId: "th_root", rootThreadId: "th_root" }, ...over });
     const byId = (root) => new Map(root ? [["th_root", { id: "th_root", status: "completed", ...root }]] : []);
     assert.equal(worktreeHoldVerdict(sub(), byId({ settledAt: "2026-10-01T00:00:00Z" })).holds, false);
     assert.equal(worktreeHoldVerdict(sub(), byId({ archivedAt: "2026-10-01T00:00:00Z" })).holds, false);
-    assert.match(worktreeHoldVerdict(sub(), byId(null)).reason, /deleted thread/);
+    // A root missing from the snapshot may only be outside it: the subagent keeps holding.
+    assert.equal(worktreeHoldVerdict(sub(), byId(null)).holds, true);
     // The root still holds, or the subagent is busy itself: it keeps the worktree.
     assert.equal(worktreeHoldVerdict(sub(), byId({ settledAt: null })).holds, true);
     assert.equal(worktreeHoldVerdict(sub({ status: "running", activeRunId: "run_1" }), byId({ settledAt: "x" })).holds, true);
