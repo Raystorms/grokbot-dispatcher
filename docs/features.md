@@ -19,7 +19,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Launching threads and worktrees**
 - Start a T3 Code thread on any T3 project, with the account (instance), model and effort you choose; the bot's name is put in front of the title. Bots are known by their fixed Grok Bot agent ID (`--bot <id>`, not a secret), so renaming a bot keeps its threads, webhook and settings; its name is only shown.
-- Work in the project folder (optionally on a branch) or in a worktree of the bot's own. Free worktrees are reused only when they are clean, merged (squash merges included) and no thread holds them. Nothing is ever force-cleaned, reset or discarded: a `--branch` that already exists is used as it is (a branch only on `origin` is tracked, as for a PR) and only ever fast-forwarded, in a clean tree, to `--base` or `origin/<branch>`; the output says what was done.
+- Work in the project folder (optionally on a branch) or in a worktree of the bot's own. Free worktrees are reused when they are clean, merged (squash merges included) and no thread holds them, or when every thread that worked there is settled: then what was never committed is reverted, and committed work stays on a branch. Otherwise nothing is force-cleaned, reset or discarded: a `--branch` that already exists is used as it is (a branch only on `origin` is tracked, as for a PR) and only ever fast-forwarded, in a clean tree, to `--base` or `origin/<branch>`; the output says what was done.
 - `--skip-lfs` worktrees for reading big repos without downloading LFS files.
 - Register a folder as a T3 project.
 

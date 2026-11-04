@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assertSafeToReuseWithDefault, explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
-import { detectSquashMerge, executeWorktreePlan, isSquashMergedInto, isUpstreamGone } from "../lib/worktree/git-runner.js";
+import { detectSquashMerge, executeWorktreePlan, findMergedPullRequestAtHead, isSquashMergedInto, isUpstreamGone } from "../lib/worktree/git-runner.js";
 import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/state/worktree-options.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
@@ -283,6 +283,33 @@ describe("squash-merge detection (real git)", () => {
       pr: { number: 7, url: "u" },
     });
     assert.deepEqual(seen[0], ["feature/x", head]);
+  });
+
+  it("a merged PR whose head is ahead of the local HEAD counts as merged; one without the local HEAD does not", () => {
+    const { work } = squashRepo();
+    const head = git(work, "rev-parse", "HEAD");
+    // The PR got one more commit pushed from somewhere else before it merged.
+    git(work, "switch", "-q", "--detach");
+    writeFileSync(path.join(work, "d.txt"), "pushed from elsewhere\n");
+    git(work, "add", ".");
+    git(work, "commit", "-qm", "pushed from elsewhere");
+    const prHead = git(work, "rev-parse", "HEAD");
+    git(work, "switch", "-q", "feature/x");
+    const withPrs = (prs) => ({ listMergedPullRequests: () => prs });
+    assert.deepEqual(
+      detectSquashMerge("feature/x", "origin/main", work, withPrs([{ number: 8, headRefOid: prHead, url: "u" }])),
+      { via: "pull-request", pr: { number: 8, url: "u" } },
+    );
+    assert.notEqual(head, prHead);
+
+    // A local commit the PR never had: not merged.
+    writeFileSync(path.join(work, "e.txt"), "local only\n");
+    git(work, "add", ".");
+    git(work, "commit", "-qm", "local only");
+    assert.equal(
+      findMergedPullRequestAtHead("feature/x", git(work, "rev-parse", "HEAD"), work, withPrs([{ number: 8, headRefOid: prHead, url: "u" }])),
+      null,
+    );
   });
 
   it("the worktree command reuses a squash-merged bot worktree (not only --explain)", async () => {
