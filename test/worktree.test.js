@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { planBotWorktree, isWorkingTreeClean, assertSafeToReuseWithDefault } from "../lib/worktree/plan.js";
+import { planBotWorktree, explainBotWorktrees, isWorkingTreeClean, assertSafeToReuseWithDefault } from "../lib/worktree/plan.js";
 import { worktreeNamePrefix, listBotWorktrees, parseBotWorktreeDirName, nextWorktreeIndex, normalizePathNative } from "../lib/worktree/paths.js";
 import { executeWorktreePlan } from "../lib/worktree/git-runner.js";
 
@@ -269,6 +269,35 @@ describe("worktree safety", () => {
     assert.equal(plan.action, "reuse");
     assert.equal(plan.path, wtPath);
     assert.ok(isWorkingTreeClean(""));
+  });
+
+  it("reuses a clean detached worktree whose HEAD is in the default branch, and keeps one with commits of its own", () => {
+    const wtPath = "/Users/me/dev/myrepo-wt-CoreBot-1";
+    const input = (log) => ({
+      repoPath: "/Users/me/dev/myrepo",
+      worktreeTag: "CoreBot",
+      branch: "feature/next",
+      worktreeLines: [{ path: wtPath, detached: true }],
+      porcelain: { [wtPath]: "" },
+      mergedBranches: { [wtPath]: ["main"] },
+      branchAncestorMerged: { [wtPath]: false },
+      unpushedLog: { [wtPath]: log },
+      defaultBranch: "main",
+      busyPaths: new Set(),
+    });
+    const merged = planBotWorktree(input(""));
+    assert.equal(merged.action, "reuse");
+    assert.equal(merged.path, wtPath);
+    // No old branch to delete after the switch.
+    assert.ok(!merged.steps.some((st) => st.cmd === "branch"));
+
+    assert.equal(explainBotWorktrees(input(""))[0].reusable, true);
+
+    const ahead = planBotWorktree(input("abc123 work not in main\n"));
+    assert.equal(ahead.action, "create");
+    const [entry] = explainBotWorktrees(input("abc123 work not in main\n"));
+    assert.equal(entry.reusable, false);
+    assert.match(entry.reason, /commits on HEAD not in origin\/main/);
   });
 
   it("reuses a free worktree: switch to an existing branch (then fast-forward), track origin/<branch>, or a new branch with no upstream", () => {
