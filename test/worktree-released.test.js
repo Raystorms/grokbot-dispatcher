@@ -9,7 +9,7 @@ import { evaluateWorktreeReuse, explainBotWorktrees, planBotWorktree } from "../
 import { findMergedPullRequestAtHead } from "../lib/worktree/git-runner.js";
 import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
-import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
+import { resolveBusyWorktreePaths, worktreeHolders } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 
@@ -241,6 +241,34 @@ describe("worktrees left by settled threads", () => {
     );
   });
 
+  it("for sync and merge, a subagent whose root T3 no longer lists still holds its checkout", async () => {
+    const shell = {
+      threads: [{ id: "th_1", status: "idle", worktreePath: "/Users/me/dev/repo-wt-grok-1", settledAt: null, lineage: { relationshipToParent: "subagent", rootThreadId: "th_gone" } }],
+      archivedThreads: [],
+    };
+    const { holders } = await worktreeHolders("tok", "/Users/me/dev/repo-wt-grok-1", { shell });
+    assert.deepEqual(holders.map((h) => h.threadId), ["th_1"]);
+  });
+
+  it("offline, gh is still asked for a PR merged at exactly the local HEAD", () => {
+    const { work } = repo();
+    const head = git(work, "rev-parse", "HEAD");
+    const prs = [{ number: 5, headRefOid: head, baseRefName: "main", url: "u" }];
+    assert.deepEqual(findMergedPullRequestAtHead("feature/x", head, work, { offline: true, listMergedPullRequests: () => prs }, "main"), { number: 5, url: "u" });
+  });
+
+  it("a create claims its new path, so a second request for the same index is refused (real git)", async () => {
+    const { work } = repo();
+    await withHome(async () => {
+      await assert.rejects(
+        runWorktreeCommand({ botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/next" }, { tryClaimWorktree: () => false }),
+        (e) => e.code === "worktree-held",
+      );
+      const out = await runWorktreeCommand({ botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/next" }, {});
+      assert.equal(out.action, "create");
+    });
+  });
+
   it("are not reused without the release: the strict rule still applies", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-grok-1");
@@ -328,7 +356,7 @@ describe("worktrees left by settled threads", () => {
 
     // Another bot's Claude Code session was launched in a worktree a settled T3 thread points at.
     const dir2 = mkdtempSync(path.join(tmpdir(), "gd-busy-"));
-    upsertThread({ bot: "otherbot", threadId: "cc_1", backend: "claude", worktreePath: "/Users/me/dev/repo-wt-grok-6", createdAt: "2026-10-01T00:00:00.000Z" }, { dir: dir2 });
+    upsertThread({ bot: "KitBot", threadId: "cc_1", backend: "claude", worktreePath: "/Users/me/dev/repo-wt-grok-6", createdAt: "2026-10-01T00:00:00.000Z" }, { dir: dir2 });
     const cross = await resolveBusyWorktreePaths("grok", {
       token: "tok",
       dir: dir2,
@@ -336,6 +364,19 @@ describe("worktrees left by settled threads", () => {
       shell: { threads: [{ id: "th_8", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-6", settledAt: "2026-10-01T00:00:00Z" }], archivedThreads: [] },
     });
     assert.equal(cross.releasedPaths.size, 0);
+
+    // Settled, then asked to run again: its settled mark may be stale, so it isn't released.
+    const rerun = await resolveBusyWorktreePaths("grok", {
+      token: "tok",
+      dir,
+      claimsFile: path.join(dir, "grok.worktree-claims.json"),
+      shell: {
+        threads: [{ id: "th_9", status: "idle", worktreePath: "/Users/me/dev/repo-wt-grok-7", settledAt: "2026-10-01T00:00:00Z", latestRunRequestedAt: "2026-10-02T00:00:00Z" }],
+        archivedThreads: [],
+      },
+    });
+    assert.equal(rerun.releasedPaths.size, 0);
+    assert.equal(rerun.busyPaths.size, 0);
     assert.deepEqual([...releasedPaths].sort(), ["/Users/me/dev/repo-wt-grok-1", "/Users/me/dev/repo-wt-grok-3"].map(normalizePathNative));
     assert.deepEqual([...busyPaths], [normalizePathNative("/Users/me/dev/repo-wt-grok-2")]);
   });
