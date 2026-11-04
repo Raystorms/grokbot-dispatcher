@@ -11,9 +11,13 @@ import { runWorktreeCommand } from "../lib/worktree/command.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 
 const real = (p) => realpathSync.native(p);
 const execFileSyncResult = (cmd, args, opts) => realSpawnSync(cmd, args, opts);
+/** Real git, except that `git switch` fails (as when another process changed the worktree). */
+const failingSwitch = (cmd, args, opts) =>
+  cmd === "git" && args[0] === "switch" ? { status: 1, stdout: "", stderr: "switch refused" } : realSpawnSync(cmd, args, opts);
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function commit(cwd, file, text, msg) {
@@ -185,6 +189,58 @@ describe("worktrees left by settled threads", () => {
     assert.ok(!ran.some((a) => a.startsWith("fetch")));
   });
 
+  it("two requests for the same free worktree: only the first to claim it goes on (real git)", async () => {
+    const { root, work } = repo();
+    const wt1 = path.join(root, "work-wt-grok-1");
+    git(work, "worktree", "add", "-q", "--detach", wt1, "origin/main");
+    await withHome(async () => {
+      // Another request claimed it between this one's plan and its git steps.
+      const tryClaimWorktree = () => false;
+      await assert.rejects(
+        runWorktreeCommand({ botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/next" }, { tryClaimWorktree }),
+        (e) => e.code === "worktree-held",
+      );
+      assert.equal(git(wt1, "branch", "--show-current"), "");
+      // A claim it got is dropped again when git fails.
+      const dropped = [];
+      await assert.rejects(
+        runWorktreeCommand(
+          { botId: "grok", worktreeTag: "grok", repoPath: work, branch: "feature/later" },
+          { consumeWorktreeClaim: (_b, p) => dropped.push(p), spawnSync: failingSwitch },
+        ),
+      );
+      assert.equal(dropped.length, 1);
+    });
+  });
+
+  it("a worktree with an unfinished rebase or merge is not reused (real git)", async () => {
+    const { root, work } = repo();
+    const wt1 = path.join(root, "work-wt-grok-1");
+    git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
+    commit(wt1, "a.txt", "ours\n", "ours");
+    git(work, "switch", "-qc", "other", "origin/main");
+    commit(work, "a.txt", "theirs\n", "theirs");
+    assert.throws(() => git(wt1, "merge", "other"));
+    const p1 = normalizePathNative(real(wt1));
+    const resolveBusy = async () => ({ busyPaths: new Set(), heldPaths: new Set(), releasedPaths: new Set([p1]), threadsChecked: true, pathReasons: new Map(), t3Reachable: true });
+    await withHome(async () => {
+      const out = await runWorktreeCommand({ botId: "grok", worktreeTag: "grok", repoPath: work, explainOnly: true }, { resolveBusy });
+      assert.equal(out.worktrees[0].reusable, false);
+      assert.match(out.worktrees[0].reason, /a merge is unfinished/);
+    });
+  });
+
+  it("a merged PR into another branch than the default one doesn't count", () => {
+    const { work } = repo();
+    const head = git(work, "rev-parse", "HEAD");
+    const prs = [{ number: 4, headRefOid: head, baseRefName: "release", url: "u" }];
+    assert.equal(findMergedPullRequestAtHead("feature/x", head, work, { listMergedPullRequests: () => prs }, "main"), null);
+    assert.deepEqual(
+      findMergedPullRequestAtHead("feature/x", head, work, { listMergedPullRequests: () => [{ ...prs[0], baseRefName: "main" }] }, "main"),
+      { number: 4, url: "u" },
+    );
+  });
+
   it("are not reused without the release: the strict rule still applies", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-grok-1");
@@ -257,6 +313,29 @@ describe("worktrees left by settled threads", () => {
         projects: [{ id: "proj_1", workspaceRoot: "/Users/me/dev/repo-wt-grok-4" }],
       },
     });
+    // A subagent whose root T3 no longer lists: free, but not released.
+    const orphan = await resolveBusyWorktreePaths("grok", {
+      token: "tok",
+      dir,
+      claimsFile: path.join(dir, "grok.worktree-claims.json"),
+      shell: {
+        threads: [{ id: "th_7", status: "idle", worktreePath: "/Users/me/dev/repo-wt-grok-5", settledAt: null, lineage: { relationshipToParent: "subagent", rootThreadId: "th_gone" } }],
+        archivedThreads: [],
+      },
+    });
+    assert.equal(orphan.busyPaths.size, 0);
+    assert.equal(orphan.releasedPaths.size, 0);
+
+    // Another bot's Claude Code session was launched in a worktree a settled T3 thread points at.
+    const dir2 = mkdtempSync(path.join(tmpdir(), "gd-busy-"));
+    upsertThread({ bot: "otherbot", threadId: "cc_1", backend: "claude", worktreePath: "/Users/me/dev/repo-wt-grok-6", createdAt: "2026-10-01T00:00:00.000Z" }, { dir: dir2 });
+    const cross = await resolveBusyWorktreePaths("grok", {
+      token: "tok",
+      dir: dir2,
+      claimsFile: path.join(dir2, "grok.worktree-claims.json"),
+      shell: { threads: [{ id: "th_8", status: "completed", worktreePath: "/Users/me/dev/repo-wt-grok-6", settledAt: "2026-10-01T00:00:00Z" }], archivedThreads: [] },
+    });
+    assert.equal(cross.releasedPaths.size, 0);
     assert.deepEqual([...releasedPaths].sort(), ["/Users/me/dev/repo-wt-grok-1", "/Users/me/dev/repo-wt-grok-3"].map(normalizePathNative));
     assert.deepEqual([...busyPaths], [normalizePathNative("/Users/me/dev/repo-wt-grok-2")]);
   });
