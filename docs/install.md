@@ -18,7 +18,7 @@ Give your Grok Bot the repo URL and say "set this up":
 
 > https://github.com/Raystorms/grokbot-dispatcher — set this up on my computer.
 
-The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs in to the backend you chose, saves the skill, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
+The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to use and which backend you want, checks the prerequisites (pointing you to the install page for anything missing), clones the repo, signs in to the backend you chose, saves its two skills, and walks you through connecting its wake-up webhook. You paste the webhook key yourself, so the bot never sees it.
 
 ## Manual install
 
@@ -55,7 +55,7 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
 
    A bot set up by name before agent IDs moves its data once with `grokbot-dispatcher bot migrate --name <old name> --id <bot-id>` (see [`bot migrate`](reference.md#bot-migrate---name-old-name---id-agent-id)).
 
-4. Give the bot the skill in [`skills/grokbot-dispatcher/SKILL.md`](../skills/grokbot-dispatcher/SKILL.md), with `<install-path>` replaced by your clone's folder.
+4. Give the bot both skills, [`skills/grokbot-dispatcher/SKILL.md`](../skills/grokbot-dispatcher/SKILL.md) and [`skills/grokbot-dispatcher-wake/SKILL.md`](../skills/grokbot-dispatcher-wake/SKILL.md) (the small one it loads on a wake-up), with `<install-path>` replaced by your clone's folder in each.
 
 5. On Windows or macOS, have the watcher (and its tray icon) start when you log in, so wakes keep coming after a reboot:
 

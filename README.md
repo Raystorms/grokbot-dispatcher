@@ -54,6 +54,6 @@ Prefer to do it yourself? See [Install](docs/install.md).
 - [Bot setup](docs/bot-setup.md): the steps your bot follows to set itself up.
 - [Features](docs/features.md): everything the bot can do, and how a wake-up works.
 - [Backends](docs/backends.md): T3 Code, Claude Code and Codex, and how to watch or take over a session on each.
-- [The bot skill](skills/grokbot-dispatcher/SKILL.md): the instructions a bot follows to use it.
+- [The bot skills](skills/grokbot-dispatcher/SKILL.md): the instructions a bot follows to use it, plus a [small one for wake-ups](skills/grokbot-dispatcher-wake/SKILL.md).
 - [Reference](docs/reference.md): every command, flag and wake field.
 - [Contributing](docs/contributing.md) and the [license](LICENSE) (Apache 2.0).
