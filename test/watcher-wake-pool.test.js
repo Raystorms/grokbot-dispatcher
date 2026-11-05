@@ -33,7 +33,7 @@ const running = (id, n = 1) => shell(id, { status: "running", latestRunId: run(i
 const done = (id, n, sec, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: at(sec - 1), latestRunCompletedAt: at(sec), ...o });
 
 /** CoreBot's threads (and any of GuideBot's), on a fake clock: a 45 s settle window and the given pool. */
-function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null } = {}) {
+function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -55,6 +55,20 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
     dryRun,
+    // Takeover detection, with a takeover file in memory, when the test gives one.
+    ...(takeovers
+      ? {
+          fetchProjection: async () => ({ visibleTurnItems: [] }),
+          readSent: () => ({ messages: new Map(), requests: new Map() }),
+          readTakeovers: () => ({ threads: takeovers }),
+          updateTakeover: (id, fn) => {
+            const next = fn(takeovers[id]);
+            if (next) takeovers[id] = next;
+            else delete takeovers[id];
+            return next;
+          },
+        }
+      : {}),
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     fetchResultProjection: async (threadId) => (await onFetch?.(threadId), {
       runs: [],
@@ -211,6 +225,20 @@ describe("wake pool", () => {
     await s.show(30, done("th_b", 1, 30));
     await s.show(56);
     await s.show(76);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+  });
+
+  it("a held end of a thread the user took over is neither carried nor sent by itself (Codex review)", async () => {
+    const takeovers = {};
+    const s = setup({ takeovers });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(56);
+    assert.equal(s.state.threads.th_a.outcome, "pool-held");
+    takeovers.th_a = { bot: "CoreBot", state: "taken-over", since: at(60), at: at(60) };
+    await s.show(76);
+    await s.show(200);
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
   });
 });

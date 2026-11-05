@@ -102,6 +102,11 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       await runSettle(parsed(BOT_ID, "org_2"), "unsettle");
       await runSettle(parsed(BOT_ID, "org_3"), "unarchive");
       for (const id of ["org_2", "org_3"]) assert.ok(getThread(id).reopenedAt, `${id} marked`);
+      // A reopen that failed leaves no mark a later user reopen would count (Codex review).
+      settleThreads([{ threadId: "org_down", settledAt: T0 }, { threadId: "org_arch1", settledAt: T0 }]);
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "unsettle"));
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_arch1"), "unsettle"), (e) => e.code === "thread-archived");
+      for (const id of ["org_down", "org_arch1"]) assert.equal(getThread(id).reopenedAt, undefined, `${id} unmarked`);
       // settle marks nothing.
       settleThreads([{ threadId: "org_1", settledAt: T0 }]);
       await runSettle(parsed(BOT_ID, "org_1"), "settle");
