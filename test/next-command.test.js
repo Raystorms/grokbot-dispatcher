@@ -19,6 +19,8 @@ function fakes({ launchError } = {}) {
       resolveThread: async (raw) => ({ threadId: THREAD_ID.endsWith(raw) || THREAD_ID === raw ? THREAD_ID : raw }),
       getThread: (id) => (id === THREAD_ID ? record : null),
       selectedBackend: "t3",
+      // The worktree's folder is there (a gone one is made again: next-worktree tests).
+      existsSync: () => true,
       organizeThread: async ({ thread, action }) => {
         order.push(`${action} ${thread}`);
         return { threadId: thread, action };

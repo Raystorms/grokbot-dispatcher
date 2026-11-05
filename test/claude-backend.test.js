@@ -21,7 +21,7 @@ import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from
 import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
 import { openWorker } from "../lib/backend/index.js";
-import { findSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
+import { findSession, markSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { readSentLog, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { HOOK_EVENTS, claimHookEvents, promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
@@ -520,6 +520,18 @@ describe("stop, wait and read", () => {
 
       await sendPrompt(BOT, THREAD, "Continue", {}, live.deps);
       assert.equal(findSession(THREAD).archivedAt, undefined, "in use again");
+    });
+  });
+
+  it("a send into a settled session unsettles it, as on T3 and Codex, so the watcher tracks it again", async () => {
+    await inHome({}, async ({ worktree }) => {
+      recorded(worktree, { state: "idle" });
+      markSession(THREAD, "settledAt", true);
+      assert.ok(findSession(THREAD).settledAt);
+      const live = fakeCli({ agent: { id: SHORT, sessionId: CLAUDE_SESSION_UUID, kind: "background", status: "idle", pid: 4242 } });
+      await sendPrompt(BOT, THREAD, "One more thing", {}, live.deps);
+      assert.equal(findSession(THREAD).settledAt, undefined);
+      assert.equal(sessionShellThread(findSession(THREAD)).settledAt ?? null, null, "not settled, for the watcher");
     });
   });
 

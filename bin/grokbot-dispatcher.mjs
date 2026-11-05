@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { parseArgv } from "../lib/cli/parse-args.js";
-import { commandHelp } from "../lib/cli/help.js";
+import { commandHelp, commandHelpFor } from "../lib/cli/help.js";
 import { printJson, fail, KNOWN_ERROR_CODES } from "../lib/cli/output.js";
 import { redactSecrets } from "../lib/redact.js";
 import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { applyBotFlags } from "../lib/cli/bot-flags.js";
 import { ensureThreadStore } from "../lib/state/thread-store.js";
+
+const HELP_HINT = 'Run "grokbot-dispatcher --help" for every command, or "grokbot-dispatcher help <command>" for one.';
 
 async function main() {
   let parsed;
@@ -16,8 +18,17 @@ async function main() {
     fail(e.message);
   }
 
-  if (parsed.flags.help || parsed.positional.length === 0) {
-    printJson({ ok: true, help: commandHelp() });
+  // `help <command>` / `--help <command>`: that command's help alone, as plain text (no JSON to unescape).
+  const asksHelp = parsed.positional[0] === "help";
+  if (parsed.flags.help || asksHelp || parsed.positional.length === 0) {
+    const topic = parsed.positional[asksHelp ? 1 : 0];
+    if (!topic) {
+      printJson({ ok: true, help: commandHelp() });
+      return;
+    }
+    const text = commandHelpFor(topic);
+    if (!text) fail(`No help for "${topic}": it is not a command`, 1, { hint: HELP_HINT });
+    process.stdout.write(`${text}\n`);
     return;
   }
 
@@ -27,7 +38,7 @@ async function main() {
 
   try {
     const run = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
-    if (!run) fail(`Unknown command "${cmd}"`, 1, { help: commandHelp() });
+    if (!run) fail(`Unknown command "${cmd}"`, 1, { hint: HELP_HINT });
     // Before the watcher starts: a bot still passing its old name is told how to move to its ID first.
     applyBotFlags(parsed);
     // The first command of a new version moves what older ones kept in their own thread files into the thread store
