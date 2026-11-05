@@ -4,7 +4,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { planNotifications } from "../lib/watcher/core/planning.js";
 import { parseNotifyConfig } from "../lib/state/notify-config.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
-import { resolveWakePolicy } from "../lib/wake/policy.js";
+import { defaultPoolSeconds, resolveWakePolicy } from "../lib/wake/policy.js";
 import { cliEnv } from "./cli-env.js";
 import { BOT_ID, THREAD_ID } from "./fixtures.js";
 
@@ -125,6 +125,19 @@ describe("wake policy: settings", () => {
     assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
   });
 
+  it("settings.json's wakePoolSeconds is the pool window of every act bot that set none; 30 when it is unset or unusable", () => {
+    assert.equal(defaultPoolSeconds({ wakePoolSeconds: 60 }), 60);
+    assert.equal(defaultPoolSeconds({ wakePoolSeconds: 0 }), 0);
+    for (const bad of [{}, { wakePoolSeconds: -1 }, { wakePoolSeconds: 601 }, { wakePoolSeconds: "x" }, { wakePoolSeconds: 1.5 }, null]) assert.equal(defaultPoolSeconds(bad), undefined, JSON.stringify(bad));
+    const config = { wake: { GuideBot: { poolSeconds: 5 }, ScribeBot: { wakePolicy: "all" }, KitBot: { settleSeconds: 10 } } };
+    assert.deepEqual([resolveWakePolicy(config, "CoreBot", undefined, 60).poolSeconds, resolveWakePolicy(config, "CoreBot", undefined, 60).poolMs], [60, 60_000]);
+    assert.equal(resolveWakePolicy(config, "KitBot", undefined, 0).poolSeconds, 0, "a bot with other settings of its own still takes the default");
+    assert.equal(resolveWakePolicy(config, "GuideBot", undefined, 60).poolSeconds, 5, "the bot's own --pool wins");
+    assert.equal(resolveWakePolicy(config, "ScribeBot", undefined, 60).poolSeconds, 0, "all still sends every wake at once");
+    assert.equal(resolveWakePolicy(config, "CoreBot", undefined, undefined).poolSeconds, 30);
+    assert.equal(resolveWakePolicy(config, "CoreBot", undefined, "bad").poolSeconds, 30);
+  });
+
   it("notify.json keeps only usable wake settings", () => {
     const cfg = parseNotifyConfig(
       JSON.stringify({ bots: {}, wake: { CoreBot: { wakePolicy: "some", settleSeconds: 9999, resend: "all" }, GuideBot: "act", KitBot: { settleSeconds: 30, extra: 1 }, TestBot: { poolSeconds: 90 }, ScribeBot: { poolSeconds: -1 } } }),
@@ -150,6 +163,11 @@ describe("wake policy: settings", () => {
     assert.match(cli("wake", "--bot", BOT_ID, "--pool", "601").error, /--pool must be whole seconds, 0-600/);
     const reset = cli("wake", "--bot", BOT_ID, "--reset");
     assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, poolSeconds: 30, resend: "input-only" }]);
+    // The dispatcher's default pool window (settings.json) is what a bot without its own gets.
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "settings.json"), JSON.stringify({ wakePoolSeconds: 12 }));
+    assert.equal(cli("wake", "--bot", BOT_ID, "--settle", "50").effective.poolSeconds, 12);
+    assert.equal(cli("wake", "--bot", BOT_ID, "--pool", "3").effective.poolSeconds, 3);
+    cli("wake", "--bot", BOT_ID, "--reset");
     // Reset left no empty map behind (read as the file is: `notify list` would show {} either way).
     assert.equal(JSON.parse(readFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), "utf8")).wake, undefined);
     for (const bad of [["--policy", "some"], ["--settle", "-1"], ["--settle", "601"], ["--resend", "never"], []]) {
