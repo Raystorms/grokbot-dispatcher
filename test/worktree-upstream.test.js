@@ -64,6 +64,17 @@ describe("project upstream", () => {
     });
   });
 
+  it("is found from a worktree of the repository too, as next --branch passes one (Codex review)", async () => {
+    const r = forkRepos();
+    gitIn(r.app, "remote", "add", "upstream", r.upstream);
+    await withHome(r.home, async () => {
+      setProjectUpstream(r.app, "upstream");
+      const out = await runWorktreeCommand({ botId: BOT, worktreeTag: BOT, repoPath: r.wt, branch: "fix/from-worktree" });
+      assert.equal(out.base, "upstream/main");
+      assert.equal(out.baseSha, r.upstreamMain);
+    });
+  });
+
   it("takes a GitHub owner/name without adding a remote, and refuses one it can't fetch", async () => {
     const r = forkRepos();
     // The test's stand-in for GitHub: git reads the https link from the local repository.

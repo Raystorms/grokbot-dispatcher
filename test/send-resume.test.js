@@ -129,7 +129,7 @@ describe("launch --worktree without --repo-path", () => {
     }));
 
   it("refuses --pr without --worktree, or with --base or --worktree-path", () =>
-    inHome(async () => {
+    inHome(async (fake) => {
       for (const [values, flags] of [
         [{ pr: "7" }, {}],
         [{ pr: "7", base: "main", branch: "x" }, { worktree: true }],
@@ -138,5 +138,8 @@ describe("launch --worktree without --repo-path", () => {
         await assert.rejects(launchWith(values, flags), /--pr needs --worktree/);
       }
       await assert.rejects(launchWith({ pr: "seven" }), /launch --pr requires --pr <number>/);
+      // A --worktree-path without --branch is refused, never swapped for a worktree of the project (Codex review).
+      await assert.rejects(launchWith({ "worktree-path": "/Users/me/elsewhere" }), /--worktree-path needs --branch/);
+      assert.equal(fake.calls.some((c) => c[0] === "prepare"), false);
     }));
 });
