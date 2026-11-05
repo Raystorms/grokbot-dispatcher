@@ -233,6 +233,43 @@ describe("wake pool", () => {
     assert.ok(!s.posts.some((p) => p.status === "question-pending"), "nor sent by itself");
   });
 
+  it("a carried question answered back to the end its pause covered is not re-sent (Codex review)", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    const asking = shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_3", kind: "user_input" } });
+    await s.show(60, asking);
+    await s.show(76, asking);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => x.status)]), [["th_b", ["question-pending"]]]);
+    // As delivery.js records a question over a pause: it stands for the end the pause covered too.
+    s.state.threads.th_c.covers = `completed:${run("th_c", 1)}`;
+    await s.show(80, done("th_c", 1, 5));
+    await s.show(76 + 31 * 60, done("th_c", 1, 5));
+    assert.equal(s.posts.length, 1, "answered: nothing re-sent");
+  });
+
+  it("a pause wake held while its compaction still runs past its cap is carried, not dropped (Codex review)", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c", 2));
+    await s.show(30, done("th_b", 1, 30));
+    // Seeded as the pause controller and a pool hold leave them (the controller itself is off in this setup): the
+    // pause waits on its compaction run, which still runs, so the thread derives nothing yet.
+    const wakeKey = `paused-low-usage:${run("th_c", 1)}`;
+    s.state.pauses = { th_c: { bot: "CoreBot", wakeKey, awaitRunId: run("th_c", 2), woken: true } };
+    s.state.threads.th_c = {
+      bot: "CoreBot",
+      key: wakeKey,
+      status: "paused-low-usage",
+      at: at(60),
+      heldAt: at(60),
+      outcome: "pool-held",
+      payload: { bot: "CoreBot", threadId: "th_c", title: "Part th_c", status: "paused-low-usage", reason: "paused-low-usage", at: at(60), resetAt: null, resumeAt: null, compacted: "unknown" },
+    };
+    await s.show(60, running("th_c", 2));
+    await s.show(76, running("th_c", 2));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => [x.threadId, x.status])]), [["th_b", [["th_c", "paused-low-usage"]]]]);
+  });
+
   it("a failed run is pooled like a completed one, with its error and result", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
