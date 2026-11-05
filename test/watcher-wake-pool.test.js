@@ -116,7 +116,7 @@ describe("wake pool", () => {
     assert.equal(withHints(wake).readNeeded, false, "everything the bot needs for both threads is in the wake");
     assert.match(withHints(wake).next, /\+1 pooled/);
     assert.equal(s.state.threads.th_a.outcome, "pool-released");
-    assert.equal(s.state.threads.th_b.payload.pooled[0].result, undefined, "the state file keeps no result text");
+    assert.equal(s.state.threads.th_b.payload.pooled, undefined, "the state file keeps no pooled ends: a re-send is about B alone");
     // Nothing more, however long they sit (A is told: no unwoken stall either).
     await s.show(4000, done("th_a", 1, 10), done("th_b", 1, 30));
     assert.equal(s.posts.length, 1);

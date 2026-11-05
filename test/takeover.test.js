@@ -122,6 +122,24 @@ const LAUNCH = userMsg("launch", "2026-10-21T08:00:00.000Z");
 const BOT_SENT = { messages: new Map([["launch", "CoreBot"], ["bot2", "CoreBot"]]), requests: new Map() };
 
 describe("watcher: takeover", () => {
+  it("a user-stepped-in wake on its way keeps the watcher from being idle (the auto-update waits) (Codex review)", async () => {
+    let open;
+    const gate = new Promise((r) => (open = r));
+    const t = setup({ projection: proj([LAUNCH]), sent: BOT_SENT, respond: (p) => (p.status === "user-stepped-in" ? gate : { ok: true, status: 200, attempts: 1 }) });
+    t.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
+    await settle(t.core);
+    assert.equal(t.core.idle(), true);
+    const mine = userMsg("mine", "2026-10-21T08:03:00.000Z");
+    t.holder.projection = proj([LAUNCH, mine]);
+    t.core.applyHttpSnapshot({ snapshotSequence: 2, threads: [thread({ latestRunId: "run_2", latestUserMessageAt: mine.updatedAt, latestRunCompletedAt: "2026-10-21T08:03:30.000Z" })] });
+    await settle(t.core);
+    assert.deepEqual(t.posts.map((p) => p.status), ["user-stepped-in"]);
+    assert.equal(t.core.idle(), false, "its POST hasn't answered");
+    open({ ok: true, status: 200, attempts: 1 });
+    await settle(t.core);
+    assert.equal(t.core.idle(), true);
+  });
+
   it("an answer typed while a question is pending is not a takeover; the next state notifies as normal", async () => {
     const { core, posts, holder, takeoverFile } = setup({ projection: proj([LAUNCH]), sent: BOT_SENT });
     const req = { id: "rq", kind: "user_input", status: "pending", createdAt: "2026-10-21T08:00:30.000Z" };
