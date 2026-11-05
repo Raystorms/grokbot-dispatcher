@@ -136,13 +136,50 @@ describe("gate", () => {
     assert.match(gate.checks.at(-1).detail, /head moved to ffffffffffff/);
   });
 
-  it("fails when no checkout has the PR's branch", async () => {
+  it("fails when no checkout has the PR's branch or its head commit", async () => {
     const r = makeRepos();
-    const { run } = fakeGh(prFields(r.head, { headRefName: "elsewhere" }));
+    const { run } = fakeGh(prFields("0".repeat(40), { headRefName: "elsewhere" }));
     const gate = await runGate({ pr: 7, repoPath: r.app }, { ...quick, run });
     assert.equal(statusOf(gate).checkout, "fail");
     assert.equal(gate.checkout, null);
     assert.equal(gate.passed, false);
+  });
+
+  it("passes a thread that pushed its local branch under another name, by the PR's head commit", async () => {
+    const r = makeRepos();
+    // The thread's worktree is on `feature`; it pushed that as `renamed`, which the PR's head ref names.
+    gitIn(r.wt, "push", "-q", "origin", "feature:renamed");
+    const { run, calls } = fakeGh(prFields(r.head, { headRefName: "renamed" }));
+    for (const from of [r.app, r.wt]) {
+      const gate = await runGate({ pr: 7, repoPath: from }, { ...quick, run });
+      assert.equal(gate.passed, true, JSON.stringify(gate.checks));
+      assert.equal(gate.checkout, r.wt);
+      assert.deepEqual([gate.branch, gate.localBranch], ["renamed", "feature"]);
+      assert.match(gate.checks.find((c) => c.name === "checkout").detail, /local branch feature, pushed as renamed/);
+      assert.match(gate.checks.find((c) => c.name === "fetch").detail, /origin\/renamed/);
+    }
+    assert.ok(calls.every((a) => a[1] === "view"), "only reads the PR");
+  });
+
+  it("prefers the checkout at the PR's head over a stale one on a branch of the same name", async () => {
+    const r = makeRepos();
+    // A second worktree on a local `renamed` that never got the thread's commit; the PR's head is the thread's.
+    const stale = `${r.root}/app-stale`;
+    gitIn(r.app, "worktree", "add", "-q", "-b", "renamed", stale, "main");
+    gitIn(r.wt, "push", "-q", "origin", "feature:renamed");
+    const { run } = fakeGh(prFields(r.head, { headRefName: "renamed" }));
+    const gate = await runGate({ pr: 7, repoPath: r.app }, { ...quick, run });
+    assert.equal(gate.checkout, r.wt);
+    assert.equal(gate.passed, true, JSON.stringify(gate.checks));
+  });
+
+  it("finds a branch that tracks the PR's head ref though its head is behind, and fails only its head check", async () => {
+    const r = makeRepos();
+    gitIn(r.wt, "push", "-q", "-u", "origin", "feature:renamed");
+    const { run } = fakeGh(prFields("1".repeat(40), { headRefName: "renamed" }));
+    const gate = await runGate({ pr: 7, repoPath: r.app }, { ...quick, run });
+    assert.equal(gate.checkout, r.wt);
+    assert.equal(statusOf(gate).head, "fail");
   });
 });
 

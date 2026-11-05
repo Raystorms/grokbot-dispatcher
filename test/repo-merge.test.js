@@ -8,13 +8,13 @@ import { fileURLToPath } from "node:url";
 import { BOT_ID, OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { fakeGh, makeRepos, prFields, quick } from "./repo-helpers.js";
+import { fakeGh, gitIn, makeRepos, prFields, quick } from "./repo-helpers.js";
 import { resolveMergeMethod, runMerge } from "../lib/repo/merge.js";
 import { setMergeMethod } from "../lib/state/settings.js";
-import { insideThread } from "../lib/repo/thread-guard.js";
+import { assertNotInThread, insideThread } from "../lib/repo/thread-guard.js";
 import { recordSession } from "../lib/state/session-registry.js";
 import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
-import { ARCHIVED_NOTE, getThread, upsertThread } from "../lib/state/thread-store.js";
+import { ARCHIVED_NOTE, getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -113,6 +113,28 @@ describe("merge", () => {
       assert.equal(out.warnings?.length ?? 0, 0);
       const rec = getThread(THREAD_ID);
       assert.deepEqual([rec.state, rec.settledNote], ["settled", ARCHIVED_NOTE]);
+    });
+  });
+
+  it("merges a PR its thread pushed under another branch name, and settles the threads on its local branch", async () => {
+    const r = makeRepos();
+    gitIn(r.wt, "push", "-q", "origin", "feature:renamed");
+    let done = false;
+    const pr = (o = {}) => prFields(r.head, { headRefName: "renamed", ...o });
+    const { run, calls } = fakeGh(() => pr(done ? { state: "MERGED" } : {}), { onMerge: () => ((done = true), { code: 0 }) });
+    const threads = fakeThreads({
+      [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false },
+      // Another checkout of the repository, logged on the local branch name.
+      [OTHER_THREAD_ID]: { id: OTHER_THREAD_ID, worktreePath: r.app, branch: "feature", settled: false },
+    });
+    await withHome(r.home, async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.app, branch: "feature" });
+      const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
+      assert.equal(out.merged, true, JSON.stringify(out.gate.checks));
+      assert.deepEqual([out.branch, out.localBranch], ["renamed", "feature"]);
+      assert.deepEqual(calls.find((a) => a[1] === "merge"), ["pr", "merge", "7", "--merge", "--match-head-commit", r.head]);
+      assert.deepEqual(new Set(out.settled), new Set([THREAD_ID, OTHER_THREAD_ID]));
     });
   });
 
@@ -217,6 +239,41 @@ describe("merge never runs inside a dispatched thread", () => {
       assert.match(insideThread({ env: {}, cwd: r.app }), /claude-s2/);
       recordSession({ bot: BOT, backend: "claude", threadId: "claude-s2", sessionId: "s2", worktree: r.app, state: "stopped" });
       assert.equal(insideThread({ env: {}, cwd: r.app }), null, "a stopped session runs nothing there: the lead bot may merge from the main checkout");
+    });
+  });
+
+  it("a settled thread no longer owns its worktree, nor does a bot worktree every logged thread let go of count by name", async () => {
+    const r = makeRepos();
+    await withHome(r.home, async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      assert.match(insideThread({ env: {}, cwd: r.wt }), new RegExp(`thread ${THREAD_ID}'s worktree`));
+      settleThreads([{ threadId: THREAD_ID }]);
+      assert.equal(insideThread({ env: {}, cwd: r.wt }), null);
+      await assertNotInThread({ env: {}, cwd: r.wt }, { openThreadWorker: async () => assert.fail("a Settled record needs no backend") });
+      // A newer Active thread on the same worktree owns it again.
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      assert.match(insideThread({ env: {}, cwd: r.wt }), new RegExp(`thread ${OTHER_THREAD_ID}'s worktree`));
+      // Settled or not, a thread's own marks still say this runs in it.
+      assert.match(insideThread({ env: { T3CODE_THREAD_ID: THREAD_ID }, cwd: r.root }), /T3 thread/);
+    });
+  });
+
+  it("an Active T3 thread T3 already archived, settled or deleted lets go of its worktree; one T3 can't be asked about holds", async () => {
+    const r = makeRepos();
+    const ask = (summary) => ({
+      openThreadWorker: async (threadId) => ({ threadId, worker: { connect: async () => {}, threads: { get: async () => (summary instanceof Error ? Promise.reject(summary) : summary) } } }),
+    });
+    await withHome(r.home, async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      const where = { env: {}, cwd: path.join(r.wt) };
+      for (const summary of [{ id: THREAD_ID, archived: true }, { id: THREAD_ID, settled: true }, null]) {
+        await assertNotInThread(where, ask(summary));
+      }
+      for (const summary of [{ id: THREAD_ID, settled: false, archived: false }, new Error("T3 unreachable")]) {
+        const e = await refusal(() => assertNotInThread(where, ask(summary)));
+        assert.equal(e.code, "merge-in-thread");
+      }
+      assert.equal(getThread(THREAD_ID).state, "active", "only judged, never settled or changed");
     });
   });
 

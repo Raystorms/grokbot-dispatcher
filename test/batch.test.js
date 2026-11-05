@@ -1,0 +1,130 @@
+// `batch`: several commands in one call, each checked as if run alone, one combined JSON result.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { MAX_STEPS, parseBatch, run, splitCommandLine } from "../lib/cli/commands/batch.js";
+import { fail } from "../lib/cli/output.js";
+import { BOT_ID } from "./fixtures.js";
+import { cliEnv } from "./cli-env.js";
+
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
+
+/** The CLI in an empty home with `input` on stdin: its one JSON object and exit code. */
+function cli(args, input) {
+  const home = mkdtempSync(path.join(tmpdir(), "gd-batch-"));
+  const r = spawnSync(process.execPath, [BIN, ...args], { env: cliEnv(home), input, encoding: "utf8", timeout: 30_000 });
+  return { code: r.status, json: JSON.parse(r.stdout), home };
+}
+
+/** A runCommand that records each step's parsed argv and answers from `answers` by command name. */
+function fakeRun(answers) {
+  const ran = [];
+  const runCommand = async (parsed) => {
+    const cmd = parsed.positional[0];
+    ran.push({ cmd, values: parsed.values, flags: parsed.flags });
+    const a = answers[cmd];
+    return typeof a === "function" ? a(parsed) : a;
+  };
+  return { runCommand, ran };
+}
+
+describe("batch input", () => {
+  it("splits a line as a shell would: quotes, escaped quotes, and Windows backslashes kept", () => {
+    assert.deepEqual(splitCommandLine(`send --bot b --text "fix \\"it\\" now" --x 'a b'`), ["send", "--bot", "b", "--text", 'fix "it" now', "--x", "a b"]);
+    assert.deepEqual(splitCommandLine(String.raw`worktree --repo-path C:\Users\me\app ""`), ["worktree", "--repo-path", String.raw`C:\Users\me\app`, ""]);
+    assert.throws(() => splitCommandLine(`send --text "open`), /unclosed " quote/);
+  });
+
+  it("takes one command per line or a JSON array, skips blanks and comments, and drops a leading program name", () => {
+    const steps = parseBatch(`# settle, then launch\n\ngrokbot-dispatcher settle --bot b --thread t\n["send","--bot","b","--text","two\\nlines"]\n`);
+    assert.deepEqual(steps, [
+      { line: 3, argv: ["settle", "--bot", "b", "--thread", "t"] },
+      { line: 4, argv: ["send", "--bot", "b", "--text", "two\nlines"] },
+    ]);
+    assert.throws(() => parseBatch("# nothing\n"), /no commands/);
+    assert.throws(() => parseBatch('["send", 1]'), /line 1: a JSON line is an array of strings/);
+    assert.throws(() => parseBatch(Array(MAX_STEPS + 1).fill("threads").join("\n")), /at most 50/);
+  });
+});
+
+describe("batch run", () => {
+  it("runs every step in order and gives each one's result", async () => {
+    const { runCommand, ran } = fakeRun({ settle: { ok: true, settled: true }, launch: { ok: true, threadId: "th_2" } });
+    const out = await run({ values: {}, flags: {} }, "batch", { input: "settle --bot b --thread th_1\nlaunch --bot b --title next\n", runCommand });
+    assert.deepEqual(ran.map((r) => [r.cmd, r.values.bot]), [["settle", "b"], ["launch", "b"]]);
+    assert.equal(out.ok, true);
+    assert.deepEqual([out.ran, out.failed, out.skipped], [2, 0, 0]);
+    assert.deepEqual(out.steps.map((s) => [s.step, s.line, s.command, s.result]), [
+      [1, 1, "settle", { ok: true, settled: true }],
+      [2, 2, "launch", { ok: true, threadId: "th_2" }],
+    ]);
+  });
+
+  it("stops at the first failure, unless --keep-going", async () => {
+    const answers = {
+      send: () => {
+        const e = new Error("thread gone");
+        e.code = "thread-gone";
+        throw e;
+      },
+      compact: { ok: true },
+      // A command that calls fail(): it fails its step and doesn't end the process.
+      read: () => fail("read requires a thread id and --bot <id>"),
+    };
+    const input = "send --bot b --thread t\nread\ncompact --bot b --thread t\n";
+    const first = fakeRun(answers);
+    const stopped = await run({ values: {}, flags: {} }, "batch", { input, runCommand: first.runCommand });
+    assert.equal(stopped.ok, false);
+    assert.deepEqual(first.ran.map((r) => r.cmd), ["send"]);
+    assert.deepEqual([stopped.ran, stopped.failed, stopped.skipped], [1, 1, 2]);
+    assert.deepEqual(stopped.steps[0].result, { ok: false, error: "thread gone", code: "thread-gone" });
+
+    const all = fakeRun(answers);
+    const kept = await run({ values: {}, flags: { "keep-going": true } }, "batch", { input, runCommand: all.runCommand });
+    assert.deepEqual(all.ran.map((r) => r.cmd), ["send", "read", "compact"]);
+    assert.deepEqual([kept.ok, kept.ran, kept.failed, kept.skipped], [false, 3, 2, 0]);
+    assert.deepEqual(kept.steps[1].result, { ok: false, error: "read requires a thread id and --bot <id>" });
+    assert.deepEqual(kept.steps[2].result, { ok: true });
+  });
+
+  it("refuses help, a nested batch and the long-running commands as steps, and a step's bad flags fail that step", async () => {
+    const { runCommand, ran } = fakeRun({});
+    const out = await run({ values: {}, flags: { "keep-going": true } }, "batch", { input: "batch\nwatch\nhelp send\nsend --help\nsend --bot\nsetup ui\nhook --backend claude\n", runCommand });
+    assert.equal(ran.length, 0);
+    assert.deepEqual(out.steps.map((s) => s.result.ok), Array(7).fill(false));
+    assert.match(out.steps[0].result.error, /batch can't run in a batch/);
+    assert.match(out.steps[2].result.error, /can't be help/);
+    assert.match(out.steps[4].result.error, /Missing value for --bot/);
+  });
+});
+
+describe("batch from the CLI", () => {
+  it("checks each step's --bot as if run alone, prints one JSON object and exits 1 on a failed step", () => {
+    const r = cli(["batch"], `store --check\nthreads --bot CoreBot\nstore --check\n`);
+    assert.equal(r.code, 1);
+    assert.equal(r.json.ok, false);
+    assert.deepEqual(r.json.steps.map((s) => [s.command, s.result.ok]), [["store", true], ["threads", false]]);
+    assert.equal(r.json.steps[1].result.code, "bot-id-invalid");
+    assert.equal(r.json.skipped, 1);
+  });
+
+  it("reads --file, and exits 0 when every step passed", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-batch-file-"));
+    const file = path.join(dir, "steps.txt");
+    writeFileSync(file, `store --check\n["store","--search","--bot","${BOT_ID}"]\n`);
+    const r = cli(["batch", "--file", file], "");
+    assert.equal(r.code, 0, JSON.stringify(r.json));
+    assert.deepEqual(r.json.steps.map((s) => [s.command, s.result.ok]), [["store", true], ["store", true]]);
+    assert.deepEqual(r.json.steps[1].result.threads, []);
+  });
+
+  it("an unknown step command fails that step with the help pointer", () => {
+    const r = cli(["batch"], "bogus\n");
+    assert.equal(r.code, 1);
+    assert.deepEqual([r.json.steps[0].result.error, /help <command>/.test(r.json.steps[0].result.hint)], ['Unknown command "bogus"', true]);
+  });
+});

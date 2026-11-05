@@ -7,9 +7,10 @@ import {
   isThreadBlockingWorktreeReuse,
   resolveBusyWorktreePaths,
   worktreeHoldVerdict,
+  worktreeHolders,
 } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
-import { upsertThread } from "../lib/state/thread-store.js";
+import { ARCHIVED_NOTE, DELETED_NOTE, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
 /** The bot's threads (the bot is the file name's `<bot>.threads.json` part) into the thread store in the file's folder. */
 function writeThreadLog(file, threads) {
@@ -37,6 +38,37 @@ describe("worktree busy resolution", () => {
     assert.deepEqual([...heldPaths], [normalizePathNative("C:\\dev\\myrepo-wt-grok-2")]);
     assert.equal(threadsChecked, true);
     assert.match(pathReasons.get(normalizePathNative("C:\\dev\\myrepo-wt-grok-2")), /logged claude thread claude-sess_1/);
+  });
+
+  it("a Settled record holds no worktree: not another backend's, nor a T3 one when T3 can't be asked", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const logFile = join(dir, "grok.threads.json");
+    writeThreadLog(logFile, [
+      { threadId: "th_done", worktreePath: "C:\\dev\\myrepo-wt-grok-1", projectId: "p", createdAt: "2020-01-01T00:00:00.000Z" },
+      { threadId: "claude-sess_done", backend: "claude", worktreePath: "C:\\dev\\myrepo-wt-grok-2", createdAt: "2020-01-01T00:00:00.000Z" },
+      { threadId: "th_live", worktreePath: "C:\\dev\\myrepo-wt-grok-3", projectId: "p", createdAt: "2020-01-01T00:00:00.000Z" },
+    ]);
+    settleThreads([{ threadId: "th_done" }, { threadId: "claude-sess_done", note: DELETED_NOTE }], { dir });
+    const deps = { dir, claimsFile: join(dir, "grok.worktree-claims.json") };
+    const noToken = await resolveBusyWorktreePaths("grok", deps);
+    assert.deepEqual([...noToken.heldPaths], [normalizePathNative("C:\\dev\\myrepo-wt-grok-3")], "only the Active T3 thread, unasked");
+    const unreachable = await resolveBusyWorktreePaths("grok", { ...deps, token: "tok", getShellSnapshot: async () => { throw new Error("network down"); } });
+    assert.deepEqual([...unreachable.heldPaths], [normalizePathNative("C:\\dev\\myrepo-wt-grok-3")]);
+    const asked = await resolveBusyWorktreePaths("grok", { ...deps, token: "tok", getShellSnapshot: async () => ({ threads: [], archivedThreads: [] }) });
+    assert.deepEqual([...asked.heldPaths], []);
+    assert.equal(asked.releasedPaths.has(normalizePathNative("C:\\dev\\myrepo-wt-grok-2")), false, "released for reuse, never its leftovers discarded");
+  });
+
+  it("when T3 can't be asked, only Active logged threads hold a checkout (worktreeHolders)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const wt = join(dir, "myrepo-wt-grok-1");
+    writeThreadLog(join(dir, "grok.threads.json"), [
+      { threadId: "th_done", worktreePath: wt, projectId: "p", createdAt: "2020-01-01T00:00:00.000Z" },
+      { threadId: "th_live", worktreePath: wt, projectId: "p", createdAt: "2020-01-02T00:00:00.000Z" },
+    ]);
+    settleThreads([{ threadId: "th_done", note: ARCHIVED_NOTE }], { dir });
+    const out = await worktreeHolders(null, wt, { dir, serverState: async () => "running" });
+    assert.deepEqual(out.holders.map((h) => h.threadId), ["th_live"]);
   });
 
   it("treats idle shell thread as not busy", () => {
