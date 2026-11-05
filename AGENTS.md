@@ -12,3 +12,12 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 - **Moving modules.** No shims, aliases or re-exports at an old path: change the importers and add the old path to `OLD_PATHS` in `test/backends.test.js`, which fails if anything is still there.
 - **Tests.** Assert on exported APIs and observable behaviour, not state-file layout. Read stored data back through the module's reader; a direct state read needs a comment saying why.
 - **Docs.** `docs/reference.md` is the canonical detail. `README.md` is a short, non-technical landing page; the rest of the user docs are `docs/install.md`, `docs/features.md`, `docs/backends.md` and `docs/bot-setup.md` (what the bot installing it follows), with `docs/contributing.md` for contributors and `skills/grokbot-dispatcher/SKILL.md` as the generic bot skill. Change `docs/reference.md` first, then whichever of the others mentions the feature, and update its module map when modules move. Keep the skill generic: no personal preferences, names, machines or paths. Every relative link and anchor must resolve (`test/docs-links.test.js`).
+
+## Working on a change (coding agents)
+
+- **Branches.** Branch from `origin/main` and merge the latest `origin/main` into your branch before opening the PR, and again if main moves before you finish. Never force-push or rewrite history.
+- **Testing.** CI is off for this repo, so run `npm test` and `node scripts/privacy-scan.mjs --base origin/main --head HEAD` yourself before calling a PR ready, and add tests that check real behaviour.
+- **Commits.** No AI attribution in commits, PR text or code. Commit with the git identity the checkout already has and never change it.
+- **Safety.** Never print secrets or tokens. Stop a Node process by its pid, never by image name. Don't run Claude Remote Control tests that register real sessions.
+- **Long jobs.** If you start a long background job, stay in your turn and check on it until it finishes.
+- **Stopping point.** Stop when the PR is ready. Don't merge it yourself; a maintainer does that.
