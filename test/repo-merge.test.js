@@ -12,7 +12,7 @@ import { fakeGh, gitIn, makeRepos, prFields, quick } from "./repo-helpers.js";
 import { resolveMergeMethod, runMerge } from "../lib/repo/merge.js";
 import { setMergeMethod } from "../lib/state/settings.js";
 import { assertNotInThread, insideThread } from "../lib/repo/thread-guard.js";
-import { recordSession } from "../lib/state/session-registry.js";
+import { markSession, recordSession } from "../lib/state/session-registry.js";
 import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
 import { ARCHIVED_NOTE, getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
@@ -255,6 +255,25 @@ describe("merge never runs inside a dispatched thread", () => {
       assert.match(insideThread({ env: {}, cwd: r.wt }), new RegExp(`thread ${OTHER_THREAD_ID}'s worktree`));
       // Settled or not, a thread's own marks still say this runs in it.
       assert.match(insideThread({ env: { T3CODE_THREAD_ID: THREAD_ID }, cwd: r.root }), /T3 thread/);
+    });
+  });
+
+  it("a CLI session settled in its registry lets go of its worktree at once, but not while its turn runs or an approval waits", async () => {
+    const r = makeRepos();
+    await withHome(r.home, async () => {
+      // Its store record stays Active until the watcher moves it; the registry's settled mark is enough.
+      upsertThread({ bot: BOT, threadId: "claude-s3", backend: "claude", worktreePath: r.wt, branch: "feature" });
+      recordSession({ bot: BOT, backend: "claude", threadId: "claude-s3", sessionId: "s3", worktree: r.wt, state: "idle" });
+      assert.match(insideThread({ env: {}, cwd: r.wt }), /claude-s3/);
+      markSession("claude-s3", "settledAt", true);
+      assert.equal(insideThread({ env: {}, cwd: r.wt }), null, "settled and idle: released, the bot worktree's name doesn't count either");
+      for (const state of ["busy", "waiting-approval"]) {
+        recordSession({ bot: BOT, backend: "claude", threadId: "claude-s3", sessionId: "s3", worktree: r.wt, state });
+        assert.match(insideThread({ env: {}, cwd: r.wt }), /claude-s3/, state);
+      }
+      // Settled in the store too, but still running there.
+      settleThreads([{ threadId: "claude-s3" }]);
+      assert.match(insideThread({ env: {}, cwd: r.wt }), /claude-s3's worktree/);
     });
   });
 
