@@ -299,6 +299,15 @@ describe("Codex worktree reuse", () => {
       markSession(threadIdOf(codexUuid(3)), "archivedAt", true);
       const busy = await codexBusyWorktrees(BOT);
       assert.deepEqual([...busy.heldPaths], [normalizePathNative(wt(1))]);
+      // Settled mid-turn: the settle marks it at once, but its running turn still works in the worktree.
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(4)), sessionId: codexUuid(4), worktree: wt(4), state: "busy" });
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(5)), sessionId: codexUuid(5), worktree: wt(5), state: "waiting-approval" });
+      markSession(threadIdOf(codexUuid(4)), "settledAt", true);
+      markSession(threadIdOf(codexUuid(5)), "settledAt", true);
+      const held = await codexBusyWorktrees(BOT);
+      assert.deepEqual(new Set(held.heldPaths), new Set([wt(1), wt(4), wt(5)].map(normalizePathNative)));
+      const holders = await codexBackend.worktrees.holders({}, { path: wt(4) });
+      assert.deepEqual((holders.holders ?? holders).map((h) => h.threadId), [threadIdOf(codexUuid(4))]);
     });
   });
 });
