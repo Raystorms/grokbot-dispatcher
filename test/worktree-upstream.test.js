@@ -54,6 +54,13 @@ describe("project upstream", () => {
       gitIn(r.app, "push", "-q", "origin", "main:refs/heads/on-origin");
       const onOrigin = await prepare(r, { branch: "on-origin" });
       assert.equal(onOrigin.base, "origin/on-origin");
+      // ...without the upstream being asked: one out of reach doesn't block it (Codex review).
+      gitIn(r.app, "remote", "set-url", "upstream", path.join(r.root, "nowhere.git"));
+      gitIn(r.app, "push", "-q", "origin", "main:refs/heads/on-origin-2");
+      // Another bot's worktree (this bot's two are claimed for 30 minutes).
+      const offline = await prepare(r, { branch: "on-origin-2", botId: "GuideBot", worktreeTag: "GuideBot" });
+      assert.equal(offline.base, "origin/on-origin-2");
+      assert.equal(Object.hasOwn(offline, "upstream"), false);
     });
   });
 
@@ -174,6 +181,13 @@ describe("a worktree whose folder is gone", () => {
     const out = recreateMissingWorktree({ worktreePath: wt, branch: "feature" });
     assert.equal(path.basename(out.repoPath), "app-wt-tools");
     assert.match(gitIn(tools, "worktree", "list"), /app-wt-tools-wt-CoreBot-1/);
+    // Its branch gone from app-wt-tools: refused, never made from app's branch of that name.
+    rmSync(wt, { recursive: true, force: true });
+    gitIn(tools, "worktree", "prune");
+    gitIn(tools, "branch", "-D", "feature");
+    gitIn(tools, "remote", "remove", "origin");
+    assert.throws(() => recreateMissingWorktree({ worktreePath: wt, branch: "feature" }), (e) => e.code === "worktree-branch-gone");
+    assert.doesNotMatch(gitIn(r.app, "worktree", "list"), /app-wt-tools-wt-CoreBot-1/);
   });
 
   it("refuses when its branch is checked out in another worktree that is there", () => {
