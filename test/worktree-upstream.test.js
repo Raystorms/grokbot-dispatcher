@@ -152,6 +152,30 @@ describe("a worktree whose folder is gone", () => {
     assert.throws(() => recreateMissingWorktree({ worktreePath: path.join(r.root, "elsewhere", "x"), branch: "feature" }), (e) => e.code === "worktree-missing" && /no repository/.test(e.message));
   });
 
+  it("isn't made from a copy of origin's branch fetched before, once origin no longer has it (Codex review)", () => {
+    const r = forkRepos();
+    rmSync(r.wt, { recursive: true, force: true });
+    gitIn(r.app, "worktree", "prune");
+    gitIn(r.app, "branch", "-D", "feature");
+    gitIn(r.app, "fetch", "-q", "origin");
+    assert.ok(gitIn(r.app, "rev-parse", "refs/remotes/origin/feature"), "a stale copy is still cached");
+    // Deleted on origin from elsewhere, without this checkout fetching since.
+    gitIn(r.origin, "update-ref", "-d", "refs/heads/feature");
+    assert.throws(() => recreateMissingWorktree({ worktreePath: r.wt, branch: "feature" }), (e) => e.code === "worktree-branch-gone");
+    assert.ok(!existsSync(r.wt));
+  });
+
+  it("splits a bot worktree's name at its last -wt-, so a worktree of app-wt-tools is not made from app (Codex review)", () => {
+    const r = forkRepos();
+    const tools = path.join(r.root, "app-wt-tools");
+    gitIn(r.root, "clone", "-q", r.origin, tools);
+    gitIn(tools, "branch", "-q", "feature", "origin/feature");
+    const wt = path.join(r.root, "app-wt-tools-wt-CoreBot-1");
+    const out = recreateMissingWorktree({ worktreePath: wt, branch: "feature" });
+    assert.equal(path.basename(out.repoPath), "app-wt-tools");
+    assert.match(gitIn(tools, "worktree", "list"), /app-wt-tools-wt-CoreBot-1/);
+  });
+
   it("refuses when its branch is checked out in another worktree that is there", () => {
     const r = forkRepos();
     const other = path.join(r.root, "other-checkout");

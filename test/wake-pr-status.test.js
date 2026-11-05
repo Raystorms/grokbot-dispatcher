@@ -83,6 +83,22 @@ describe("wake PR status", () => {
   });
 });
 
+describe("wake PR status from the thread's record (Codex review)", () => {
+  it("a turn that names no PR still gets the status of the PR the thread store has for it", async () => {
+    const seen = [];
+    const { core, posts } = setup({
+      prStatusForWake: async (url) => (seen.push(url), { url, number: 4, state: "OPEN", mergeable: "MERGEABLE", checks: { passed: 1, failed: 0, pending: 0 }, line: "PR #4 OPEN, mergeable, checks 1 passed, 0 failed, 0 pending" }),
+      recordedPrUrls: () => ["not a link", "https://github.com/o/r/pull/4"],
+      fetchResultProjection: async () => projection({ visibleTurnItems: [{ position: 1, item: { id: "m", type: "assistant_message", runId: RUN, text: "Fixed the review comment." } }] }),
+    });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(seen, ["https://github.com/o/r/pull/4"]);
+    assert.equal(posts[0].result.pr.number, 4);
+  });
+});
+
 describe("idle-unsettled wake carries the thread's last message", () => {
   const proj = projection({ visibleTurnItems: [{ position: 1, item: { id: "m", type: "assistant_message", runId: RUN, text: "All done; the PR is up." } }] });
 
