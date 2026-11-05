@@ -25,9 +25,9 @@ cd <install-path>; .\grokbot-dispatcher.cmd <command> ...
 
 Run every command yourself, in the same turn, as one Shell call (write the prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
 
-Several actions at once (settle plus launch, send plus compact): one `batch` call, one command per line on stdin or `--file <path>`, written as after `grokbot-dispatcher` (or a JSON array of its words, for text with quotes or newlines). Each line keeps its own `--bot <agent id>` and checks. It prints each step's `result` in order and stops at the first failure (the rest are `skipped`) unless `--keep-going`.
+Several actions at once (settle plus launch, send plus compact): one `batch` call, one command per line on stdin or `--file <path>`, written as after `grokbot-dispatcher` (or a JSON array of its words, for text with quotes or newlines). Each line keeps its own `--bot <agent id>` and checks. It prints each step's `result` in order and stops at the first failure (the rest are `skipped`) unless `--keep-going`. Several launches: one `batch`, each `launch ... --prompt <<P1` followed by the prompt's lines and a line `P1` (a word other than the shell's here-doc's).
 
-If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it from the tray or the setup page.
+If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it from the tray or the setup page, and each computer's idle watcher fast-forwards its install to a newer `main` by itself, so after a merge never sync the other computer.
 
 ## Who you are: `--bot <agent id>`
 
@@ -73,7 +73,7 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 ## Reading
 
-`read <id> --bot <agent id>` returns the messages since your last read, plus `state` and what is waiting; `--last <n>`, `--all` or `--steps` only when needed. It works on any thread and changes nothing. Avoid `thread <id>` (about 170 KB). `threads --bot <agent id>` lists your threads with a `progress` line for each busy one: use it for "how far along is it?" instead of a `read` per thread. `store --search <text>` finds a thread, Active or Settled (filters `--state active|settled`, `--branch`, `--pr <number>`, `--id <prefix>`, `--title`); `store --check` counts them. `notify wake --bot <agent id> --policy all` wakes you for every turn end (`--settle`, `--resend`, `--reset` adjust it; the default is `act`).
+`read <id> --bot <agent id>` returns the messages since your last read, plus `state` and what is waiting; `--last <n>`, `--all` or `--steps` only when needed. It works on any thread and changes nothing. Avoid `thread <id>` (about 170 KB). `threads --bot <agent id>` lists your threads with a `progress` line for each busy one: use it for "how far along is it?" instead of a `read` per thread. `store --search <text>` finds a thread, Active or Settled (filters `--state active|settled`, `--branch`, `--pr <number>`, `--id <prefix>`, `--title`); `store --check` counts them. `notify wake --bot <agent id> --policy all` wakes you for every turn end (`--settle`, `--pool`, `--resend`, `--reset` adjust it; the default is `act`, which sends ends of your threads within 30 s as one wake).
 
 ## Follow-ups
 
@@ -90,7 +90,7 @@ A `user-stepped-in` wake is handled in the wake skill. `takeover --bot <agent id
 ## Settling and reactivating
 
 - `doctor` says whether each backend is ready, not installed, needs login or unreachable, and how to fix it: run it when a launch or the watcher fails for a reason you can't see, and pass the hint on.
-- `settle --bot <agent id> --thread <id>` any finished thread with no PR (reviews, questions, research). T3 settles a thread itself when its PR merges, and `merge` and `merge-when-green` settle the owning thread. A settled thread releases its worktree for reuse and is no longer tracked, but is **kept**; unsettled threads keep their worktree even when idle.
+- `settle --bot <agent id> --thread <id>` any finished thread with no PR (reviews, questions, research). T3 settles a thread itself when its PR merges, and `merge` and `merge-when-green` settle the owning thread. A settled thread releases its worktree for reuse and is no longer tracked, but is **kept**; unsettled threads keep their worktree even when idle. If the user types in one you settled, you get no wake: it stays settled until you `send` into it.
 - To reuse a settled thread, `send` into it; `unarchive` for an archived one (on `codex`, `unsettle`). Reuse one found with `store --search` when its context is still relevant.
 - On `claude` and `codex`, `stop` also counts as done. On `codex`, `settle` archives the thread in the ChatGPT app too (`session-archived`: `unsettle` it first), and `archive`, `unarchive`, `rename`, `fork`, `auto-resume`, `projects` and `project add` fail with `unsupported-capability`. On `claude`, `settle` has the watcher turn the session's Remote Control off once idle (`remoteControl`; `failed` says how the user can do it by hand): don't do it yourself and never type into a session to do it.
 
