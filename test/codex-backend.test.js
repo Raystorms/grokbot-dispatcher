@@ -17,7 +17,8 @@ import { createCodexStream, POLL_IDLE_MS, POLL_MS, SYNC_MS } from "../lib/backen
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
 import { buildCodexReadView } from "../lib/backend/codex/read.js";
 import { resolveThreadId, threadIdOf } from "../lib/backend/codex/ids.js";
-import { codexBackend } from "../lib/backend/codex/backend.js";
+import { codexBackend, codexBusyWorktrees } from "../lib/backend/codex/backend.js";
+import { normalizePathNative } from "../lib/worktree/paths.js";
 import { openWorker } from "../lib/backend/index.js";
 import { buildUsageBlock } from "../lib/wake/usage.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
@@ -283,6 +284,30 @@ describe("Codex thread ids", () => {
       assert.equal(resolveThreadId(codexUuid(2)), b, "the Codex id alone");
       assert.equal(resolveThreadId(codexUuid(2).toUpperCase()), b, "any case");
       assert.throws(() => resolveThreadId("ffff"), (e) => e.code === "no-thread-match");
+    });
+  });
+});
+
+describe("Codex worktree reuse", () => {
+  it("a settled or archived session lets go of its worktree; one still open holds it", async () => {
+    await withHome(newHome(), async () => {
+      const wt = (n) => path.join(tmpdir(), `app-wt-CoreBot-${n}`);
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(1)), sessionId: codexUuid(1), worktree: wt(1), state: "idle" });
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(2)), sessionId: codexUuid(2), worktree: wt(2), state: "idle" });
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(3)), sessionId: codexUuid(3), worktree: wt(3), state: "idle" });
+      markSession(threadIdOf(codexUuid(2)), "settledAt", true);
+      markSession(threadIdOf(codexUuid(3)), "archivedAt", true);
+      const busy = await codexBusyWorktrees(BOT);
+      assert.deepEqual([...busy.heldPaths], [normalizePathNative(wt(1))]);
+      // Settled mid-turn: the settle marks it at once, but its running turn still works in the worktree.
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(4)), sessionId: codexUuid(4), worktree: wt(4), state: "busy" });
+      recordSession({ bot: BOT, backend: "codex", threadId: threadIdOf(codexUuid(5)), sessionId: codexUuid(5), worktree: wt(5), state: "waiting-approval" });
+      markSession(threadIdOf(codexUuid(4)), "settledAt", true);
+      markSession(threadIdOf(codexUuid(5)), "settledAt", true);
+      const held = await codexBusyWorktrees(BOT);
+      assert.deepEqual(new Set(held.heldPaths), new Set([wt(1), wt(4), wt(5)].map(normalizePathNative)));
+      const holders = await codexBackend.worktrees.holders({}, { path: wt(4) });
+      assert.deepEqual((holders.holders ?? holders).map((h) => h.threadId), [threadIdOf(codexUuid(4))]);
     });
   });
 });

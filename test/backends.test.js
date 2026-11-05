@@ -191,6 +191,7 @@ describe("the default t3 backend", () => {
       status: "idle",
       settled: true,
       archived: true,
+      holdsWorktree: false,
       instanceId: "codex",
       model: "gpt",
       worktreePath: "C:\\wt",
