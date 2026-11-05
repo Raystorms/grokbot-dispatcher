@@ -1,6 +1,6 @@
-// The bot's wake pool (lib/watcher/core/groups.js, `poolSeconds` in its wake policy): a `completed` end due while
-// another of the bot's threads has an end waiting out its settle window, due within the pool window, is held and goes
-// out inside that wake (`pooled`, each with its result), so several threads ending close together cost one turn.
+// The bot's wake pool (lib/watcher/core/groups.js, `poolSeconds` in its wake policy): any wake due while another of
+// the bot's threads has an end waiting out its settle window, due within the pool window, is held and goes out inside
+// that wake (`pooled`, each whole, with its result), so several threads ending close together cost one turn.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
@@ -33,7 +33,7 @@ const running = (id, n = 1) => shell(id, { status: "running", latestRunId: run(i
 const done = (id, n, sec, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: at(sec - 1), latestRunCompletedAt: at(sec), ...o });
 
 /** CoreBot's threads (and any of GuideBot's), on a fake clock: a 45 s settle window and the given pool. */
-function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null } = {}) {
+function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null, turnItems = {}, settings = null } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -48,6 +48,7 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
       bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" }, GuideBot: { url: "https://hooks.example/y", key: "k", header: "Authorization" } },
       wake: { CoreBot: wake, GuideBot: wake },
     }),
+    ...(settings ? { readSettings: () => settings.value } : {}),
     post: async (_e, payload) => {
       posts.push(payload);
       return { ok: true, status: 200, attempts: 1 };
@@ -72,6 +73,7 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     fetchResultProjection: async (threadId) => (await onFetch?.(threadId), {
       runs: [],
+      turnItems: turnItems[threadId] ?? [],
       visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: at(1) } }],
     }),
   });
@@ -153,18 +155,119 @@ describe("wake pool", () => {
     assert.ok(s.logs.some((l) => l.event === "wake-pool-release" && l.threadId === "th_a"));
   });
 
-  it("a question goes out at once and carries the bot's held ends", async () => {
-    const s = setup();
+  it("a question is pooled too: held while another end is due, then carried whole, with hints of its own", async () => {
+    const turnItems = { th_c: [{ type: "user_input_request", requestId: "req_1", questions: [{ id: "q1", question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] }] }] };
+    const s = setup({ turnItems });
     await s.start(running("th_a"), running("th_b"), running("th_c"));
     await s.show(10, done("th_a", 1, 10));
     await s.show(30, done("th_b", 1, 30));
     await s.show(56);
-    await s.show(60, shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_1", kind: "user_input" } }));
-    const ask = s.posts.find((p) => p.threadId === "th_c");
-    assert.ok(ask, "the question went out");
-    assert.deepEqual(ask.pooled.map((p) => p.threadId), ["th_a"]);
+    const asking = shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_1", kind: "user_input" } });
+    await s.show(60, asking);
+    assert.deepEqual(s.posts, [], "B is due at 75 s, within the window: the question waits for it");
+    assert.equal(s.state.threads.th_c.outcome, "pool-held");
+    await s.show(76, asking);
+    assert.equal(s.posts.length, 1, "one wake for all three");
+    const [wake] = s.posts;
+    assert.equal(wake.threadId, "th_b");
+    assert.deepEqual(wake.pooled.map((p) => [p.threadId, p.status]), [["th_a", "completed"], ["th_c", "question-pending"]]);
+    const ask = wake.pooled[1];
+    assert.equal(ask.question.questions[0].question, "Which database?", "the question whole: the bot can answer without a read");
+    assert.deepEqual(ask.question.questions[0].options.map((o) => o.label), ["Postgres", "SQLite"]);
+    assert.equal(ask.bot, undefined, "nothing about the wake that carries it");
+    const hinted = withHints(wake);
+    assert.equal(hinted.readNeeded, false);
+    assert.deepEqual(hinted.pooled.map((p) => [p.readNeeded, p.next]), [[false, "completed: review the result"], [false, "question: answer"]]);
+    assert.match(hinted.next, /\+2 pooled/);
+    assert.equal(s.state.threads.th_c.outcome, "pool-released");
+    await s.show(300, asking);
+    assert.equal(s.posts.length, 1, "never sent again while it waits");
+  });
+
+  it("a pooled question still unread is re-sent by itself, as any question", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    const asking = shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_1", kind: "user_input" } });
+    await s.show(60, asking);
+    await s.show(76, asking);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => x.threadId)]), [["th_b", ["th_c"]]]);
+    await s.show(76 + 31 * 60, asking);
+    assert.deepEqual(s.posts.slice(1).map((p) => [p.threadId, p.status, p.resend, p.pooled]), [["th_c", "question-pending", 1, undefined]]);
+  });
+
+  it("a failed run is pooled like a completed one, with its error and result", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10, { status: "failed", lastError: "tests failed: 3 of 40" }));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(56);
+    assert.deepEqual(s.posts, []);
     await s.show(76);
-    assert.deepEqual(s.posts.map((p) => p.threadId).sort(), ["th_b", "th_c"], "B still gets its own wake, A only once");
+    assert.equal(s.posts.length, 1);
+    const [entry] = s.posts[0].pooled;
+    assert.deepEqual([entry.threadId, entry.status, entry.projectId], ["th_a", "failed", "proj_1"]);
+    assert.equal(typeof entry.reason, "string", "every field of the wake it would have been");
+    assert.match(entry.result.error ?? "", /tests failed/);
+    assert.equal(withHints(s.posts[0]).pooled[0].next, "failed: inspect");
+  });
+
+  it("an approval answered while it is held is dropped: never sent, nothing folded", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    const approving = shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_9", kind: "command" } });
+    await s.show(60, approving);
+    assert.equal(s.state.threads.th_c.outcome, "pool-held");
+    await s.show(65, running("th_c"));
+    await s.show(76, running("th_c"));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+    await s.show(200, done("th_c", 1, 200));
+    await s.show(250);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status, p.foldedEnds]), [["th_b", "completed", undefined], ["th_c", "completed", undefined]]);
+  });
+
+  it("a held failure the thread moved on from is folded into its next wake", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10, { status: "failed", lastError: "boom" }));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(56);
+    await s.show(60, running("th_a", 2));
+    await s.show(76);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+    await s.show(100, done("th_a", 2, 100));
+    await s.show(150);
+    const a = s.posts.find((p) => p.threadId === "th_a");
+    assert.deepEqual(a.foldedEnds?.map((e) => [e.status, e.runId]), [["failed", run("th_a", 1)]]);
+  });
+
+  it("settings.json's wakePoolSeconds is the window of a bot that set none, read on every pass", async () => {
+    // Ends 40 s apart: past the built-in 30 s, within a 60 s default.
+    const settings = { value: { wakePoolSeconds: 60 } };
+    const s = setup({ settings });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(50, done("th_b", 1, 50));
+    await s.show(56);
+    assert.deepEqual(s.posts, [], "B is due at 95 s, within 60 s");
+    await s.show(96);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => x.threadId)]), [["th_b", ["th_a"]]]);
+
+    // Turned off there (0): each end at once, as soon as the setting is read.
+    settings.value = { wakePoolSeconds: 0 };
+    await s.show(200, done("th_a", 2, 200));
+    await s.show(210, done("th_c", 1, 210));
+    await s.show(246);
+    assert.deepEqual(s.posts.slice(1).map((p) => [p.threadId, p.pooled]), [["th_a", undefined]]);
+
+    // A bot's own window wins over it.
+    const own = setup({ wake: { settleSeconds: 45, poolSeconds: 0 }, settings: { value: { wakePoolSeconds: 60 } } });
+    await own.start(running("th_a"), running("th_b"));
+    await own.show(10, done("th_a", 1, 10));
+    await own.show(30, done("th_b", 1, 30));
+    await own.show(56);
+    assert.deepEqual(own.posts.map((p) => p.threadId), ["th_a"]);
   });
 
   it("pools only one bot's own threads, and is off with poolSeconds 0 or the all policy", async () => {

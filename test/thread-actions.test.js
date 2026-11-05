@@ -40,6 +40,8 @@ const archivedRejection = (m, id, what = "is archived") =>
 /** A backend that settles and unsettles (one call each, recorded) and takes `org_…` ids for its own. */
 function organizer() {
   const calls = [];
+  /** `org_arch…` threads unarchived since the last seed (T3 then takes the rest of the calls for them). */
+  const unarchived = new Set();
   const backend = { name: NAME, connect: async () => ({}) };
   backend.threads = Object.fromEntries(CAPABILITIES.threads.map((m) => [m, async () => null]));
   backend.threads.owns = (_s, id) => String(id).startsWith("org_");
@@ -53,12 +55,13 @@ function organizer() {
         if (id === "org_down") throw new Error("T3 could not be reached");
         if (id.startsWith("org_gone")) throw Object.assign(new Error(`T3 rejected thread.${m}: OrchestrationV2DispatchCommandError: Thread ${id} is deleted.`), { code: "thread-gone" });
         // An archived thread: T3 refuses everything but the unarchive.
-        if (id.startsWith("org_arch") && m !== "unarchive") throw archivedRejection(m, id, m === "archive" ? "is already archived" : "is archived");
+        if (id.startsWith("org_arch") && m !== "unarchive" && !unarchived.has(id)) throw archivedRejection(m, id, m === "archive" ? "is already archived" : "is archived");
+        if (m === "unarchive") unarchived.add(id);
         return m === "settle" || m === "unsettle" ? { settled: m === "settle" } : {};
       },
     ]),
   );
-  return { backend, calls };
+  return { backend, calls, unarchived };
 }
 
 const held = (bot) => ({ bot, state: "taken-over", since: T0, at: T0 });
@@ -71,7 +74,8 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
   after(() => unregister());
 
   function seed() {
-    for (const [id, bot] of [["org_1", BOT_ID], ["org_2", BOT_ID], ["org_3", BOT_ID], ["org_refused", BOT_ID], ["org_down", BOT_ID], ["org_gone1", BOT_ID], ["org_gone2", BOT_ID], ["org_gone3", BOT_ID], ["org_arch1", BOT_ID], ["org_arch2", BOT_ID], ["org_arch3", BOT_ID], ["org_other", OTHER_BOT_ID]]) {
+    org.unarchived.clear();
+    for (const [id, bot] of [["org_archx", OTHER_BOT_ID], ["org_1", BOT_ID], ["org_2", BOT_ID], ["org_3", BOT_ID], ["org_refused", BOT_ID], ["org_down", BOT_ID], ["org_gone1", BOT_ID], ["org_gone2", BOT_ID], ["org_gone3", BOT_ID], ["org_arch1", BOT_ID], ["org_arch2", BOT_ID], ["org_arch3", BOT_ID], ["org_other", OTHER_BOT_ID]]) {
       upsertThread({ bot, threadId: id, backend: NAME, title: `CoreBot · ${id}`, createdAt: T0 });
     }
   }
@@ -103,10 +107,10 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       await runSettle(parsed(BOT_ID, "org_3"), "unarchive");
       for (const id of ["org_2", "org_3"]) assert.ok(getThread(id).reopenedAt, `${id} marked`);
       // A reopen that failed leaves no mark a later user reopen would count (Codex review).
-      settleThreads([{ threadId: "org_down", settledAt: T0 }, { threadId: "org_arch1", settledAt: T0 }]);
+      settleThreads([{ threadId: "org_down", settledAt: T0 }, { threadId: "org_archx", settledAt: T0 }]);
       await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "unsettle"));
-      await assert.rejects(runSettle(parsed(BOT_ID, "org_arch1"), "unsettle"), (e) => e.code === "thread-archived");
-      for (const id of ["org_down", "org_arch1"]) assert.equal(getThread(id).reopenedAt, undefined, `${id} unmarked`);
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_archx", { "any-thread": true }), "unsettle"), (e) => e.code === "thread-archived");
+      for (const id of ["org_down", "org_archx"]) assert.equal(getThread(id).reopenedAt, undefined, `${id} unmarked`);
       // settle marks nothing.
       settleThreads([{ threadId: "org_1", settledAt: T0 }]);
       await runSettle(parsed(BOT_ID, "org_1"), "settle");
@@ -234,10 +238,19 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       assert.equal(getThread("org_arch2").state, "settled");
       assert.equal((await runSettle(parsed(BOT_ID, "org_arch1"), "settle")).alreadyArchived, true);
       assert.ok(!org.calls.some(([m]) => m === "unarchive"), "nothing was unarchived");
-      // Reactivating an archived thread fails, and says what to do; it stays settled. unarchive itself still works.
-      await assert.rejects(runSettle(parsed(BOT_ID, "org_arch1"), "unsettle"), (e) => e.code === "thread-archived" && /is archived/.test(e.message) && e.message.includes(`unarchive it first: grokbot-dispatcher unarchive --bot ${BOT_ID} --thread org_arch1`));
-      assert.equal(getThread("org_arch1").state, "settled");
-      assert.equal((await runSettle(parsed(BOT_ID, "org_arch1"), "unarchive")).ok, true);
+      // Reactivating another bot's archived thread (--any-thread) fails, and says what to do; nothing is unarchived.
+      await assert.rejects(
+        runSettle(parsed(BOT_ID, "org_archx", { "any-thread": true }), "unsettle"),
+        (e) => e.code === "thread-archived" && /is archived/.test(e.message) && e.message.includes(`unarchive it first: grokbot-dispatcher unarchive --bot ${BOT_ID} --thread org_archx`),
+      );
+      assert.ok(!org.calls.some(([m]) => m === "unarchive"), "nothing was unarchived");
+      // The bot's own archived thread: unarchived, then unsettled, in the one call, and marked reopened for the watcher.
+      org.calls.length = 0;
+      assert.deepEqual(await runSettle(parsed(BOT_ID, "org_arch1"), "unsettle"), { ok: true, threadId: "org_arch1", action: "unsettle", unarchived: true, settled: false });
+      assert.deepEqual(org.calls, [["unsettle", "org_arch1"], ["unarchive", "org_arch1"], ["unsettle", "org_arch1"]]);
+      assert.ok(getThread("org_arch1").reopenedAt, "the watcher tracks it again");
+      // unarchive itself still works.
+      assert.equal((await runSettle(parsed(BOT_ID, "org_arch2"), "unarchive")).ok, true);
       // A failure that is not an archive still fails, and leaves the thread where it was.
       await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"), /could not be reached/);
       assert.equal(getThread("org_down").state, "active");
@@ -269,10 +282,10 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       watcherStarts = 0;
       const only = await actions.threadAction({ action: "settle", threadIds: ["org_arch1", "org_arch2"] });
       assert.deepEqual([only.done, only.alreadyArchived, only.failed, watcherStarts], [2, 2, 0, 0]);
-      // Reactivate fails for each, with the reason, and does not stop at the first.
+      // Reactivate unarchives and unsettles each (the bot's own threads), the same as the unsettle command.
       const back = await actions.threadAction({ action: "unsettle", threadIds: ["org_arch1", "org_arch2"] });
-      assert.deepEqual([back.done, back.failed], [0, 2]);
-      assert.deepEqual(back.results.map((r) => r.code), ["thread-archived", "thread-archived"]);
+      assert.deepEqual([back.done, back.failed], [2, 0]);
+      assert.deepEqual(org.calls.filter(([m]) => m === "unarchive").map(([, id]) => id).sort(), ["org_arch1", "org_arch2"]);
     });
   });
 
