@@ -33,7 +33,7 @@ const running = (id, n = 1) => shell(id, { status: "running", latestRunId: run(i
 const done = (id, n, sec, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: at(sec - 1), latestRunCompletedAt: at(sec), ...o });
 
 /** CoreBot's threads (and any of GuideBot's), on a fake clock: a 45 s settle window and the given pool. */
-function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null, turnItems = {}, settings = null } = {}) {
+function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null, turnItems = {}, settings = null, stallMs } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -49,6 +49,7 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
       wake: { CoreBot: wake, GuideBot: wake },
     }),
     ...(settings ? { readSettings: () => settings.value } : {}),
+    ...(stallMs ? { stallMs } : {}),
     post: async (_e, payload) => {
       posts.push(payload);
       return { ok: true, status: 200, attempts: 1 };
@@ -194,6 +195,42 @@ describe("wake pool", () => {
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => x.threadId)]), [["th_b", ["th_c"]]]);
     await s.show(76 + 31 * 60, asking);
     assert.deepEqual(s.posts.slice(1).map((p) => [p.threadId, p.status, p.resend, p.pooled]), [["th_c", "question-pending", 1, undefined]]);
+  });
+
+  it("a stall of a follow-up queued behind pending work is pooled and carried, not taken for moved on (Codex review)", async () => {
+    const s = setup({ stallMs: 20 * SEC });
+    const subagent = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
+    const queued = shell("th_c", {
+      status: "queued",
+      latestRunId: run("th_c", 2),
+      latestRunRequestedAt: at(0),
+      latestRunStartedAt: null,
+      latestRunCompletedAt: null,
+      pendingBackgroundTasks: [subagent],
+    });
+    await s.start(running("th_a"), running("th_b"), queued);
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(66, queued);
+    await s.show(76, queued);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => [x.threadId, x.status])]), [["th_b", [["th_c", "stalled"]]]]);
+    assert.equal(withHints(s.posts[0]).pooled[0].readReason, "pending-work");
+  });
+
+  it("a question recorded over a pause, answered while held, is dropped though its thread shows the end the pause covers (Codex review)", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    const asking = shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_2", kind: "user_input" } });
+    await s.show(60, asking);
+    assert.equal(s.state.threads.th_c.outcome, "pool-held");
+    // As delivery.js records a question over a pause: it stands for the end the pause covered too.
+    s.state.threads.th_c.covers = `completed:${run("th_c", 1)}`;
+    // Answered, and the thread is back at that very end.
+    await s.show(70, done("th_c", 1, 5));
+    await s.show(76, done("th_c", 1, 5));
+    const carried = s.posts.flatMap((p) => p.pooled ?? []).map((p) => p.status);
+    assert.ok(!carried.includes("question-pending"), "the answered question is not carried");
+    assert.ok(!s.posts.some((p) => p.status === "question-pending"), "nor sent by itself");
   });
 
   it("a failed run is pooled like a completed one, with its error and result", async () => {
