@@ -266,10 +266,18 @@ describe("merge never runs inside a dispatched thread", () => {
     await withHome(r.home, async () => {
       upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
       const where = { env: {}, cwd: path.join(r.wt) };
-      for (const summary of [{ id: THREAD_ID, archived: true }, { id: THREAD_ID, settled: true }, null]) {
+      for (const summary of [{ id: THREAD_ID, archived: true, holdsWorktree: false }, { id: THREAD_ID, settled: true, holdsWorktree: false }, null]) {
         await assertNotInThread(where, ask(summary));
       }
-      for (const summary of [{ id: THREAD_ID, settled: false, archived: false }, new Error("T3 unreachable")]) {
+      const refusals = [
+        { id: THREAD_ID, settled: false, archived: false, holdsWorktree: true },
+        // A stale settled mark with a run going: T3's own verdict says it still holds the worktree.
+        { id: THREAD_ID, settled: true, archived: false, holdsWorktree: true },
+        // A backend that says nothing about it.
+        { id: THREAD_ID, settled: true },
+        new Error("T3 unreachable"),
+      ];
+      for (const summary of refusals) {
         const e = await refusal(() => assertNotInThread(where, ask(summary)));
         assert.equal(e.code, "merge-in-thread");
       }

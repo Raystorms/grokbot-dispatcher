@@ -91,6 +91,13 @@ describe("batch run", () => {
     assert.deepEqual(kept.steps[2].result, { ok: true });
   });
 
+  it("redacts a step's command name as it does its error", async () => {
+    const { runCommand } = fakeRun({});
+    const out = await run({ values: {}, flags: {} }, "batch", { input: "password=synthetic-example --bot b\n", runCommand: async (p) => runCommand(p).then(() => fail(`Unknown command "${p.positional[0]}"`)) });
+    assert.equal(out.steps[0].command, "password=[redacted]");
+    assert.doesNotMatch(JSON.stringify(out), /synthetic-example/);
+  });
+
   it("refuses help, a nested batch and the long-running commands as steps, and a step's bad flags fail that step", async () => {
     const { runCommand, ran } = fakeRun({});
     const out = await run({ values: {}, flags: { "keep-going": true } }, "batch", { input: "batch\nwatch\nhelp send\nsend --help\nsend --bot\nsetup ui\nhook --backend claude\n", runCommand });

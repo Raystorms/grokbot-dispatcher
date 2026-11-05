@@ -10,6 +10,7 @@ import {
   worktreeHolders,
 } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
+import { threadSummary } from "../lib/backend/t3/backend.js";
 import { ARCHIVED_NOTE, DELETED_NOTE, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
 /** The bot's threads (the bot is the file name's `<bot>.threads.json` part) into the thread store in the file's folder. */
@@ -69,6 +70,15 @@ describe("worktree busy resolution", () => {
     settleThreads([{ threadId: "th_done", note: ARCHIVED_NOTE }], { dir });
     const out = await worktreeHolders(null, wt, { dir, serverState: async () => "running" });
     assert.deepEqual(out.holders.map((h) => h.threadId), ["th_live"]);
+  });
+
+  it("a T3 thread's summary says it holds its worktree while a run goes or a request waits, settled or not", () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    assert.equal(threadSummary({ id: "th_1", settledAt: at, status: "idle" }).holdsWorktree, false);
+    assert.equal(threadSummary({ id: "th_1", archivedAt: at, status: "idle" }).holdsWorktree, false);
+    assert.equal(threadSummary({ id: "th_1", settledAt: at, status: "running", activeRunId: "run_1" }).holdsWorktree, true);
+    assert.equal(threadSummary({ id: "th_1", settledAt: at, pendingRuntimeRequest: { id: "rq_1", kind: "approval" } }).holdsWorktree, true);
+    assert.equal(threadSummary({ id: "th_1", status: "idle" }).holdsWorktree, true, "not settled");
   });
 
   it("treats idle shell thread as not busy", () => {

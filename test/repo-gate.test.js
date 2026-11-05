@@ -173,6 +173,20 @@ describe("gate", () => {
     assert.equal(gate.passed, true, JSON.stringify(gate.checks));
   });
 
+  it("never takes the base's checkout, nor an untracked branch, over the branch that tracks the PR's head ref at its commit", async () => {
+    const r = makeRepos();
+    gitIn(r.wt, "push", "-q", "-u", "origin", "feature:renamed");
+    // The main checkout's main, and another worktree's branch, are at the PR's head commit too.
+    gitIn(r.app, "merge", "-q", "--ff-only", "feature");
+    const other = `${r.root}/app-other`;
+    gitIn(r.app, "worktree", "add", "-q", "-b", "other", other, "feature");
+    const { run } = fakeGh(prFields(r.head, { headRefName: "renamed" }));
+    for (const from of [r.app, other]) {
+      const gate = await runGate({ pr: 7, repoPath: from }, { ...quick, run });
+      assert.deepEqual([gate.checkout, gate.localBranch], [r.wt, "feature"], from);
+    }
+  });
+
   it("finds a branch that tracks the PR's head ref though its head is behind, and fails only its head check", async () => {
     const r = makeRepos();
     gitIn(r.wt, "push", "-q", "-u", "origin", "feature:renamed");
