@@ -17,6 +17,7 @@ import {
   settledSection,
   settleThreads,
   storeSummary,
+  markReopened,
   trackedThreads,
   unsettleThreads,
   upsertThread,
@@ -164,6 +165,21 @@ describe("thread store: Active and Settled", () => {
     // Read directly: what is checked is that no thread is in both files or in neither.
     const ids = [files.active, files.settled].flatMap((f) => (existsSync(f) ? Object.keys(JSON.parse(readFileSync(f, "utf8")).threads) : []));
     assert.deepEqual(ids.sort(), [THREAD_ID, CLAUDE_THREAD, CODEX_THREAD].sort());
+  });
+
+  it("markReopened marks only a Settled thread, once; the watcher sees it as reopened, and moving back drops the mark", () => {
+    const deps = seeded();
+    assert.equal(markReopened(THREAD_ID, deps), 0, "an active thread is left alone");
+    settleThreads([{ threadId: THREAD_ID, settledAt: T2 }], deps);
+    assert.equal(trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopened, undefined);
+    assert.equal(markReopened([THREAD_ID, "th_unknown"], deps), 1);
+    assert.equal(markReopened(THREAD_ID, deps), 0, "already marked");
+    assert.equal(getThread(THREAD_ID, deps).state, "settled", "still settled until the watcher moves it");
+    assert.equal(trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopened, true);
+    unsettleThreads([THREAD_ID], deps);
+    assert.equal(getThread(THREAD_ID, deps).reopenedAt, undefined);
+    settleThreads([{ threadId: THREAD_ID, settledAt: T2 }], deps);
+    assert.equal(trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopened, undefined, "settled again: a fresh start");
   });
 
   it("counts per backend and per bot, each state", () => {
