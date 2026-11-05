@@ -492,6 +492,11 @@ describe("thread store: migration from the older files", () => {
     assert.ok(!existsSync(path.join(data, `${BOT_ID}.threads.json`)));
     const found = await cli(["store", "--search", "two"]);
     assert.deepEqual(found.threads.map((t) => [t.threadId, t.state]), [["th_2", "settled"]]);
+    // --search with no text, only a filter (here --pr): every thread that filter finds.
+    await withHome(home, () => upsertThread({ bot: BOT_ID, threadId: "th_1", prUrls: ["https://github.com/example/app/pull/7"] }));
+    const byPr = await cli(["store", "--search", "--pr", "7"]);
+    assert.equal(byPr.ok, true, JSON.stringify(byPr));
+    assert.deepEqual(byPr.threads.map((t) => t.threadId), ["th_1"]);
     await withHome(home, async () => {
       await assert.rejects(runStore({ values: { state: "gone" }, flags: {} }), /--state/);
       await assert.rejects(runStore({ values: { search: "x", limit: "0" }, flags: {} }), /--limit/);

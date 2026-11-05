@@ -69,4 +69,16 @@ describe("parseArgv", () => {
     assert.equal(r.flags.wait, true);
     assert.equal(r.values.timeout, "90");
   });
+
+  it("takes --search without its text, and still wants a value for every other option", () => {
+    assert.deepEqual(parseArgv(["store", "--search", "--pr", "7"]).values, { search: "", pr: "7" });
+    assert.deepEqual(parseArgv(["store", "--search"]).values, { search: "" });
+    assert.throws(() => parseArgv(["store", "--pr", "--search"]), /Missing value for --pr/);
+  });
+
+  it("reads --unsettle as a flag", () => {
+    const r = parseArgv(["send", "--unsettle", "--bot", "b"]);
+    assert.equal(r.flags.unsettle, true);
+    assert.equal(r.values.bot, "b");
+  });
 });

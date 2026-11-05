@@ -21,6 +21,16 @@ function cli(args) {
   });
 }
 
+/** Run the CLI in an empty home; its plain stdout and exit code. */
+function cliText(args) {
+  const home = mkdtempSync(path.join(tmpdir(), "gd-dispatch-"));
+  return new Promise((resolve) => {
+    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
+      resolve({ code: error ? error.code : 0, stdout });
+    });
+  });
+}
+
 /** Each command, run without its required options, fails with its own usage message (it was dispatched). */
 const USAGE_ERRORS = {
   project: 'project requires subcommand "add"',
@@ -97,14 +107,31 @@ describe("CLI dispatch", () => {
     assert.equal(r.json.running, false);
   });
 
-  it("an unknown command (even an Object property name) fails with the help", async () => {
+  it("an unknown command (even an Object property name) fails with a short pointer to the help, not the whole help", async () => {
     for (const cmd of ["bogus", "constructor", "toString"]) {
       const r = await cli([cmd]);
       assert.equal(r.code, 1, cmd);
       assert.equal(r.json.ok, false);
       assert.equal(r.json.error, `Unknown command "${cmd}"`);
-      assert.equal(r.json.help, commandHelp());
+      assert.match(r.json.hint, /help <command>/);
+      assert.equal(Object.hasOwn(r.json, "help"), false);
     }
+  });
+
+  it("help <command> and --help <command> print that command's help alone, as plain text", async () => {
+    for (const args of [["help", "send"], ["--help", "send"], ["send", "--help"]]) {
+      const r = await cliText(args);
+      assert.equal(r.code, 0, args.join(" "));
+      assert.match(r.stdout, /^send --bot <id> --thread <id>/, args.join(" "));
+      assert.match(r.stdout, /--unsettle/);
+      assert.doesNotMatch(r.stdout, /launch --bot|^\{/m, "only that command, not JSON");
+    }
+    const several = await cliText(["help", "notify"]);
+    assert.match(several.stdout, /^notify set /);
+    assert.match(several.stdout, /\nnotify wake /);
+    const unknown = await cli(["help", "bogus"]);
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.json.error, /No help for "bogus"/);
   });
 
   it("no arguments prints the help", async () => {
