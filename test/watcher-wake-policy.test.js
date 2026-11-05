@@ -108,28 +108,28 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
 }
 
 describe("wake policy: settings", () => {
-  it("defaults to act: a 45 s settle window and input-only re-sends", () => {
-    assert.deepEqual(resolveWakePolicy({ bots: {} }, "CoreBot"), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, resend: "input-only" });
+  it("defaults to act: a 45 s settle window, a 30 s pool and input-only re-sends", () => {
+    assert.deepEqual(resolveWakePolicy({ bots: {} }, "CoreBot"), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
   });
 
   it("all keeps every end at once and every re-send; a bot's own fields win, matched case-insensitively", () => {
     const config = { wake: { corebot: { wakePolicy: "all" }, GuideBot: { settleSeconds: 60 }, ScribeBot: { wakePolicy: "all", resend: "off" } } };
-    assert.deepEqual(resolveWakePolicy(config, "CoreBot"), { wakePolicy: "all", settleSeconds: 0, settleMs: 0, resend: "all" });
-    assert.deepEqual(resolveWakePolicy(config, "GuideBot"), { wakePolicy: "act", settleSeconds: 60, settleMs: 60_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy(config, "CoreBot"), { wakePolicy: "all", settleSeconds: 0, settleMs: 0, poolSeconds: 0, poolMs: 0, resend: "all" });
+    assert.deepEqual(resolveWakePolicy(config, "GuideBot"), { wakePolicy: "act", settleSeconds: 60, settleMs: 60_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
     assert.equal(resolveWakePolicy(config, "ScribeBot").resend, "off");
   });
 
   it("the watcher's defaults apply to a bot without its own entry, never mixed into another policy", () => {
     const defaults = { wakePolicy: "all" };
     assert.equal(resolveWakePolicy({}, "CoreBot", defaults).wakePolicy, "all");
-    assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
   });
 
   it("notify.json keeps only usable wake settings", () => {
     const cfg = parseNotifyConfig(
-      JSON.stringify({ bots: {}, wake: { CoreBot: { wakePolicy: "some", settleSeconds: 9999, resend: "all" }, GuideBot: "act", KitBot: { settleSeconds: 30, extra: 1 } } }),
+      JSON.stringify({ bots: {}, wake: { CoreBot: { wakePolicy: "some", settleSeconds: 9999, resend: "all" }, GuideBot: "act", KitBot: { settleSeconds: 30, extra: 1 }, TestBot: { poolSeconds: 90 }, ScribeBot: { poolSeconds: -1 } } }),
     );
-    assert.deepEqual(cfg.wake, { CoreBot: { resend: "all" }, KitBot: { settleSeconds: 30 } });
+    assert.deepEqual(cfg.wake, { CoreBot: { resend: "all" }, KitBot: { settleSeconds: 30 }, TestBot: { poolSeconds: 90 } });
     assert.equal(parseNotifyConfig(JSON.stringify({ bots: {} })).wake, undefined);
   });
 
@@ -140,12 +140,16 @@ describe("wake policy: settings", () => {
       return JSON.parse(r.stdout);
     };
     const set = cli("wake", "--bot", BOT_ID, "--policy", "all", "--resend", "input-only");
-    assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, resend: "input-only" }]);
+    assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, poolSeconds: 0, resend: "input-only" }]);
     // Fields not given are kept.
     assert.deepEqual(cli("wake", "--bot", BOT_ID.toUpperCase(), "--settle", "60").wake, { wakePolicy: "all", resend: "input-only", settleSeconds: 60 });
     assert.deepEqual(cli("list").wake, { [BOT_ID]: { wakePolicy: "all", resend: "input-only", settleSeconds: 60 } });
+    // The pool window, per bot: set, kept, and in force.
+    const pool = cli("wake", "--bot", BOT_ID, "--pool", "90");
+    assert.deepEqual([pool.wake.poolSeconds, pool.effective.poolSeconds], [90, 90]);
+    assert.match(cli("wake", "--bot", BOT_ID, "--pool", "601").error, /--pool must be whole seconds, 0-600/);
     const reset = cli("wake", "--bot", BOT_ID, "--reset");
-    assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, resend: "input-only" }]);
+    assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, poolSeconds: 30, resend: "input-only" }]);
     // Reset left no empty map behind (read as the file is: `notify list` would show {} either way).
     assert.equal(JSON.parse(readFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), "utf8")).wake, undefined);
     for (const bad of [["--policy", "some"], ["--settle", "-1"], ["--settle", "601"], ["--resend", "never"], []]) {

@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
-import { createSelfUpdater, HANDOFF_MAX_AGE_MS, spawnRestarter, takeUpdateHandoff, updateInstall } from "../lib/watcher/self-update.js";
+import { createAutoUpdater, createSelfUpdater, HANDOFF_MAX_AGE_MS, spawnRestarter, takeUpdateHandoff, updateInstall } from "../lib/watcher/self-update.js";
+import { autoUpdateSettings, DEFAULT_AUTO_UPDATE_MINUTES } from "../lib/state/settings.js";
 import { EventEmitter } from "node:events";
 import { readJsonSafe } from "../lib/json-store.js";
 import { restartWatcher } from "../lib/repo/sync.js";
@@ -285,6 +286,90 @@ describe("watch --restart (restartWatcher), against a fake supervisor", () => {
   });
 });
 
+describe("the auto-update (a newer main merged on the other computer)", () => {
+  it("fast-forwards and restarts by itself, marking the handoff as automatic, without the tray's Updating…", async () => {
+    const r = makeRepos();
+    const landed = landOnMain(r);
+    const t = updater(r);
+    const out = await t.u.run({ auto: true });
+    assert.equal(gitIn(r.app, "rev-parse", "HEAD"), landed);
+    assert.equal(out.state, "restarting");
+    assert.equal(t.restarts.length, 1);
+    assert.deepEqual(t.written.map((w) => w.state), ["restarting"], "no Updating… flash on the tray");
+    assert.equal(readJsonSafe(t.handoffFile, () => null).auto, true);
+    assert.ok(t.logs.some((l) => l.event === "auto-update-done" && l.state === "restart"));
+  });
+
+  it("up to date, or refused: the tray's status is left alone, and the same outcome is logged once", async () => {
+    const r = makeRepos();
+    const t = updater(r);
+    await t.u.run({ auto: true });
+    await t.u.run({ auto: true });
+    assert.equal(t.status.update, null);
+    assert.deepEqual(t.written, []);
+    assert.equal(t.logs.filter((l) => l.event === "auto-update-done").length, 1);
+    assert.equal(t.restarts.length, 0);
+    // Uncommitted changes to a tracked file: never fast-forwarded over.
+    const head = gitIn(r.app, "rev-parse", "HEAD");
+    landOnMain(r);
+    writeFileSync(path.join(r.app, "package.json"), "{}\n");
+    await t.u.run({ auto: true });
+    assert.equal(gitIn(r.app, "rev-parse", "HEAD"), head);
+    assert.equal(readFileSync(path.join(r.app, "package.json"), "utf8"), "{}\n");
+    assert.equal(t.restarts.length, 0);
+    assert.ok(t.logs.some((l) => l.event === "auto-update-done" && l.code === "sync-dirty"));
+  });
+
+  it("never restarts for code pulled by hand, and never moves an install on another branch", async () => {
+    const r = makeRepos();
+    const t = updater(r, { isStale: () => true });
+    assert.equal(await t.u.run({ auto: true }), null, "the tray status untouched");
+    assert.equal(t.restarts.length, 0);
+    gitIn(r.app, "switch", "-q", "-c", "local-work");
+    const head = gitIn(r.app, "rev-parse", "HEAD");
+    landOnMain(r);
+    await t.u.run({ auto: true });
+    assert.equal(gitIn(r.app, "rev-parse", "HEAD"), head);
+    assert.equal(gitIn(r.app, "branch", "--show-current"), "local-work");
+    assert.equal(t.restarts.length, 0);
+  });
+
+  it("runs only while the watcher is idle and the setting is on, on its interval", async () => {
+    let idle = false;
+    let on = true;
+    let updates = 0;
+    const logs = [];
+    let every = null;
+    const a = createAutoUpdater(
+      { update: async () => updates++, isIdle: () => idle, enabled: () => on, everyMs: 5 * 60_000, log: (event) => logs.push(event) },
+      { every: (fn, ms) => ((every = { fn, ms }), null) },
+    );
+    a.start();
+    assert.equal(every.ms, 5 * 60_000);
+    assert.equal(await a.tick(), "busy");
+    assert.equal(await a.tick(), "busy");
+    assert.deepEqual(logs, ["auto-update-wait-busy"], "logged once while it waits");
+    idle = true;
+    assert.equal(await every.fn(), "ran");
+    on = false;
+    assert.equal(await a.tick(), "off");
+    assert.equal(updates, 1);
+    const failing = createAutoUpdater({ update: async () => { throw new Error("boom"); }, isIdle: () => true, everyMs: 1, log: (event) => logs.push(event) });
+    assert.equal(await failing.tick(), "failed");
+    assert.ok(logs.includes("auto-update-failed"));
+  });
+
+  it("the setting: on by default every 5 minutes; off in settings.json or GROKBOT_DISPATCHER_AUTO_UPDATE=0; minutes clamped", () => {
+    assert.deepEqual(autoUpdateSettings({}, {}), { enabled: true, everyMs: DEFAULT_AUTO_UPDATE_MINUTES * 60_000 });
+    assert.equal(autoUpdateSettings({ autoUpdate: false }, {}).enabled, false);
+    assert.equal(autoUpdateSettings({}, { GROKBOT_DISPATCHER_AUTO_UPDATE: "0" }).enabled, false);
+    assert.equal(autoUpdateSettings({}, { GROKBOT_DISPATCHER_AUTO_UPDATE: "1" }).enabled, true);
+    assert.equal(autoUpdateSettings({ autoUpdateMinutes: 30 }, {}).everyMs, 30 * 60_000);
+    assert.equal(autoUpdateSettings({ autoUpdateMinutes: 0.01 }, {}).everyMs, 60_000);
+    assert.equal(autoUpdateSettings({ autoUpdateMinutes: "soon" }, {}).everyMs, DEFAULT_AUTO_UPDATE_MINUTES * 60_000);
+  });
+});
+
 describe("after the restart", () => {
   const at = Date.parse("2026-10-30T00:00:00.000Z");
   const handoff = (dir, fields) => {
@@ -300,6 +385,8 @@ describe("after the restart", () => {
       const file = handoff(dir);
       const u = await take(file, "b".repeat(40));
       assert.deepEqual([u.state, u.message, u.to], ["updated", "Updated to bbbbbbb", "b".repeat(40)]);
+      const auto = await take(handoff(dir, { auto: true }), "b".repeat(40));
+      assert.deepEqual([auto.message, auto.auto], ["Auto-updated to bbbbbbb", true]);
       assert.equal(existsSync(file), false, "read once");
       assert.equal(await take(file, "b".repeat(40)), null);
       // Only the running code was behind: restarted, not updated.

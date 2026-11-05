@@ -18,14 +18,14 @@ function noRealClis(home) {
  * The environment for running the CLI in a test: the given home (HOME and USERPROFILE) and none of
  * the developer's own GROKBOT_DISPATCHER_* settings (a data dir, watch dir or backend set
  * there would point the CLI at real data), no real `claude` or `codex` (noRealClis), plus `extra`. The watcher is not started unless `extra`
- * says otherwise.
+ * says otherwise, and one that is started never updates this checkout by itself (AUTO_UPDATE=0).
  */
 export function cliEnv(home, extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (!k.toUpperCase().startsWith(ENV_PREFIX)) env[k] = v;
   }
-  return { ...env, HOME: home, USERPROFILE: home, [`${ENV_PREFIX}NO_WATCH`]: "1", ...noRealClis(home), ...extra };
+  return { ...env, HOME: home, USERPROFILE: home, [`${ENV_PREFIX}NO_WATCH`]: "1", [`${ENV_PREFIX}AUTO_UPDATE`]: "0", ...noRealClis(home), ...extra };
 }
 
 /**
