@@ -51,6 +51,44 @@ describe("batch input", () => {
   });
 });
 
+describe("batch text blocks (<<WORD)", () => {
+  it("launches several threads, each with a many-line prompt, in one batch", async () => {
+    const text = [
+      "launch --bot b --title 'Fix tests' --prompt <<P1",
+      "Fix the failing tests.",
+      "",
+      '# Keep "quotes", and this line, as they are.',
+      "  indented too",
+      "P1",
+      "launch --bot b --title Docs --worktree --prompt <<P2",
+      "Update the docs.",
+      "",
+      "P2",
+      "settle --bot b --thread th_0",
+    ].join("\n");
+    assert.deepEqual(parseBatch(text), [
+      { line: 1, argv: ["launch", "--bot", "b", "--title", "Fix tests", "--prompt", 'Fix the failing tests.\n\n# Keep "quotes", and this line, as they are.\n  indented too'] },
+      { line: 7, argv: ["launch", "--bot", "b", "--title", "Docs", "--worktree", "--prompt", "Update the docs."] },
+      { line: 11, argv: ["settle", "--bot", "b", "--thread", "th_0"] },
+    ]);
+    const { runCommand, ran } = fakeRun({ launch: (p) => ({ ok: true, threadId: `th_${p.values.title}` }), settle: { ok: true } });
+    const out = await run({ values: {}, flags: {} }, "batch", { input: text, runCommand });
+    assert.equal(out.ok, true);
+    assert.deepEqual(ran.map((r) => [r.cmd, r.values.prompt ?? null]), [
+      ["launch", 'Fix the failing tests.\n\n# Keep "quotes", and this line, as they are.\n  indented too'],
+      ["launch", "Update the docs."],
+      ["settle", null],
+    ]);
+  });
+
+  it("refuses a block with no end line, or an empty one, naming the line", () => {
+    assert.throws(() => parseBatch("send --bot b --thread t --prompt <<P\nhello\n"), /line 1: no line P ends the text/);
+    assert.throws(() => parseBatch("send --bot b --thread t --prompt <<P\n\nP\n"), /line 1: the text <<P starts is empty/);
+    // Inside quotes it is just text.
+    assert.deepEqual(parseBatch("send --prompt '<<P'")[0].argv, ["send", "--prompt", "<<P"]);
+  });
+});
+
 describe("batch run", () => {
   it("runs every step in order and gives each one's result", async () => {
     const { runCommand, ran } = fakeRun({ settle: { ok: true, settled: true }, launch: { ok: true, threadId: "th_2" } });
