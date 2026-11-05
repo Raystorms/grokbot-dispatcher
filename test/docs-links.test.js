@@ -119,43 +119,79 @@ function helpByCommand() {
 /** Flags the help describes once for every command (`--bot-name`, with `--bot`, on any command). */
 const GLOBAL_FLAGS = ["--bot-name"];
 
-describe("the bot skill and the CLI", () => {
-  const skill = read(path.join(ROOT, "skills", "grokbot-dispatcher", "SKILL.md"));
+const SKILL_NAMES = ["grokbot-dispatcher", "grokbot-dispatcher-wake"];
+
+/** Commands the CLI has that a skill's backticked `command --flag` spans use, checked against the help text. */
+function wrongCommandUses(skill, help) {
+  const wrong = [];
+  for (const m of skill.matchAll(/`([^`\n]+)`/g)) {
+    const span = m[1].replace(/^grokbot-dispatcher\s+/, "");
+    const [first] = span.split(/\s+/);
+    if (!(first in COMMANDS) || !/\s--/.test(span)) continue;
+    const block = help.get(first);
+    if (!block) {
+      wrong.push(`${first}: not in the help text`);
+      continue;
+    }
+    for (const flag of span.match(/--[a-z][a-z-]*/g)) {
+      if (!GLOBAL_FLAGS.includes(flag) && !block.includes(flag)) wrong.push(`${first} ${flag}`);
+    }
+  }
+  return wrong;
+}
+
+describe("the bot skills and the CLI", () => {
+  const skills = Object.fromEntries(SKILL_NAMES.map((name) => [name, read(path.join(ROOT, "skills", name, "SKILL.md"))]));
+  const skill = skills["grokbot-dispatcher"];
+  const wake = skills["grokbot-dispatcher-wake"];
   const help = helpByCommand();
 
-  it("has the frontmatter a bot saves it with", () => {
-    const front = /^---\nname: grokbot-dispatcher\ndescription: >-\n([\s\S]*?)\n---\n/.exec(skill);
-    assert.ok(front, "name and description frontmatter");
-    assert.ok(front[1].trim().length > 40);
-  });
-
-  it("only uses commands and flags the CLI has", () => {
-    const wrong = [];
-    for (const m of skill.matchAll(/`([^`\n]+)`/g)) {
-      const span = m[1].replace(/^grokbot-dispatcher\s+/, "");
-      const [first] = span.split(/\s+/);
-      if (!(first in COMMANDS) || !/\s--/.test(span)) continue;
-      const block = help.get(first);
-      if (!block) {
-        wrong.push(`${first}: not in the help text`);
-        continue;
-      }
-      for (const flag of span.match(/--[a-z][a-z-]*/g)) {
-        if (!GLOBAL_FLAGS.includes(flag) && !block.includes(flag)) wrong.push(`${first} ${flag}`);
-      }
+  it("have the frontmatter a bot saves them with", () => {
+    for (const name of SKILL_NAMES) {
+      const front = new RegExp("^---\\nname: " + name + "\\ndescription: >-\\n([\\s\\S]*?)\\n---\\n").exec(skills[name]);
+      assert.ok(front, `${name}: name and description frontmatter`);
+      assert.ok(front[1].trim().length > 40, `${name}: a description`);
     }
-    assert.deepEqual(wrong, []);
   });
 
-  it("names every command its sections are about", () => {
+  it("only use commands and flags the CLI has", () => {
+    for (const name of SKILL_NAMES) assert.deepEqual(wrongCommandUses(skills[name], help), [], name);
+  });
+
+  it("name every command their sections are about", () => {
     for (const command of ["launch", "send", "read", "answer", "approve", "takeover", "handback", "settle", "unsettle", "auto-resume", "compact", "gate", "merge", "sync", "sessions", "store", "notify", "setup"]) {
       assert.ok(command in COMMANDS, `${command} is a CLI command`);
       assert.ok(new RegExp("`(?:grokbot-dispatcher )?" + command + "\\b").test(skill), `the skill covers ${command}`);
     }
+    for (const command of ["answer", "approve", "send", "settle", "next", "takeover", "handback", "auth"]) {
+      assert.ok(command in COMMANDS, `${command} is a CLI command`);
+      assert.ok(new RegExp("`(?:grokbot-dispatcher )?" + command + "\\b").test(wake), `the wake skill covers ${command}`);
+    }
   });
 
-  it("is generic: no home paths, machine or personal names", () => {
-    assert.doesNotMatch(skill, /[A-Za-z]:\\(?!Users\\me\b)[A-Za-z]|\/Users\/(?!me\b)|\/home\/(?!me\b)/);
-    assert.doesNotMatch(skill, /Closure|Pi\b|Unity|Opus|Sonnet|Haiku|codex-review/);
+  it("are generic: no home paths, machine or personal names", () => {
+    for (const name of SKILL_NAMES) {
+      assert.doesNotMatch(skills[name], /[A-Za-z]:\\(?!Users\\me\b)[A-Za-z]|\/Users\/(?!me\b)|\/home\/(?!me\b)/, name);
+      assert.doesNotMatch(skills[name], /Closure|Pi\b|Unity|Opus|Sonnet|Haiku|codex-review/, name);
+    }
+  });
+
+  it("keep the wake skill small, since a bot loads it on every wake", () => {
+    assert.ok(wake.length <= 4000, `the wake skill is ${wake.length} characters`);
+    assert.ok(skill.length <= 20000, `the main skill is ${skill.length} characters`);
+  });
+
+  it("point at each other: a wake loads the wake skill, and the setup routine prompt says so", () => {
+    assert.match(skill, /On a watcher wake[^\n]*load the `grokbot-dispatcher-wake` skill instead/);
+    assert.match(skill, /Load the grokbot-dispatcher-wake skill and follow it/);
+    assert.match(wake, /`grokbot-dispatcher` skill/);
+    assert.match(read(path.join(ROOT, "docs", "bot-setup.md")), /Load the grokbot-dispatcher-wake skill and follow it/);
+  });
+
+  it("are listed where the docs tell a bot to save them", () => {
+    for (const doc of ["README.md", path.join("docs", "install.md"), path.join("docs", "bot-setup.md")]) {
+      const text = read(path.join(ROOT, doc));
+      for (const name of SKILL_NAMES) assert.ok(text.includes(`skills/${name}/SKILL.md`), `${doc} links the ${name} skill`);
+    }
   });
 });
