@@ -73,6 +73,8 @@ The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKB
 
 Run `git pull` in the clone, or click **Update** in the tray icon's menu (Windows and macOS) or on the setup page's Config tab (`grokbot-dispatcher setup ui --open`; on Linux, which has no tray, that is the place), which fast-forwards from origin's `main` and restarts the watcher on the new code.
 
+The watcher also updates itself: every 5 minutes, while no wake is on its way and no thread is mid-turn, it fast-forwards to a newer `main` and restarts. So a change merged on one computer reaches the other one by itself. It never moves an install with uncommitted changes, one on another branch or a diverged `main`, and never touches worktrees. Turn it off with `{"autoUpdate": false}` in `~/.grokbot-dispatcher/settings.json` (see [Auto-update](reference.md#auto-update)).
+
 ## Check it works
 
 ```powershell

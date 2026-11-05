@@ -9,7 +9,7 @@ import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
+import { getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { gitIn, makeRepos } from "./repo-helpers.js";
@@ -111,6 +111,15 @@ describe("send to a thread whose worktree is gone", () => {
       await assert.rejects(sendTo("th_1"), (e) => e.code === "worktree-branch-gone");
       assert.deepEqual(fake.calls, []);
       assert.ok(!existsSync(r.wt));
+    }));
+});
+
+describe("send into a settled thread", () => {
+  it("marks it reopened by the bot, so the watcher tracks it again (a thread the user types in stays settled)", () =>
+    inHome(async () => {
+      settleThreads([{ threadId: "th_1", settledAt: new Date().toISOString() }]);
+      await sendTo("th_1");
+      assert.ok(getThread("th_1").reopenedAt);
     }));
 });
 

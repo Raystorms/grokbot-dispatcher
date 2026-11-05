@@ -7,6 +7,7 @@ import path from "node:path";
 import { classifyNewUserMessages } from "../lib/takeover.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { createWatcherCore, STEPPED_IN_BACKOFF_MS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
+import { STEPPED_IN_MESSAGE_MAX, steppedInMessage } from "../lib/watcher/core/step-in.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
@@ -22,6 +23,24 @@ function proj(messages, runtimeRequests = []) {
 const noSent = { messages: new Map(), requests: new Map() };
 
 describe("classifyNewUserMessages", () => {
+  it("keeps what the user typed with the stepped-in message, from either projection shape", () => {
+    const typed = { ...userMsg("u1", "2026-10-21T08:05:00.000Z"), text: "I'll take it from here" };
+    assert.equal(classifyNewUserMessages(proj([typed]), null, noSent).steppedIn.text, "I'll take it from here");
+    const msgs = { messages: [{ id: "u2", role: "user", createdBy: "user", createdAt: "2026-10-21T08:05:00.000Z", text: "stop please" }] };
+    assert.equal(classifyNewUserMessages(msgs, null, noSent).steppedIn.text, "stop please");
+    assert.equal(classifyNewUserMessages(proj([{ ...typed, text: "  " }]), null, noSent).steppedIn.text, undefined);
+  });
+
+  it("the wake's copy of it is redacted and clipped", () => {
+    // Built in pieces so the public scan doesn't take the test's fake token for a real one.
+    const fake = ["abcdef", "0123456789", "abcdef"].join("");
+    const out = steppedInMessage(`use Authorization: ${"Bear" + "er"} ${fake} ${"y".repeat(2000)}`);
+    assert.ok(!out.includes(fake));
+    assert.equal(out.length, STEPPED_IN_MESSAGE_MAX);
+    assert.ok(out.endsWith("…"));
+    assert.equal(steppedInMessage("   "), null);
+  });
+
   it("tells the bot's messages, answers to a pending request, and stepping in apart", () => {
     const p = proj(
       [userMsg("launch", "2026-10-21T08:00:00.000Z"), userMsg("steer", "2026-10-21T08:01:00.000Z"), userMsg("free", "2026-10-21T08:05:00.000Z")],
@@ -31,7 +50,7 @@ describe("classifyNewUserMessages", () => {
     const all = classifyNewUserMessages(p, null, sent);
     assert.equal(all.bot, 1);
     assert.equal(all.answers, 1, "a message typed while the question was pending answers it");
-    assert.deepEqual(all.steppedIn, { messageId: "free", at: "2026-10-21T08:05:00.000Z" });
+    assert.deepEqual(all.steppedIn, { messageId: "free", at: "2026-10-21T08:05:00.000Z", text: "x" });
     // Only messages after the mark count.
     assert.equal(classifyNewUserMessages(p, "2026-10-21T08:05:00.000Z", sent).steppedIn, null);
   });
@@ -103,6 +122,24 @@ const LAUNCH = userMsg("launch", "2026-10-21T08:00:00.000Z");
 const BOT_SENT = { messages: new Map([["launch", "CoreBot"], ["bot2", "CoreBot"]]), requests: new Map() };
 
 describe("watcher: takeover", () => {
+  it("a user-stepped-in wake on its way keeps the watcher from being idle (the auto-update waits) (Codex review)", async () => {
+    let open;
+    const gate = new Promise((r) => (open = r));
+    const t = setup({ projection: proj([LAUNCH]), sent: BOT_SENT, respond: (p) => (p.status === "user-stepped-in" ? gate : { ok: true, status: 200, attempts: 1 }) });
+    t.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
+    await settle(t.core);
+    assert.equal(t.core.idle(), true);
+    const mine = userMsg("mine", "2026-10-21T08:03:00.000Z");
+    t.holder.projection = proj([LAUNCH, mine]);
+    t.core.applyHttpSnapshot({ snapshotSequence: 2, threads: [thread({ latestRunId: "run_2", latestUserMessageAt: mine.updatedAt, latestRunCompletedAt: "2026-10-21T08:03:30.000Z" })] });
+    await settle(t.core);
+    assert.deepEqual(t.posts.map((p) => p.status), ["user-stepped-in"]);
+    assert.equal(t.core.idle(), false, "its POST hasn't answered");
+    open({ ok: true, status: 200, attempts: 1 });
+    await settle(t.core);
+    assert.equal(t.core.idle(), true);
+  });
+
   it("an answer typed while a question is pending is not a takeover; the next state notifies as normal", async () => {
     const { core, posts, holder, takeoverFile } = setup({ projection: proj([LAUNCH]), sent: BOT_SENT });
     const req = { id: "rq", kind: "user_input", status: "pending", createdAt: "2026-10-21T08:00:30.000Z" };
@@ -156,6 +193,7 @@ describe("watcher: takeover", () => {
         at: mine.startedAt,
         user: "Alex",
         text: "Alex stepped in",
+        message: "x",
       },
     ]);
     const held = readTakeovers({ takeoverFile: first.takeoverFile }).threads.a;
