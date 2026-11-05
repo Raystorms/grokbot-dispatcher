@@ -123,7 +123,7 @@ describe("CLI dispatch", () => {
       const r = await cliText(args);
       assert.equal(r.code, 0, args.join(" "));
       assert.match(r.stdout, /^send --bot <id> --thread <id>/, args.join(" "));
-      assert.match(r.stdout, /--unsettle/);
+      assert.match(r.stdout, /no unsettle first/);
       assert.doesNotMatch(r.stdout, /launch --bot|^\{/m, "only that command, not JSON");
     }
     const several = await cliText(["help", "notify"]);

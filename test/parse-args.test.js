@@ -75,10 +75,4 @@ describe("parseArgv", () => {
     assert.deepEqual(parseArgv(["store", "--search"]).values, { search: "" });
     assert.throws(() => parseArgv(["store", "--pr", "--search"]), /Missing value for --pr/);
   });
-
-  it("reads --unsettle as a flag", () => {
-    const r = parseArgv(["send", "--unsettle", "--bot", "b"]);
-    assert.equal(r.flags.unsettle, true);
-    assert.equal(r.values.bot, "b");
-  });
 });

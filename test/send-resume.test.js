@@ -1,6 +1,6 @@
-// Resuming a thread in one call: `send --unsettle` unsettles the bot's own settled thread first (never another bot's),
-// and a thread whose worktree folder a cleanup removed gets it made again before the turn. `launch --worktree` without
-// --repo-path uses the project's folder, and passes --pr on. A stand-in backend; real git for the worktree.
+// Resuming a thread in one call: a thread whose worktree folder a cleanup removed gets it made again before the turn.
+// `launch --worktree` without --repo-path uses the project's folder, and passes --pr on. A stand-in backend; real git
+// for the worktree.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
@@ -9,7 +9,7 @@ import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
-import { getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
+import { upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { gitIn, makeRepos } from "./repo-helpers.js";
@@ -91,39 +91,6 @@ async function inHome(fn) {
 }
 
 const sendTo = (thread, flags = {}) => send({ values: { bot: BOT_ID, thread, prompt: "Carry on" }, flags, lists: {} });
-
-describe("send --unsettle", () => {
-  it("unsettles the bot's settled thread before the send, and only then", () =>
-    inHome(async (fake) => {
-      fake.settled.add("th_1");
-      const out = await sendTo("th_1", { unsettle: true });
-      assert.equal(out.unsettled, true);
-      assert.deepEqual(fake.calls.map((c) => c[0]), ["unsettle", "send"]);
-      fake.calls.length = 0;
-      const again = await sendTo("th_1", { unsettle: true });
-      assert.equal(Object.hasOwn(again, "unsettled"), false, "not settled: nothing to do");
-      assert.deepEqual(fake.calls.map((c) => c[0]), ["send"]);
-    }));
-
-  it("unsettles a thread the store has Settled even before the backend says so", () =>
-    inHome(async (fake) => {
-      settleThreads([{ threadId: "th_1" }]);
-      assert.equal(getThread("th_1").state, "settled");
-      const out = await sendTo("th_1", { unsettle: true });
-      assert.equal(out.unsettled, true);
-      assert.deepEqual(fake.calls.map((c) => c[0]), ["unsettle", "send"]);
-    }));
-
-  it("never unsettles another bot's thread, even with --any-thread; without --unsettle nothing is unsettled", () =>
-    inHome(async (fake) => {
-      fake.settled.add("th_2");
-      await assert.rejects(sendTo("th_2", { unsettle: true, "any-thread": true }), (e) => e.code === "unsettle-not-own" && /another bot's/.test(e.message));
-      assert.deepEqual(fake.calls, [], "nothing reached the backend");
-      fake.settled.add("th_1");
-      await sendTo("th_1");
-      assert.deepEqual(fake.calls.map((c) => c[0]), ["send"]);
-    }));
-});
 
 describe("send to a thread whose worktree is gone", () => {
   it("makes it again on its branch, says so, then sends", () =>
