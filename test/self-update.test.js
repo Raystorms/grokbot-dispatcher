@@ -334,6 +334,32 @@ describe("the auto-update (a newer main merged on the other computer)", () => {
     assert.equal(t.restarts.length, 0);
   });
 
+  it("work that started during the fetch defers the restart to the next idle check, which then restarts (Codex review)", async () => {
+    const r = makeRepos();
+    const landed = landOnMain(r);
+    const t = updater(r);
+    await t.u.run({ auto: true, isIdle: () => false });
+    assert.equal(gitIn(r.app, "rev-parse", "HEAD"), landed, "the fast-forward stands");
+    assert.equal(t.restarts.length, 0, "no restart while busy");
+    assert.ok(t.logs.some((l) => l.event === "auto-update-restart-deferred"));
+    await t.u.run({ auto: true, isIdle: () => true });
+    assert.equal(t.restarts.length, 1, "the owed restart");
+  });
+
+  it("never moves an install that is a linked worktree on main (Codex review)", async () => {
+    const r = makeRepos();
+    gitIn(r.app, "switch", "-q", "-c", "elsewhere");
+    const linked = path.join(r.root, "install-wt");
+    gitIn(r.app, "worktree", "add", "-q", linked, "main");
+    const head = gitIn(linked, "rev-parse", "HEAD");
+    landOnMain(r);
+    const t = updater({ ...r, app: linked });
+    await t.u.run({ auto: true });
+    assert.equal(gitIn(linked, "rev-parse", "HEAD"), head);
+    assert.equal(t.restarts.length, 0);
+    assert.ok(t.logs.some((l) => l.event === "auto-update-done" && l.code === "update-linked-worktree"));
+  });
+
   it("runs only while the watcher is idle and the setting is on, on its interval", async () => {
     let idle = false;
     let on = true;

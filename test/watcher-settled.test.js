@@ -31,7 +31,7 @@ const shell = (id, o = {}) => ({
 });
 
 /** A core on a fake clock with its Settled section in memory; `writes` counts the section's writes. */
-function setup({ tracked = ["a"], storeSettled = {}, reopened = new Set(), state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
+function setup({ tracked = ["a"], storeSettled = {}, reopened = {}, state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
   const clock = { now: DONE_MS + 10_000 };
   const posts = [];
   const logs = [];
@@ -49,7 +49,7 @@ function setup({ tracked = ["a"], storeSettled = {}, reopened = new Set(), state
     },
     persist: () => onPersist(state),
     ...(ownsState ? { ownsState } : {}),
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId, ...(storeSettled[threadId] ? { settled: true, settledAt: storeSettled[threadId], ...(reopened.has(threadId) ? { reopened: true } : {}) } : {}) })),
+    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId, ...(storeSettled[threadId] ? { settled: true, settledAt: storeSettled[threadId] } : {}), ...(reopened[threadId] ? { reopenedAt: reopened[threadId] } : {}) })),
     readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
     post: async (_e, payload) => {
       posts.push(payload);
@@ -165,11 +165,11 @@ describe("the Settled section", () => {
   });
 
   it("a settled thread the bot reopened (send, unsettle, unarchive mark it) comes back and wakes for its next turn", async () => {
-    const reopened = new Set();
+    const reopened = {};
     const s = setup({ tracked: ["a"], storeSettled: { a: at(MIN) }, reopened, settled: { threads: { a: { bot: "CoreBot", settledAt: at(MIN), record: { bot: "CoreBot", key: "completed:run_a_1", status: "completed", at: T_DONE, outcome: "notified" } } } } });
     s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
     await s.pass();
-    reopened.add("a");
+    reopened.a = at(2 * MIN);
     s.core.applyHttpSnapshot({ threads: [shell("a", { latestRunId: "run_a_2", latestRunStartedAt: at(2 * MIN), latestRunCompletedAt: at(3 * MIN) })] });
     s.clock.now += 5 * MIN;
     await s.pass();
@@ -217,7 +217,49 @@ describe("the Settled section", () => {
   });
 });
 
+describe("the Settled section and the bot's reopen mark", () => {
+  it("a mark older than the settle doesn't count; a send racing the move (marked while still Active, after the backend settled it) does", async () => {
+    // Marked by a send before the thread settled: the user reopening it later stays quiet.
+    const reopened = { a: at(-MIN) };
+    const s = setup({ tracked: ["a"], reopened });
+    s.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await s.pass();
+    assert.equal(s.settled.threads.a.settledAt, at(MIN), "the backend's own settle time");
+    const storeSettled = { a: at(MIN) };
+    const quiet = setup({ tracked: ["a"], storeSettled, reopened, settled: s.settled });
+    quiet.core.applyHttpSnapshot({ threads: [shell("a", { latestRunId: "run_a_2", latestRunStartedAt: at(2 * MIN), latestRunCompletedAt: at(3 * MIN) })] });
+    quiet.clock.now += 5 * MIN;
+    await quiet.pass();
+    assert.ok(quiet.settled.threads.a);
+    assert.deepEqual(quiet.posts, []);
+
+    // The bot settled it, then sent into it before the watcher moved it: marked while Active, after the backend's settle.
+    const raced = { a: at(MIN + 1000) };
+    const r = setup({ tracked: ["a"], reopened: raced });
+    r.core.applyHttpSnapshot({ threads: [shell("a", { settledAt: at(MIN) })] });
+    await r.pass();
+    const back = setup({ tracked: ["a"], storeSettled, reopened: raced, settled: r.settled });
+    back.core.applyHttpSnapshot({ threads: [shell("a", { latestRunId: "run_a_2", latestRunStartedAt: at(2 * MIN), latestRunCompletedAt: at(3 * MIN) })] });
+    back.clock.now += 5 * MIN;
+    await back.pass();
+    assert.equal(back.settled.threads.a, undefined);
+    assert.deepEqual(back.posts.map((p) => p.status), ["completed"]);
+  });
+});
+
 describe("the Settled section across a restart", () => {
+  it("a turn the user ran in a settled thread while no watcher ran gets no final wake: it stays settled (Codex review)", async () => {
+    const state = { createdAt: "2026-10-21T07:00:00.000Z", lastSeenAt: at(HOUR), threads: {} };
+    const settled = { threads: { a: { bot: "CoreBot", settledAt: at(MIN), record: { bot: "CoreBot", key: "completed:run_a_1", status: "completed", at: T_DONE, outcome: "notified" } } } };
+    const s = setup({ state, settled, storeSettled: { a: at(MIN) } });
+    s.clock.now = DONE_MS + 3 * HOUR;
+    s.core.applyHttpSnapshot({ threads: [shell("a", { latestRunId: "run_a_2", latestRunStartedAt: at(2 * HOUR), latestRunCompletedAt: at(2 * HOUR + MIN), latestUserMessageAt: at(2 * HOUR) })] });
+    await s.pass();
+    await s.pass();
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.settled.threads.a);
+  });
+
   it("a settled thread whose next turn ended while no watcher ran still gets that turn's final wake", async () => {
     // Run 1's wake went out and the thread settled (moved); while no watcher ran, it was reused for run 2, which ended
     // after the last watcher last heard from T3, and settled again.

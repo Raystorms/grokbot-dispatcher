@@ -167,19 +167,20 @@ describe("thread store: Active and Settled", () => {
     assert.deepEqual(ids.sort(), [THREAD_ID, CLAUDE_THREAD, CODEX_THREAD].sort());
   });
 
-  it("markReopened marks only a Settled thread, once; the watcher sees it as reopened, and moving back drops the mark", () => {
-    const deps = seeded();
-    assert.equal(markReopened(THREAD_ID, deps), 0, "an active thread is left alone");
+  it("markReopened stamps a thread, Active or Settled; the watcher sees when, a settle keeps it, moving back drops it", () => {
+    let now = Date.parse(T1);
+    const deps = { ...seeded(), now: () => now };
+    const reopenedAt = () => trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopenedAt;
+    assert.equal(markReopened(THREAD_ID, deps), 1, "an Active one too (a send racing the watcher's move)");
+    assert.equal(reopenedAt(), T1);
     settleThreads([{ threadId: THREAD_ID, settledAt: T2 }], deps);
-    assert.equal(trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopened, undefined);
+    assert.equal(reopenedAt(), T1, "kept when it settles: the watcher compares it with the settle time");
+    now = Date.parse(T2) + 1000;
     assert.equal(markReopened([THREAD_ID, "th_unknown"], deps), 1);
-    assert.equal(markReopened(THREAD_ID, deps), 0, "already marked");
     assert.equal(getThread(THREAD_ID, deps).state, "settled", "still settled until the watcher moves it");
-    assert.equal(trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopened, true);
+    assert.equal(reopenedAt(), new Date(now).toISOString());
     unsettleThreads([THREAD_ID], deps);
     assert.equal(getThread(THREAD_ID, deps).reopenedAt, undefined);
-    settleThreads([{ threadId: THREAD_ID, settledAt: T2 }], deps);
-    assert.equal(trackedThreads(deps).find((t) => t.threadId === THREAD_ID).reopened, undefined, "settled again: a fresh start");
   });
 
   it("counts per backend and per bot, each state", () => {
