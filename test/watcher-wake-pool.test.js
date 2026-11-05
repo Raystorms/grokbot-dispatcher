@@ -270,6 +270,26 @@ describe("wake pool", () => {
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => [x.threadId, x.status])]), [["th_b", [["th_c", "paused-low-usage"]]]]);
   });
 
+  it("a carried limit stop says whether its resume is armed as of now, not as when it was held (Codex review)", async () => {
+    // `all` sends a limit stop T3 resumes by itself (`act` folds it), pooled here by the bot's own window.
+    const s = setup({ wake: { wakePolicy: "all", settleSeconds: 45, poolSeconds: 30 } });
+    const resetAt = at(3600);
+    const limited = (autoResume) =>
+      done("th_a", 1, 50, { status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: resetAt, limitRecovery: { autoResume, runId: run("th_a", 1), resetAt } });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(50, limited(true));
+    assert.equal(s.state.threads.th_a?.outcome, "pool-held", "B is due at 75 s, within the window");
+    assert.equal(s.state.threads.th_a.payload.autoResume, true);
+    // The resume is turned off (in T3, or the bot's `auto-resume --off`) while the stop is held.
+    await s.show(60, limited(false));
+    await s.show(76, limited(false));
+    const entry = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.ok(entry, "carried");
+    assert.deepEqual([entry.status, entry.autoResume, entry.resumeAt], ["limit", false, null]);
+    assert.equal(withHints(s.posts[0]).pooled[0].next, `limit: resume after ${resetAt}`);
+  });
+
   it("a failed run is pooled like a completed one, with its error and result", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
