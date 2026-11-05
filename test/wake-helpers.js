@@ -48,7 +48,7 @@ export const projection = (o = {}) => ({
 });
 
 /** Core on a fake clock; `later` timers run on `tick`. */
-export function setup({ state, stallMs, env: envVars, config = {}, fetchResultProjection, headCommitImpl, lastRead, fetchProjection } = {}) {
+export function setup({ state, stallMs, env: envVars, config = {}, fetchResultProjection, headCommitImpl, lastRead, fetchProjection, prStatusForWake } = {}) {
   const clock = { now: Date.parse(T_DONE) + MIN };
   const posts = [];
   const logs = [];
@@ -74,6 +74,7 @@ export function setup({ state, stallMs, env: envVars, config = {}, fetchResultPr
     fetchResultProjection: fetchResultProjection ?? (async () => projection()),
     headCommit: headCommitImpl ?? (async () => "abc1234def5678abc1234def5678abc1234def56"),
     lastReadAt: () => lastRead?.() ?? null,
+    ...(prStatusForWake ? { prStatusForWake } : {}),
     ...(fetchProjection
       ? {
           fetchProjection,
