@@ -50,7 +50,7 @@ describe("command keys", () => {
     assert.deepEqual(claimKey({ bot: "GuideBot", key: "k1", command: "send", digest }, deps), { claimed: true });
   });
 
-  it("a running attempt refuses a retry; a stale or unknown one hands the retry what it noted; a dropped one is free", () => {
+  it("a running attempt refuses a retry; a stale or unknown one hands the retry what it noted; only a pending one is dropped", () => {
     let now = T0;
     const deps = { ...fresh(), now: () => now };
     const req = { bot: "CoreBot", key: "k2", command: "send", digest: "d" };
@@ -61,9 +61,14 @@ describe("command keys", () => {
     assert.deepEqual(claimKey(req, deps).unsure.messageId, "m9");
     markKeyUnknown("CoreBot", "k2", deps);
     assert.equal(claimKey(req, deps).unsure.state, "unknown");
+    // An outcome that may have gone out is never freed for a second attempt.
     dropKey("CoreBot", "k2", deps);
-    assert.equal(readKey("CoreBot", "k2", deps), null);
-    assert.deepEqual(claimKey(req, deps), { claimed: true });
+    assert.equal(readKey("CoreBot", "k2", deps).state, "unknown");
+    const other = { ...req, key: "k2b" };
+    claimKey(other, deps);
+    dropKey("CoreBot", "k2b", deps);
+    assert.equal(readKey("CoreBot", "k2b", deps), null);
+    assert.deepEqual(claimKey(other, deps), { claimed: true });
   });
 
   it("a pending key whose process is gone is not taken for one still running", () => {
