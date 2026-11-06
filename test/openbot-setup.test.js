@@ -287,6 +287,21 @@ describe("setup page script with the connector choice", () => {
     assert.equal(page.el("paste-hint").textContent, "Paste the header.");
   });
 
+  it("Saved says what was kept for the connector that was submitted, even if the choice is changed meanwhile", async () => {
+    let answerSave;
+    const saving = new Promise((r) => (answerSave = r));
+    const { page, choose } = pageWithChoice((url) => (url === "/api/save" ? saving : {}));
+    choose(1);
+    page.el("url").value = OPENBOT_URL;
+    page.el("key").value = OPENBOT_SECRET;
+    page.el("setup").fire("submit");
+    choose(0);
+    answerSave({ ok: true, saved: { bot: BOT_ID, name: "CoreBot", urlHost: "openbot.example.com", connector: "openbot" } });
+    await page.settle();
+    assert.equal(page.el("done-key-label").textContent, "Signing secret");
+    assert.equal(page.el("done-key").textContent, "signing secret set ✓");
+  });
+
   it("a Config tab bot is opened on the connector it has", async () => {
     const page = fakePage({ mode: "status", answer: (url) => (url === "/api/status" ? { ok: true, status: { watcher: {}, backends: [], bots: [{ bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true }] } } : { ok: true, threads: [], counts: { active: 0, settled: 0 }, facets: {}, total: 0 }) });
     const select = page.el("connector");
