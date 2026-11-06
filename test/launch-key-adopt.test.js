@@ -6,7 +6,7 @@
 // result and replay it, whatever the backend does.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -26,6 +26,7 @@ import {
   recordLaunch,
 } from "../lib/state/command-keys.js";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
+import { commandKeysPath } from "../lib/paths.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
 import { listThreads } from "../lib/state/thread-store.js";
@@ -100,6 +101,18 @@ describe("durable local result keys: a launch without --key, adopted by a retry 
     finishKey("CoreBot", anon2, { ok: true, threadId: "th_2" }, deps);
     now += LAUNCH_ADOPT_MS + 1;
     assert.deepEqual(claimKey(req2, deps), { replay: { ok: true, threadId: "th_2" } });
+  });
+
+  it("a thread the launch noted after the key was bound to it is kept when the launch's record expires", () => {
+    let now = T0;
+    let alive = true;
+    const deps = { ...fresh(), now: () => now, pid: 4242, isAlive: () => alive };
+    const anon = recordLaunch({ bot: "CoreBot", intent }, deps);
+    assert.equal(claimKey(req("k1"), deps).waiting.threadId, undefined);
+    noteKey("CoreBot", anon, { threadId: "th_1" }, deps);
+    alive = false;
+    now += LAUNCH_ADOPT_MS + 1;
+    assert.equal(claimKey(req("k1"), deps).unsure.threadId, "th_1");
   });
 
   it("a key bound to a launch that stopped part way stays unsure after that launch's record expires", () => {
@@ -328,6 +341,24 @@ describe("T3 backend failures around the recorded sequence (fake T3)", () => {
       };
       await assert.rejects(launch({ values: first, flags, lists: {} }), /connection dropped/);
       await assert.rejects(launch({ values: repaired, flags, lists: {} }), (e) => e.code === "command-key-unfinished" && /without a key/.test(e.message));
+    }));
+
+  it("a launch without a key whose record can't be written still launches and prints its output", () =>
+    inHome(async (t3) => {
+      addProject(t3);
+      // The key store can't be written at all (a folder where its file goes).
+      const store = commandKeysPath();
+      mkdirSync(store, { recursive: true });
+      const out = await launch({ values: first, flags, lists: {} });
+      assert.deepEqual([out.ok, out.threadId], [true, "th_1"]);
+      rmSync(store, { recursive: true, force: true });
+      // Written when it began, then unwritable for its thread and result: the same.
+      t3.hooks.onPrepare = async () => {
+        rmSync(store, { force: true });
+        mkdirSync(store);
+      };
+      const again = await launch({ values: first, flags, lists: {} });
+      assert.deepEqual([again.ok, again.threadId], [true, "th_2"]);
     }));
 
   it("two launches without a key still make two threads", () =>
