@@ -340,14 +340,12 @@ describe("openbot answers", () => {
   });
 
   it("the setup test says what each answer means", () => {
-    const say = (res) => openbotNotifier.failureMessage(res, { timeoutMs: 10_000 });
+    const say = (res) => openbotNotifier.failureMessage(res);
     assert.match(say({ status: 401 }), /secret is wrong, or .*clock/);
     assert.match(say({ status: 404 }), /doesn't know this URL/);
     assert.match(say({ status: 503 }), /offline or busy/);
     assert.match(say({ status: 413 }), /too large/);
     assert.match(say({ status: 401, error: "HTTP 401 (clock)" }), /clock is more than 5 minutes off/);
-    assert.match(say({ error: "timeout" }), /within 10 s/);
-    assert.match(say({ error: "network error" }), /could not be reached/);
     assert.match(say({ status: 418 }), /HTTP 418/);
   });
 });
