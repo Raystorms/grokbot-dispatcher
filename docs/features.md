@@ -62,7 +62,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - See [Backends](backends.md) for how to watch, read and take over a session on each one.
 
 **Safety**
-- Session tokens and webhook keys are never printed. Webhook keys are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
+- Session tokens, webhook keys and OpenBot signing secrets are never printed. They are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
 - All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). T3 keys last 30 days: the watcher renews it 5 days ahead, a command T3 refuses it for gets a new one and retries, and the old key is revoked only once the new one works. If renewal fails, every bot gets an `auth-failing` wake; `grokbot-dispatcher auth --renew` fixes it. Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
 - Full-access runtime is refused unless asked for explicitly.
 

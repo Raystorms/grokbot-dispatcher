@@ -140,6 +140,8 @@ Create a routine of your own with a **webhook trigger**, named for example "T3 T
 
 The routine panel shows a **Webhook URL** and an **Authorization header** with a key. Don't copy them yourself; the user pastes them in the next step.
 
+If you are an OpenBot agent, not a Grok Bot, the routine is a webhook routine with a **signing secret** (`whsec_…`, shown once) instead of an Authorization header: follow [Connect an OpenBot agent](install.md#connect-an-openbot-agent-instead-of-a-grok-bot) for this step and the next, and add `--connector openbot` to `setup ui` (or `notify set`). The secret is the user's to paste, as the key is. `--bot` is a UUID: your own ID if you have one, else the one the user picks.
+
 ## 6. Connect the webhook
 
 The key must go from the routine panel straight to the user's browser, never through you. Run the local setup page on the user's computer:

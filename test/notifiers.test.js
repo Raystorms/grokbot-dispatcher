@@ -155,7 +155,7 @@ describe("notifier contract", () => {
     assert.throws(() => registerNotifier({ type: "half", wakeVersions: [1], deliver: async () => ({ ok: true }) }), /needs/);
     assert.throws(() => registerNotifier({ ...grokbotNotifier, type: "Upper" }), /lower-case/);
     assert.throws(() => registerNotifier(grokbotNotifier), /already registered/);
-    assert.deepEqual(knownConnectors(), ["grokbot"], "only the built-in connector after the tests unregistered theirs");
+    assert.deepEqual(knownConnectors(), ["grokbot", "openbot"], "only the built-in connectors after the tests unregistered theirs");
   });
 });
 
@@ -245,9 +245,9 @@ describe("unknown connector type", () => {
 
   it("is kept as an error entry with no secret, and described as such", () => {
     const cfg = parseNotifyConfig(RAW);
-    assert.deepEqual(cfg.bots.Lead, { type: "webhook", error: 'unknown connector type "webhook" (known: grokbot)' });
+    assert.deepEqual(cfg.bots.Lead, { type: "webhook", error: 'unknown connector type "webhook" (known: grokbot, openbot)' });
     const d = describeBotConfig("Lead", cfg.bots.Lead);
-    assert.deepEqual(d, { bot: "Lead", configured: true, connector: "webhook", error: 'unknown connector type "webhook" (known: grokbot)' });
+    assert.deepEqual(d, { bot: "Lead", configured: true, connector: "webhook", error: 'unknown connector type "webhook" (known: grokbot, openbot)' });
     assert.ok(!JSON.stringify(cfg.bots.Lead).includes("topsecret"));
     // Odd type values are shown safely, never throw.
     assert.match(parseNotifyConfig(JSON.stringify({ bots: { X: { type: 5 } } })).bots.X.error, /unknown connector type "number"/);
@@ -258,7 +258,7 @@ describe("unknown connector type", () => {
     let fetched = 0;
     const res = await deliverWake(parseNotifyConfig(RAW).bots.Lead, toWake({}), { ...noSleep, fetch: async () => (fetched++, { ok: true }) });
     assert.equal(fetched, 0);
-    assert.deepEqual(res, { ok: false, attempts: 0, permanent: true, error: 'unknown connector type "webhook" (known: grokbot)' });
+    assert.deepEqual(res, { ok: false, attempts: 0, permanent: true, error: 'unknown connector type "webhook" (known: grokbot, openbot)' });
   });
 
   it("is logged by the watcher without crashing it or touching other bots", async () => {
@@ -339,7 +339,7 @@ describe("unknown connector type", () => {
     await withHome(home, async () => {
       await assert.rejects(
         runNotifyCommand("test", { values: { bot: "Lead" }, flags: {} }),
-        (e) => /Bot "Lead" can't be notified: unknown connector type "webhook" \(known: grokbot\)/.test(e.message) && !e.message.includes("topsecret"),
+        (e) => /Bot "Lead" can't be notified: unknown connector type "webhook" \(known: grokbot, openbot\)/.test(e.message) && !e.message.includes("topsecret"),
       );
       await assert.rejects(runNotifyCommand("test", { values: { bot: "lead" }, flags: { "dry-run": true } }), /unknown connector type/);
     });

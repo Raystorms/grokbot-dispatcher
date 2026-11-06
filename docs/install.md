@@ -55,6 +55,8 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
 
    A bot set up by name before agent IDs moves its data once with `grokbot-dispatcher bot migrate --name <old name> --id <bot-id>` (see [`bot migrate`](reference.md#bot-migrate---name-old-name---id-agent-id)).
 
+   **An OpenBot agent instead of a Grok Bot?** See [Connect an OpenBot agent](#connect-an-openbot-agent-instead-of-a-grok-bot) below for this step.
+
 4. Give the bot both skills, [`skills/grokbot-dispatcher/SKILL.md`](../skills/grokbot-dispatcher/SKILL.md) and [`skills/grokbot-dispatcher-wake/SKILL.md`](../skills/grokbot-dispatcher-wake/SKILL.md) (the small one it loads on a wake-up), with `<install-path>` replaced by your clone's folder in each.
 
 5. On Windows or macOS, have the watcher (and its tray icon) start when you log in, so wakes keep coming after a reboot:
@@ -64,6 +66,25 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
    ```
 
    It is per user and needs no admin rights (a value in your Run key on Windows, a LaunchAgent on macOS); `grokbot-dispatcher watch --login off` removes it. See [`watch --login`](reference.md#watch---status----stop----restart---dry-run--wake-bots-when-their-threads-settle).
+
+## Connect an OpenBot agent (instead of a Grok Bot)
+
+The watcher can wake an [OpenBot](https://github.com/nightly-labs/openbot) agent through a webhook routine. The wake is delivered as a signed event, so there is a signing secret instead of an Authorization header. Grok Bot setups are unaffected: a bot with no `type` in its entry still works exactly as before.
+
+1. In OpenBot, create a routine on the agent with a **Webhook** trigger. Its URL is shown on the routine's card; its signing secret (`whsec_…`) is made when you generate it and shown **once**. Replacing a secret in OpenBot stops the old one at once, so if one is lost or leaked, generate a new one and repeat step 3. Optional: filter the routine on event type `grokbot-dispatcher.wake.v1`, or on a payload field such as `/status`.
+2. Pick the bot ID: a UUID that stays the same for this agent (the agent's own, if it has one). It is the name the tool keeps the agent's threads under and it is `data.bot` in every wake.
+3. Give the URL and the secret to the tool through the local setup page, **typing them yourself** (never through the agent or in chat):
+
+   ```powershell
+   grokbot-dispatcher setup ui --bot <bot-id> --bot-name CoreBot --connector openbot --open
+   ```
+
+   Paste the **Webhook URL** and the **Signing secret** and click **Save**. The page shows only the host and "signing secret set ✓". Without a browser (SSH, a headless machine), use the hidden prompt instead: `grokbot-dispatcher notify set --bot <bot-id> --connector openbot`, then the URL on the first line and the secret at the second prompt.
+4. Check it: `grokbot-dispatcher notify list` shows `connector: openbot`, the URL host, `secretSet: true` and the event type. **Send test** on the page, or `grokbot-dispatcher notify test --bot <bot-id>` once the bot has a thread, posts a signed event and starts a run on the routine; expect `202` (the page says "Delivered — HTTP 202"; `notify test` prints `"http": 202`).
+5. Keep this computer's clock right (OpenBot refuses a timestamp more than 5 minutes off with `401`) and the OpenBot host running (it answers `503` while offline, and the watcher retries). A `401` that stays means the secret was replaced or mis-pasted: run step 3 again. A `404` means the routine is gone or the URL is wrong.
+6. **Restart the watcher after updating the tool to a version with OpenBot support, before relying on it** (`grokbot-dispatcher watch --restart`, or the setup page's **Update** button, which restarts it when the code moved). A watcher started from older code doesn't know the `openbot` connector: it would log each of that bot's wakes as `notify-failed` with `unknown connector type "openbot"` and record them `rejected`, without sending. Other bots are not affected.
+
+What the event looks like, how it is signed, which answers are retried and the 64 KiB limit are in [the `openbot` connector](reference.md#the-openbot-connector).
 
 ## Where things are kept
 

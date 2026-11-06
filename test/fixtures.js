@@ -49,3 +49,12 @@ export const BOT_ID = "b0700001-0000-4000-8000-000000000001";
 export const OTHER_BOT_ID = "b0700002-0000-4000-8000-000000000002";
 /** The worktree tag a bot with none kept gets: the first 8 characters of its ID (`<repo>-wt-<tag>-<n>`). */
 export const BOT_TAG = BOT_ID.slice(0, 8);
+
+/**
+ * Fake OpenBot routine signing secrets (never real): `whsec_` and 43 base64url characters, as OpenBot makes them.
+ * The second differs from the first only in its last character.
+ */
+export const OPENBOT_SECRET = "whsec_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+export const OTHER_OPENBOT_SECRET = "whsec_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopr";
+/** A fake OpenBot routine URL: the path stands for the route. */
+export const OPENBOT_URL = "https://openbot.example.com/hooks/routine_fake_route";
