@@ -10,7 +10,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  KEYS_MAX,
   KEY_PENDING_MS,
+  LAUNCHES_MAX,
   LAUNCH_ADOPT_MS,
   adoptLaunch,
   claimKey,
@@ -55,8 +57,7 @@ describe("durable local result keys: a launch without --key, adopted by a retry 
     let alive = true;
     const deps = { ...fresh(), now: () => now, pid: 4242, isAlive: () => alive };
     const anon = recordLaunch({ bot: "CoreBot", intent }, deps);
-    assert.throws(() => claimKey(req("k1"), deps), (e) => e.code === "command-key-running" && /without a key/.test(e.message));
-    assert.equal(readKey("CoreBot", "k1", deps), null, "the key is not taken while it waits");
+    assert.equal(claimKey(req("k1"), deps).waiting.at, new Date(T0).toISOString());
     noteKey("CoreBot", anon, { threadId: "th_1" }, deps);
     alive = false;
     const { unsure } = claimKey(req("k1"), deps);
@@ -65,6 +66,43 @@ describe("durable local result keys: a launch without --key, adopted by a retry 
     alive = true;
     now += KEY_PENDING_MS + 1;
     assert.equal(claimKey(req("k1"), deps).unsure.threadId, "th_1");
+  });
+
+  it("a key that waited on a launch stays bound to it: never claimed afresh, never another launch's", () => {
+    let now = T0;
+    const deps = { ...fresh(), now: () => now, pid: 4242, isAlive: () => true };
+    const anon = recordLaunch({ bot: "CoreBot", intent }, deps);
+    assert.ok(claimKey(req("k1"), deps).waiting);
+    // It finishes: the key gets its result, though a newer launch with the same intent finished since.
+    finishKey("CoreBot", anon, { ok: true, threadId: "th_1" }, deps);
+    now += 1000;
+    finishKey("CoreBot", recordLaunch({ bot: "CoreBot", intent }, deps), { ok: true, threadId: "th_2" }, deps);
+    assert.deepEqual(claimKey(req("k1"), deps), { replay: { ok: true, threadId: "th_1" } });
+  });
+
+  it("a key bound to a launch that stopped part way stays unsure after that launch's record expires", () => {
+    let now = T0;
+    const deps = { ...fresh(), now: () => now, pid: 4242, isAlive: () => false };
+    const anon = recordLaunch({ bot: "CoreBot", intent }, deps);
+    noteKey("CoreBot", anon, { threadId: "th_1" }, deps);
+    assert.equal(claimKey(req("k1"), deps).unsure.threadId, "th_1");
+    now += LAUNCH_ADOPT_MS + 1;
+    const again = claimKey(req("k1"), deps);
+    assert.deepEqual([again.claimed, again.unsure?.threadId], [undefined, "th_1"], "not claimed afresh");
+    // A failure of the retry that got it doesn't free it either.
+    dropKey("CoreBot", "k1", deps);
+    assert.equal(claimKey(req("k1"), deps).unsure.threadId, "th_1");
+  });
+
+  it("launches without a key never push a key's saved result out of the store", () => {
+    const deps = { ...fresh(), now: () => T0 };
+    const sendReq = { bot: "CoreBot", key: "s1", command: "send", digest: "d" };
+    claimKey(sendReq, deps);
+    finishKey("CoreBot", "s1", { ok: true, messageId: "m1" }, deps);
+    for (let i = 0; i < LAUNCHES_MAX + KEYS_MAX + 5; i++) {
+      finishKey("CoreBot", recordLaunch({ bot: "CoreBot", intent: launchIntent(`t${i}`, "p", []) }, deps), { ok: true }, deps);
+    }
+    assert.deepEqual(claimKey(sendReq, deps), { replay: { ok: true, messageId: "m1" } });
   });
 
   it("only the same bot, title, prompt and attachments within the window count; launches without keys are never refused", () => {
@@ -94,9 +132,11 @@ describe("durable local result keys: a launch without --key, adopted by a retry 
     assert.deepEqual(claimKey(req("k1"), deps), { claimed: true });
     assert.deepEqual(adoptLaunch(req("k1"), deps), {});
     const anon = recordLaunch({ bot: "CoreBot", intent }, deps);
-    assert.throws(() => adoptLaunch(req("k1"), deps), (e) => e.code === "command-key-running");
+    assert.ok(adoptLaunch(req("k1"), deps).waiting);
+    // Bound to it: the pending claim became a link a failure of this attempt can't drop.
+    dropKey("CoreBot", "k1", deps);
+    assert.ok(claimKey(req("k1"), deps).waiting);
     finishKey("CoreBot", anon, { ok: true, threadId: "th_1" }, deps);
-    assert.deepEqual(adoptLaunch(req("k1"), deps), { replay: { ok: true, threadId: "th_1" } });
     assert.deepEqual(claimKey(req("k1"), deps), { replay: { ok: true, threadId: "th_1" } });
   });
 
@@ -226,6 +266,23 @@ describe("T3 backend failures around the recorded sequence (fake T3)", () => {
       assert.equal(t3.launches().length, 1, "one thread");
       const again = await launch({ values: repaired, flags, lists: {} });
       assert.deepEqual([again.replayed, again.threadId, again.unusedWorktree], [true, lost.threadId, undefined]);
+    }));
+
+  it("the race, later: the first launch runs while the retry connects to T3, just before it would make its thread", () =>
+    inHome(async (t3) => {
+      addProject(t3);
+      const connect = t3.backend.connect;
+      let lost = null;
+      let connects = 0;
+      // A local launch connects only after its key is claimed, right before it makes its thread: the first launch
+      // (with no key) runs from start to end in that moment.
+      t3.backend.connect = async (...args) => {
+        if (++connects === 1) lost = await launch({ values: first, flags: {}, lists: {} });
+        return connect(...args);
+      };
+      const out = await launch({ values: keyed, flags: {}, lists: {} });
+      assert.deepEqual([out.replayed, out.threadId], [true, lost.threadId]);
+      assert.equal(t3.launches().length, 1, "one thread");
     }));
 
   it("a launch without a key that T3 refused leaves nothing to adopt: the retry with a key launches", () =>
