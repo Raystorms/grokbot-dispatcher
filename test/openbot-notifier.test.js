@@ -194,6 +194,7 @@ describe("openbot delivery id", () => {
       deliveryIdFor(wakeOf({ bot: "KitBot" })),
       deliveryIdFor(wakeOf({ threadId: "th_2" })),
       deliveryIdFor(wakeOf({ status: "failed" })),
+      deliveryIdFor(wakeOf({ reason: "other" })),
       deliveryIdFor(wakeOf({ at: "2026-10-30T09:00:01.000Z" })),
       deliveryIdFor(wakeOf({ resend: 1 })),
       deliveryIdFor(wakeOf({ resend: 2 })),
@@ -204,7 +205,7 @@ describe("openbot delivery id", () => {
       deliveryIdFor(wakeOf({ merge: { repo: "r", pr: 8, headSha: "abc", outcome: "merged" } })),
       deliveryIdFor(wakeOf({ merge: { repo: "r", pr: 7, headSha: "abc", outcome: "queued" } })),
     ]);
-    assert.equal(ids.size, 13);
+    assert.equal(ids.size, 14);
   });
 
   it("is valid for OpenBot: a letter or digit first, then letters, digits and . _ : -, at most 256", () => {
@@ -280,9 +281,11 @@ describe("openbot answers", () => {
     }
   });
 
-  it("202 accepted and 200 duplicate are delivered", async () => {
+  it("202 accepted and 200 duplicate are delivered, and so is any other 2xx a proxy may answer", async () => {
     assert.deepEqual(await answer(202), { ok: true, status: 202 });
     assert.deepEqual(await answer(200), { ok: true, status: 200 });
+    assert.deepEqual(await answer(201), { ok: true, status: 201 });
+    assert.deepEqual(await answer(204), { ok: true, status: 204 });
   });
 
   it("429 and 5xx (503: host offline or busy) are tried again later", async () => {
@@ -421,7 +424,7 @@ describe("openbot size limit (64 KiB)", () => {
     const members = [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", result: { text: big(70_000) } }, { threadId: "th_3", state: "working" }];
     const data = sentData(buildBody(wakeOf({ group: { name: "g", complete: false, members } })));
     assert.deepEqual(data.omitted, ["group"]);
-    assert.deepEqual(data.group.members, [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed" }, { threadId: "th_3", state: "working" }]);
+    assert.deepEqual(data.group.members, [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", readNeeded: true, readReason: TRIMMED_READ_REASON }, { threadId: "th_3", state: "working" }]);
     assert.equal(data.group.name, "g");
   });
 
@@ -441,7 +444,7 @@ describe("openbot size limit (64 KiB)", () => {
     const members = [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", result: { text: big(70_000) } }];
     const built = buildBody(wakeOf({ group: { name: "g", members } }));
     assert.deepEqual(built.omitted, ["group"]);
-    assert.deepEqual(sentData(built).group.members, [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3" }]);
+    assert.deepEqual(sentData(built).group.members, [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", readNeeded: true, readReason: TRIMMED_READ_REASON }], "a cut member says so; the others are left as they were");
     assert.deepEqual(buildBody(wakeOf({ group: { members: [null, { threadId: "th_2", foldedEnds: [], result: {} }] }, result: { text: big(70_000) } })).omitted, ["result"], "nothing to cut in the group: it is not named");
   });
 
