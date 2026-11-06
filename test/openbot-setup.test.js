@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, readNotifyConfig, setBotNotifyConfig, setupConnector } from "../lib/state/notify-config.js";
-import { setupConnectors } from "../lib/notifiers/index.js";
+import { registerNotifier, setupConnectors } from "../lib/notifiers/index.js";
 import { createSetupActions } from "../lib/setup-ui/actions.js";
 import { createSetupServer } from "../lib/setup-ui/server.js";
 import { launchSetupUi } from "../lib/setup-ui/launch.js";
@@ -95,7 +95,7 @@ describe("setup actions with the openbot connector", () => {
     const actions = createSetupActions({ bot: BOT_ID }, deps);
     assert.equal(actions.pageConnector(), "grokbot", "no entry yet");
     const saved = savedWith(actions);
-    assert.deepEqual(saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", header: undefined, keySet: true });
+    assert.deepEqual(saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", header: undefined, secretSet: true });
     assert.ok(!JSON.stringify(saved).includes(SECRET_BODY));
     assert.deepEqual(findBotConfig(readNotifyConfig(deps), BOT_ID), { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET });
     assert.equal(actions.pageConnector(), "openbot", "the bot's own");
@@ -113,6 +113,30 @@ describe("setup actions with the openbot connector", () => {
     const again = actions.save({ url: OPENBOT_URL, key: OTHER_OPENBOT_SECRET, connector: "" });
     assert.equal(again.connector, "openbot");
     assert.equal(findBotConfig(readNotifyConfig(deps), BOT_ID).secret, OTHER_OPENBOT_SECRET);
+  });
+
+  it("a --header (Grok Bot's) fixes the connector to grokbot: OpenBot can't be chosen and silently lose it", () => {
+    const deps = tmpDeps();
+    deps.botsFile = path.join(deps.dir, "bots.json");
+    const actions = createSetupActions({ bot: BOT_ID, header: "X-Routine-Key" }, deps);
+    assert.equal(actions.fixedConnector(), "grokbot");
+    const saved = actions.save({ name: "CoreBot", url: WEBHOOK_URL, key: "k", connector: "openbot" });
+    assert.equal(saved.header, "X-Routine-Key");
+    assert.equal(findBotConfig(readNotifyConfig(deps), BOT_ID).header, "X-Routine-Key");
+  });
+
+  it("a bot whose connector can't be set up here still gets a page and a save (grokbot, or the page's choice)", () => {
+    const deps = tmpDeps();
+    deps.botsFile = path.join(deps.dir, "bots.json");
+    const off = registerNotifier({ type: "fake-room", wakeVersions: [1], normalizeConfig: (r) => ({ target: String(r.target) }), describe: () => ({}), deliver: async () => ({ ok: true }) });
+    try {
+      writeFileSync(deps.configFile, JSON.stringify({ bots: { [BOT_ID]: { type: "fake-room", target: "room" } } }));
+      const actions = createSetupActions({ bot: BOT_ID }, deps);
+      assert.equal(actions.pageConnector(), "grokbot");
+      assert.equal(actions.save({ name: "CoreBot", url: OPENBOT_URL, key: OPENBOT_SECRET, connector: "openbot" }).connector, "openbot");
+    } finally {
+      off();
+    }
   });
 
   it("--connector fixes the connector: the page's choice cannot change it", () => {
@@ -369,7 +393,7 @@ describe("setup server with the openbot connector", () => {
       const res = await post("/api/save", { name: "CoreBot", url: OPENBOT_URL, key: OPENBOT_SECRET, connector: "openbot" });
       const text = await res.text();
       assert.equal(res.status, 200);
-      assert.deepEqual(JSON.parse(text).saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", keySet: true });
+      assert.deepEqual(JSON.parse(text).saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true });
       assert.deepEqual(findBotConfig(readNotifyConfig(deps), BOT_ID), { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET });
       assert.ok(!text.includes(SECRET_BODY));
       assert.ok(!JSON.stringify(logs).includes(SECRET_BODY));
@@ -421,6 +445,7 @@ describe("setup ui --connector", () => {
   it("is checked before a page is started, and a header is for grokbot only", async () => {
     await assert.rejects(() => launchSetupUi({ connector: "nope" }), /--connector takes/);
     await assert.rejects(() => launchSetupUi({ connector: "openbot", header: "X-Key" }), /--header is for the grokbot connector/);
+    await assert.rejects(() => launchSetupUi({ header: "bad header" }), /Invalid header name/);
   });
 });
 
