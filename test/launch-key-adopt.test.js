@@ -80,6 +80,28 @@ describe("durable local result keys: a launch without --key, adopted by a retry 
     assert.deepEqual(claimKey(req("k1"), deps), { replay: { ok: true, threadId: "th_1" } });
   });
 
+  it("a key bound to a launch that finished keeps its result after that launch's record expires or is pushed out", () => {
+    let now = T0;
+    const deps = { ...fresh(), now: () => now, pid: 4242, isAlive: () => true };
+    const anon = recordLaunch({ bot: "CoreBot", intent }, deps);
+    assert.ok(claimKey(req("k1"), deps).waiting);
+    finishKey("CoreBot", anon, { ok: true, threadId: "th_1" }, deps);
+    // Pushed out by the cap on launches without a key, before the key was retried.
+    for (let i = 0; i < LAUNCHES_MAX + 1; i++) {
+      now += 1;
+      finishKey("CoreBot", recordLaunch({ bot: "CoreBot", intent: launchIntent(`t${i}`, "p", []) }, deps), { ok: true }, deps);
+    }
+    assert.equal(readKey("CoreBot", anon, deps), null, "the launch's record is gone");
+    assert.deepEqual(claimKey(req("k1"), deps), { replay: { ok: true, threadId: "th_1" } });
+    // Expired: the same.
+    const anon2 = recordLaunch({ bot: "CoreBot", intent: launchIntent("Other", "q", []) }, deps);
+    const req2 = { ...req("k2"), intent: launchIntent("Other", "q", []) };
+    assert.ok(claimKey(req2, deps).waiting);
+    finishKey("CoreBot", anon2, { ok: true, threadId: "th_2" }, deps);
+    now += LAUNCH_ADOPT_MS + 1;
+    assert.deepEqual(claimKey(req2, deps), { replay: { ok: true, threadId: "th_2" } });
+  });
+
   it("a key bound to a launch that stopped part way stays unsure after that launch's record expires", () => {
     let now = T0;
     const deps = { ...fresh(), now: () => now, pid: 4242, isAlive: () => false };
