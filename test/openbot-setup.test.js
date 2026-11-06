@@ -105,6 +105,16 @@ describe("setup actions with the openbot connector", () => {
     assert.equal(findBotConfig(readNotifyConfig(deps), BOT_ID).secret, OTHER_OPENBOT_SECRET);
   });
 
+  it("an empty connector from a request names none: the bot keeps its own", () => {
+    const deps = tmpDeps();
+    deps.botsFile = path.join(deps.dir, "bots.json");
+    const actions = createSetupActions({ bot: BOT_ID }, deps);
+    actions.save({ name: "CoreBot", url: OPENBOT_URL, key: OPENBOT_SECRET, connector: "openbot" });
+    const again = actions.save({ url: OPENBOT_URL, key: OTHER_OPENBOT_SECRET, connector: "" });
+    assert.equal(again.connector, "openbot");
+    assert.equal(findBotConfig(readNotifyConfig(deps), BOT_ID).secret, OTHER_OPENBOT_SECRET);
+  });
+
   it("--connector fixes the connector: the page's choice cannot change it", () => {
     const deps = tmpDeps();
     deps.botsFile = path.join(deps.dir, "bots.json");
@@ -300,6 +310,20 @@ describe("setup page script with the connector choice", () => {
     await page.settle();
     assert.equal(page.el("done-key-label").textContent, "Signing secret");
     assert.equal(page.el("done-key").textContent, "signing secret set ✓");
+  });
+
+  it("changing the connector drops the answer of a test still on its way", async () => {
+    let answerTest;
+    const testing = new Promise((r) => (answerTest = r));
+    const { page, choose } = pageWithChoice((url) => (url === "/api/send-test" ? testing : {}));
+    page.el("url").value = WEBHOOK_URL;
+    page.el("key").value = "Bearer x";
+    page.el("test").fire("click");
+    choose(1);
+    answerTest({ ok: true, tested: { ok: false, message: "The webhook key was rejected (HTTP 401)" } });
+    await page.settle();
+    assert.equal(page.el("test-result").hidden, true, "the Grok Bot test's answer is not shown under the OpenBot form");
+    assert.equal(page.el("test").disabled, false);
   });
 
   it("a Config tab bot is opened on the connector it has", async () => {

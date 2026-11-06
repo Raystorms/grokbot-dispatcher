@@ -215,6 +215,14 @@ describe("openbot delivery id", () => {
     assert.match(deliveryIdFor({}), /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/);
   });
 
+  it("a wake with no time of its own is told from another by its other plain values, not merged with it", () => {
+    const bare = (extra) => ({ version: 1, payload: { bot: "CoreBot", status: "merge-result", reason: "merge", ...extra } });
+    assert.notEqual(deliveryIdFor(bare({ x: 1 })), deliveryIdFor(bare({ x: 2 })));
+    assert.notEqual(deliveryIdFor(bare({ reason: "a" })), deliveryIdFor(bare({ reason: "b" })));
+    assert.equal(deliveryIdFor(bare({ title: "One", next: "a", readNeeded: true })), deliveryIdFor(bare({ title: "Two", next: "b", readNeeded: false })), "title and hints are not identity");
+    assert.equal(deliveryIdFor(bare({ x: 1, usage: { left: 1 } })), deliveryIdFor(bare({ x: 1, usage: { left: 9 } })), "nested blocks are not identity");
+  });
+
   it("a scope gives a different id for the same wake (notify test never uses up the real delivery's)", () => {
     const wake = wakeOf();
     assert.notEqual(deliveryIdFor(wake, "notify-test:1"), deliveryIdFor(wake));
@@ -415,6 +423,26 @@ describe("openbot size limit (64 KiB)", () => {
     assert.deepEqual(data.omitted, ["group"]);
     assert.deepEqual(data.group.members, [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed" }, { threadId: "th_3", state: "working" }]);
     assert.equal(data.group.name, "g");
+  });
+
+  it("what is not the problem is left whole: a big result goes alone, small pooled wakes and group members stay", () => {
+    const pooled = [{ threadId: "th_2", status: "failed", result: { text: "small" }, extra: "kept whole" }];
+    const group = { name: "g", members: [{ threadId: "th_3", result: { text: "small" } }] };
+    const built = buildBody(wakeOf({ pooled, group, result: { text: big(70_000) } }));
+    assert.deepEqual(built.omitted, ["result"]);
+    const data = sentData(built);
+    assert.equal(data.pooled[0].extra, "kept whole");
+    assert.deepEqual(data.pooled[0].result, { text: "small" });
+    assert.notEqual(data.pooled[0].readReason, TRIMMED_READ_REASON, "not cut, so not marked");
+    assert.deepEqual(data.group.members[0].result, { text: "small" });
+  });
+
+  it("a group member that is not an object, or has nothing to cut, never stops a wake being trimmed", () => {
+    const members = [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", result: { text: big(70_000) } }];
+    const built = buildBody(wakeOf({ group: { name: "g", members } }));
+    assert.deepEqual(built.omitted, ["group"]);
+    assert.deepEqual(sentData(built).group.members, [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3" }]);
+    assert.deepEqual(buildBody(wakeOf({ group: { members: [null, { threadId: "th_2", foldedEnds: [], result: {} }] }, result: { text: big(70_000) } })).omitted, ["result"], "nothing to cut in the group: it is not named");
   });
 
   it("an empty block is not counted as cut: only what is really left out is named", () => {
