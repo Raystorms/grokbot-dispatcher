@@ -34,6 +34,13 @@ describe("choosing the connector", () => {
     assert.equal(setupConnector(" OpenBot ").type, "openbot");
     assert.throws(() => setupConnector("webhook"), /--connector takes: grokbot, openbot/);
   });
+
+  it("a header goes with grokbot only, said in this one place for the CLI, the launcher and a save", () => {
+    assert.equal(setupConnector("grokbot", { header: "X-Key" }).type, "grokbot");
+    assert.equal(setupConnector(undefined, { header: "X-Key" }).type, "grokbot");
+    assert.equal(setupConnector("openbot", { header: undefined }).type, "openbot");
+    assert.throws(() => setupConnector("openbot", { header: "X-Key" }), /^Error: --header is for the grokbot connector$/);
+  });
 });
 
 describe("notify.json with an openbot entry", () => {
@@ -48,7 +55,7 @@ describe("notify.json with an openbot entry", () => {
   it("refuses a bad secret, a plain-http URL, a header and a made-up connector, and writes nothing", () => {
     const deps = tmpDeps();
     const attempts = [
-      [{ url: OPENBOT_URL, key: OPENBOT_SECRET.slice(0, -2), connector: "openbot" }, /signing secret/],
+      [{ url: OPENBOT_URL, key: "whsec_short", connector: "openbot" }, /signing secret/],
       [{ url: OPENBOT_URL, key: "Authorization: Bearer abc", connector: "openbot" }, /signing secret/],
       [{ url: "http://openbot.example.com/hook", key: OPENBOT_SECRET, connector: "openbot" }, /https/],
       [{ url: OPENBOT_URL, key: OPENBOT_SECRET, connector: "openbot", header: "X-Key" }, /--header/],
@@ -177,9 +184,16 @@ describe("setup page for each connector", () => {
     assert.match(fixed, /id="paste-hint" class="hint">Paste the OpenBot routine&#39;s Webhook URL and its signing secret/);
   });
 
-  it("the Config tab's form has the choice too, and neither page has inline script or style", () => {
+  it("the Config tab's form has the choice too, and with --connector it shows the fixed one, locked, with its words", () => {
     const status = renderStatusPage({ csrfCookie: "c" });
-    assert.match(status, /<select id="connector"/);
+    assert.match(status, /<select id="connector" name="connector">/);
+    assert.match(status, /<label for="key" id="key-label">Webhook key<\/label>/);
+    const fixed = renderStatusPage({ csrfCookie: "c", connector: "openbot", connectorFixed: true });
+    assert.match(fixed, /<select id="connector" name="connector" disabled><option value="openbot"/);
+    assert.ok(!/<option value="grokbot"/.test(fixed));
+    assert.match(fixed, /<label for="key" id="key-label">Signing secret<\/label>/);
+    assert.match(fixed, /placeholder="whsec_…"/);
+    assert.match(fixed, /id="paste-hint" class="hint">Paste the OpenBot routine/);
     for (const html of [status, renderPage({ csrfCookie: "c", connector: "openbot" })]) {
       assert.ok(!/<script(?![^>]*\bsrc=)/.test(html));
       assert.ok(!/<style|\sstyle=|\son[a-z]+=/i.test(html));
@@ -250,6 +264,27 @@ describe("setup page script with the connector choice", () => {
     assert.equal(page.el("done-key-label").textContent, "Signing secret");
     assert.equal(page.el("done-key").textContent, "signing secret set ✓");
     assert.equal(page.el("key").value, "", "the secret is cleared once saved");
+  });
+
+  it("each bot opens on its own connector, or the default: never the one the last bot left selected", async () => {
+    const page = fakePage({ mode: "status", answer: (url) => (url === "/api/status" ? { ok: true, status: { watcher: {}, backends: [], bots: [] } } : { ok: true, threads: [], counts: { active: 0, settled: 0 }, facets: {}, total: 0 }) });
+    const select = page.el("connector");
+    select.options = OPTIONS;
+    select.selectedIndex = 0;
+    select.value = "grokbot";
+    runPage(page);
+    await page.settle();
+    // A bot's "Set up" button (its connector in data-connector), then the new-bot field (no connector).
+    const setupButton = (connector) => ({ target: { closest: () => ({ getAttribute: (k) => ({ "data-bot": BOT_ID, "data-name": "CoreBot", "data-connector": connector })[k] ?? null }) } });
+    page.el("status-bots").fire("click", setupButton("openbot"));
+    assert.equal(select.selectedIndex, 1, "a bot with openbot opens on it");
+    assert.equal(page.el("key-label").textContent, "Signing secret");
+    page.el("new-bot-id").value = BOT_ID;
+    page.el("new-bot-name").value = "KitBot";
+    page.el("new-bot-setup").fire("click");
+    assert.equal(select.selectedIndex, 0, "a bot with no connector of its own is on the default again");
+    assert.equal(page.el("key-label").textContent, "Webhook key");
+    assert.equal(page.el("paste-hint").textContent, "Paste the header.");
   });
 
   it("a Config tab bot is opened on the connector it has", async () => {
