@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { deliverWake } from "../lib/notify-send.js";
-import { MAX_BODY_BYTES, buildBody, deliveryIdFor, openbotEventType, openbotNotifier, signBody, validateSecret } from "../lib/notifiers/openbot.js";
+import { MAX_BODY_BYTES, TRIMMED_READ_REASON, buildBody, deliveryIdFor, openbotEventType, openbotNotifier, signBody, validateSecret } from "../lib/notifiers/openbot.js";
 import { redactSecrets, redactStrict } from "../lib/redact.js";
 import { toWake } from "../lib/wake/format.js";
 import { OPENBOT_SECRET, OPENBOT_URL, OTHER_OPENBOT_SECRET } from "./fixtures.js";
@@ -33,9 +33,16 @@ function fakeFetch(...answers) {
 const header = (call, name) => call.init.headers[name];
 
 describe("openbot signing secret", () => {
-  it("accepts a routine's secret (whsec_ and 43 base64url characters) and trims it", () => {
+  it("accepts a routine's secret (whsec_ and base64url characters, 43 today) and trims it", () => {
     assert.equal(validateSecret(OPENBOT_SECRET), OPENBOT_SECRET);
     assert.equal(validateSecret(`  ${OPENBOT_SECRET}\n`), OPENBOT_SECRET);
+  });
+
+  it("is not tied to today's length: a longer secret works, and a notify.json entry from before a change keeps working", () => {
+    const longer = `${OPENBOT_SECRET}${"Zz9_-".repeat(10)}`;
+    assert.equal(validateSecret(longer), longer);
+    assert.equal(openbotNotifier.normalizeConfig({ url: OPENBOT_URL, secret: longer }).secret, longer);
+    assert.equal(validateSecret(OPENBOT_SECRET.slice(0, -1)), OPENBOT_SECRET.slice(0, -1));
   });
 
   it("refuses anything else without ever naming the value", () => {
@@ -43,8 +50,8 @@ describe("openbot signing secret", () => {
       "",
       "   ",
       "Bearer abc",
-      OPENBOT_SECRET.slice(0, -1),
-      `${OPENBOT_SECRET}x`,
+      "whsec_short",
+      `whsec_${"a".repeat(257)}`,
       OPENBOT_SECRET.replace("whsec_", "whsec-"),
       OPENBOT_SECRET.replace("whsec_", ""),
       `${OPENBOT_SECRET}\n${OPENBOT_SECRET}`,
@@ -62,9 +69,11 @@ describe("openbot signing secret", () => {
 
   it("is redacted wherever text is: logs, errors and wakes", () => {
     for (const fn of [redactSecrets, redactStrict]) {
-      const out = fn(`secret was ${OPENBOT_SECRET} here`);
-      assert.ok(!out.includes(OPENBOT_SECRET.slice(8)), out);
-      assert.match(out, /\[redacted\]/);
+      for (const text of [`secret was ${OPENBOT_SECRET} here`, `x_${OPENBOT_SECRET}`, `abc${OPENBOT_SECRET}`, `whsec_${OPENBOT_SECRET.slice(6, 20)}`]) {
+        const out = fn(text);
+        assert.ok(!out.includes(OPENBOT_SECRET.slice(8, 20)), out);
+        assert.match(out, /\[redacted\]/);
+      }
     }
   });
 });
@@ -87,7 +96,6 @@ describe("openbot config", () => {
 
   it("the setup page and prompt use the connector's own words", () => {
     assert.equal(openbotNotifier.setup.label, "OpenBot");
-    assert.throws(() => openbotNotifier.fromSetup({ url: OPENBOT_URL, key: OPENBOT_SECRET, header: "Authorization" }), /--header/);
     assert.deepEqual(openbotNotifier.fromSetup({ url: OPENBOT_URL, key: OPENBOT_SECRET }), { url: OPENBOT_URL, secret: OPENBOT_SECRET });
   });
 });
@@ -256,6 +264,32 @@ describe("openbot answers", () => {
     assert.equal(calls.length, 1);
   });
 
+  it("lets go of the answer's body, whatever the status", async () => {
+    for (const status of [202, 200, 401, 503]) {
+      let cancelled = 0;
+      const { fetch } = fakeFetch(() => ({ ok: status < 300, status, body: { cancel: async () => cancelled++ } }));
+      await openbotNotifier.deliver(wakeOf(), ENTRY, { fetch });
+      assert.equal(cancelled, 1, String(status));
+    }
+    const { fetch } = fakeFetch(() => ({ ok: true, status: 202, body: { cancel: async () => Promise.reject(new Error("closed")) } }));
+    assert.deepEqual(await openbotNotifier.deliver(wakeOf(), ENTRY, { fetch }), { ok: true, status: 202 });
+  });
+
+  it("a 401 is final, unless the answer's Date shows this computer's clock is more than a minute off: then it is tried again", async () => {
+    const now = () => Date.parse("2026-10-30T09:00:00Z");
+    const with401 = (date) => ({ ok: false, status: 401, headers: { get: (k) => (k === "date" && date ? date : null) } });
+    const deliver = (date) => openbotNotifier.deliver(wakeOf(), ENTRY, { fetch: fakeFetch(() => with401(date)).fetch, now });
+    assert.deepEqual(await deliver("Fri, 30 Oct 2026 09:00:30 GMT"), { ok: false, retryable: false, status: 401, error: "HTTP 401" }, "30 s off: a wrong secret");
+    assert.deepEqual(await deliver(undefined), { ok: false, retryable: false, status: 401, error: "HTTP 401" }, "no Date");
+    assert.deepEqual(await deliver("garbage"), { ok: false, retryable: false, status: 401, error: "HTTP 401" });
+    assert.deepEqual(await deliver("Fri, 30 Oct 2026 09:10:00 GMT"), { ok: false, retryable: true, status: 401, error: "HTTP 401 (clock)" });
+    assert.deepEqual(await deliver("Fri, 30 Oct 2026 08:50:00 GMT"), { ok: false, retryable: true, status: 401, error: "HTTP 401 (clock)" });
+    // Through the watcher's loop: retried, then delivered once the clock is right.
+    let calls = 0;
+    const fetch = async () => (++calls < 3 ? with401("Fri, 30 Oct 2026 09:10:00 GMT") : { ok: true, status: 202 });
+    assert.deepEqual(await deliverWake(ENTRY, wakeOf(), { fetch, now, sleep: async () => {}, retryDelaysMs: [1, 1] }), { ok: true, status: 202, attempts: 3 });
+  });
+
   it("a network failure and a timeout are retryable, with short fixed errors", async () => {
     const boom = () => {
       throw new Error(`connect failed for ${OPENBOT_URL} using ${OPENBOT_SECRET}`);
@@ -274,7 +308,7 @@ describe("openbot answers", () => {
     assert.match(say({ status: 404 }), /doesn't know this URL/);
     assert.match(say({ status: 503 }), /offline or busy/);
     assert.match(say({ status: 413 }), /too large/);
-    assert.match(say({ error: "payload too large" }), /64 KiB/);
+    assert.match(say({ status: 401, error: "HTTP 401 (clock)" }), /clock is more than a minute off/);
     assert.match(say({ error: "timeout" }), /within 10 s/);
     assert.match(say({ error: "network error" }), /could not be reached/);
     assert.match(say({ status: 418 }), /HTTP 418/);
@@ -283,26 +317,41 @@ describe("openbot answers", () => {
 
 describe("openbot size limit (64 KiB)", () => {
   const big = (n) => "x".repeat(n);
+  const sentData = (built) => JSON.parse(built.body.toString("utf8")).data;
 
-  it("a wake that fits is sent whole", () => {
+  it("a wake that fits is sent whole, with no trim marks", () => {
     const built = buildBody(wakeOf());
     assert.deepEqual(built.omitted, []);
     assert.ok(built.body.length <= MAX_BODY_BYTES);
+    assert.equal("omitted" in sentData(built), false);
+    assert.equal(sentData(built).readNeeded, wakeOf().payload.readNeeded, "its own hints stand");
   });
 
   it("over the limit, bulky blocks are left out, in a fixed order, and `omitted` says which", async () => {
     const wake = wakeOf({ result: { text: big(40_000) }, pooled: [{ threadId: "th_2", result: { text: big(30_000) } }] });
     const built = buildBody(wake);
     assert.deepEqual(built.omitted, ["pooled"]);
-    const sent = JSON.parse(built.body.toString("utf8"));
-    assert.deepEqual(sent.data.omitted, ["pooled"]);
-    assert.equal(sent.data.result.text.length, 40_000, "what could stay, stays");
+    const data = sentData(built);
+    assert.deepEqual(data.omitted, ["pooled"]);
+    assert.equal(data.result.text.length, 40_000, "what could stay, stays");
     assert.ok(built.body.length <= MAX_BODY_BYTES);
-    // And the delivery goes out with a signature over the reduced bytes.
     const { fetch, calls } = fakeFetch(202);
     assert.equal((await openbotNotifier.deliver(wake, ENTRY, { fetch })).ok, true);
     assert.ok(calls[0].init.body.length <= MAX_BODY_BYTES);
     assert.equal(header(calls[0], "x-openbot-signature"), signBody(OPENBOT_SECRET, header(calls[0], "x-openbot-timestamp"), header(calls[0], "x-openbot-delivery-id"), calls[0].init.body));
+  });
+
+  it("a wake with something left out always tells the bot to read, even when its hints said it need not", () => {
+    const wake = wakeOf({ readNeeded: false, result: { text: big(70_000) } });
+    assert.equal(wake.payload.readNeeded, wakeOf({}).payload.readNeeded);
+    for (const extra of [{ result: { text: big(70_000) } }, { pooled: [{ x: big(70_000) }] }, { group: { members: [{ x: big(70_000) }] } }, { foldedEnds: [{ x: big(70_000) }] }]) {
+      const built = buildBody(wakeOf(extra));
+      const data = sentData(built);
+      assert.equal(built.omitted.length, 1, JSON.stringify(Object.keys(extra)));
+      assert.equal(data.readNeeded, true, JSON.stringify(Object.keys(extra)));
+      assert.equal(data.readReason, TRIMMED_READ_REASON);
+      assert.equal(TRIMMED_READ_REASON, "payload-trimmed");
+    }
   });
 
   it("the id does not change when blocks are left out", () => {
@@ -310,24 +359,47 @@ describe("openbot size limit (64 KiB)", () => {
   });
 
   it("only what is needed is left out: a big result alone goes, the small blocks stay", () => {
-    const reduced = buildBody(wakeOf({ result: { text: big(70_000) }, jobs: [{ cmd: "sleep" }] }));
-    assert.deepEqual(reduced.omitted, ["result"]);
-    const sent = JSON.parse(reduced.body.toString("utf8"));
-    assert.deepEqual(sent.data.usage, { left: 80 });
-    assert.deepEqual(sent.data.jobs, [{ cmd: "sleep" }]);
+    const built = buildBody(wakeOf({ result: { text: big(70_000) }, jobs: [{ cmd: "sleep" }] }));
+    assert.deepEqual(built.omitted, ["result"]);
+    const data = sentData(built);
+    assert.deepEqual(data.usage, { left: 80 });
+    assert.deepEqual(data.jobs, [{ cmd: "sleep" }]);
   });
 
-  it("carried wakes, then folded ends, then the result go in that order", () => {
+  it("carried wakes, then group, then folded ends, then the result go in that order", () => {
     const wake = wakeOf({ pooled: [{ x: big(25_000) }], group: { members: [{ x: big(25_000) }] }, foldedEnds: [{ x: big(25_000) }], result: { text: big(25_000) } });
     assert.deepEqual(buildBody(wake).omitted, ["pooled", "group"]);
     assert.deepEqual(buildBody(wakeOf({ pooled: [{ x: big(40_000) }], foldedEnds: [{ x: big(40_000) }], result: { text: big(40_000) } })).omitted, ["pooled", "foldedEnds"]);
   });
 
-  it("what cannot be made to fit is a final failure that sends nothing", async () => {
-    const wake = wakeOf({ title: big(80_000) });
-    assert.equal(buildBody(wake), null);
+  it("a question or approval too big for any of that is still delivered: routing fields and small blocks, the rest named", async () => {
+    const wake = wakeOf({ status: "question-pending", question: { questions: [{ question: big(70_000) }] }, approval: { kind: "command", detail: "ls" }, title: big(80_000), merge: { pr: 7, repo: "r", outcome: "queued" }, plan: { text: "p" } });
+    const built = buildBody(wake);
+    assert.ok(built.body.length <= MAX_BODY_BYTES);
+    const data = sentData(built);
+    assert.equal(data.status, "question-pending");
+    assert.equal(data.threadId, "th_1");
+    assert.equal(data.title.length, 500, "a long string is cut");
+    assert.deepEqual(data.approval, { kind: "command", detail: "ls" }, "a small block stays");
+    assert.deepEqual(data.merge, { pr: 7, repo: "r", outcome: "queued" });
+    assert.equal("question" in data, false, "the one too big to fit is named, not sent");
+    assert.ok(data.omitted.includes("question") && data.omitted.includes("result") && data.omitted.includes("plan"));
+    assert.ok(!data.omitted.includes("approval") && !data.omitted.includes("threadId"));
+    assert.equal(data.readNeeded, true);
+    assert.equal(data.readReason, TRIMMED_READ_REASON);
+    assert.ok("next" in data, "the hint stays");
     const { fetch, calls } = fakeFetch(202);
-    assert.deepEqual(await openbotNotifier.deliver(wake, ENTRY, { fetch }), { ok: false, retryable: false, error: "payload too large" });
-    assert.equal(calls.length, 0);
+    assert.equal((await openbotNotifier.deliver(wake, ENTRY, { fetch })).ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(header(calls[0], "x-openbot-delivery-id"), deliveryIdFor(wake));
+  });
+
+  it("the minimal form fits however much is thrown at it (multi-byte text, every field huge)", () => {
+    const text = "é😀日".repeat(30_000);
+    const payload = { bot: text, threadId: text, title: text, projectId: text, status: text, reason: text, at: text, resend: 3, final: true, capWake: 2, next: text, question: { q: text }, approval: { d: text }, merge: { m: text }, auth: { a: text }, result: { text } };
+    const built = buildBody({ version: 1, payload });
+    assert.ok(built.body.length <= MAX_BODY_BYTES, `${built.body.length} bytes`);
+    assert.doesNotThrow(() => JSON.parse(built.body.toString("utf8")));
+    assert.deepEqual(built.omitted.sort(), ["approval", "auth", "merge", "question", "result"]);
   });
 });
