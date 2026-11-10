@@ -486,6 +486,33 @@ describe("worktree in a repository with no origin remote (real git)", () => {
     assert.equal(created.path, ctx.wt2);
   });
 
+  it("compares with the local default branch, not a tag of the same name", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    writeFileSync(path.join(ctx.wt1, "work.txt"), "work\n");
+    git(ctx.wt1, "add", ".");
+    git(ctx.wt1, "commit", "-qm", "work");
+    // A tag called main at the worktree's commit, which the branch main does not have.
+    git(ctx.repo, "tag", "main", "feature/done");
+    const out = await prepare(ctx, "feature/next");
+    assert.equal(out.action, "create", out.message);
+    assert.equal(out.path, ctx.wt2);
+    assert.equal(out.baseSha, git(ctx.repo, "rev-parse", "refs/heads/main"));
+  });
+
+  it("takes an explicit --base on a detached HEAD with no main or master", async () => {
+    const ctx = setupLocalOnlyRepo("develop");
+    const develop = git(ctx.repo, "rev-parse", "develop");
+    git(ctx.repo, "switch", "-q", "--detach");
+    const out = await prepare(ctx, "feature/x", { base: "develop" });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(out.headSha, develop);
+    assert.equal(out.branchedLocally, true);
+    const plain = await prepare(ctx, "feature/y");
+    assert.equal(plain.ok, true, plain.message);
+    assert.equal(plain.headSha, develop);
+  });
+
   it("--explain answers with no fetch warning", async () => {
     const ctx = setupLocalOnlyRepo();
     git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
