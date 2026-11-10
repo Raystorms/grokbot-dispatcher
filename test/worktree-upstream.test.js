@@ -76,6 +76,13 @@ describe("project upstream", () => {
       assert.deepEqual(out.upstream, { name: "upstream", defaultBranch: "main" });
       assert.equal(out.branchedLocally, undefined);
       assert.equal(out.note, undefined);
+
+      // A pull request fetched from the upstream is not "local" either.
+      const pr = await prepare(r, { pr: 7, botId: "GuideBot", worktreeTag: "GuideBot" });
+      assert.equal(pr.baseSha, r.prHead);
+      assert.equal(pr.pr.from, "upstream");
+      assert.equal(pr.branchedLocally, undefined);
+      assert.equal(pr.note, undefined);
     });
   });
 
