@@ -513,6 +513,16 @@ describe("worktree in a repository with no origin remote (real git)", () => {
     assert.equal(plain.headSha, develop);
   });
 
+  it("finds the checked-out default branch when a tag has its name", async () => {
+    const ctx = setupLocalOnlyRepo("develop");
+    git(ctx.repo, "tag", "develop");
+    const head = git(ctx.repo, "rev-parse", "refs/heads/develop");
+    const out = await prepare(ctx, "feature/x");
+    assert.equal(out.ok, true, out.message);
+    assert.equal(out.defaultBranch, "develop");
+    assert.equal(out.headSha, head);
+  });
+
   it("--explain answers with no fetch warning", async () => {
     const ctx = setupLocalOnlyRepo();
     git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");

@@ -359,6 +359,15 @@ describe("launch --local --branch in a repository with no origin remote (real gi
     assert.equal(again.headSha, mine);
   });
 
+  it("knows the branch it is on when a tag has the same name", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "tag", "main");
+    const head = git(ctx.repo, "rev-parse", "HEAD");
+    const out = await launchLocal(ctx.repo, "main");
+    assert.equal(out.headSha, head);
+    assert.equal(git(ctx.repo, "branch", "--show-current"), "main");
+  });
+
   it("starts a new branch at --base, a local branch or tag, and refuses one that names nothing", async () => {
     const ctx = setupLocalOnlyRepo();
     const first = git(ctx.repo, "rev-parse", "HEAD");
