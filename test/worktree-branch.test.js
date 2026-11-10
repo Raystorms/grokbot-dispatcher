@@ -406,6 +406,163 @@ describe("worktree fetch (real git)", () => {
   });
 });
 
+/** A repository with no remote at all (a local-only project): `game` on `initial` with one commit; HOME is a fresh dir. */
+function setupLocalOnlyRepo(initial = "main") {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-wtlocal-")));
+  const repo = path.join(root, "game");
+  git(root, "init", "-q", "-b", initial, repo);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+  writeFileSync(path.join(repo, "a.txt"), "a\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
+  const home = path.join(root, "home");
+  mkdirSync(home);
+  return { root, repo, home, wt1: path.join(root, `game-wt-${BOT}-1`), wt2: path.join(root, `game-wt-${BOT}-2`) };
+}
+
+describe("worktree in a repository with no origin remote (real git)", () => {
+  it("makes a new branch from the local default branch without fetching, and says so", async () => {
+    const ctx = setupLocalOnlyRepo();
+    const main = git(ctx.repo, "rev-parse", "main");
+    const { calls, spawnSync } = recordingSpawn();
+
+    const out = await prepare(ctx, "feature/x", { spawnSync });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(out.action, "create");
+    assert.equal(out.defaultBranch, "main");
+    assert.equal(out.base, "main");
+    assert.equal(out.baseSha, main);
+    assert.equal(out.headSha, main);
+    assert.equal(git(out.path, "branch", "--show-current"), "feature/x");
+    assert.equal(out.branchedLocally, true);
+    assert.match(out.note, /no origin remote/);
+    assert.equal(upstreamOf(out.path, "feature/x"), null);
+    assert.equal(calls.some((c) => c.args[0] === "fetch"), false);
+  });
+
+  it("names the branch itself when none is asked for, and follows a master default", async () => {
+    const ctx = setupLocalOnlyRepo("master");
+    const out = await prepare(ctx, undefined);
+    assert.equal(out.ok, true, out.message);
+    assert.equal(out.defaultBranch, "master");
+    assert.match(out.branch, /^feature\/bot-/);
+    assert.equal(out.headSha, git(ctx.repo, "rev-parse", "master"));
+  });
+
+  it("checks out an existing local branch as it is, and honours a local --base", async () => {
+    const ctx = setupLocalOnlyRepo();
+    const sha = commitOnBranch(ctx.repo, "feat/local");
+    const first = git(ctx.repo, "rev-parse", "main");
+    advanceLocalMain(ctx.repo);
+
+    const existing = await prepare(ctx, "feat/local");
+    assert.equal(existing.ok, true, existing.message);
+    assert.equal(git(existing.path, "rev-parse", "HEAD"), sha);
+    assert.equal(existing.fastForwarded, false);
+
+    const fresh = await prepare(ctx, "feat/from-first", { base: first });
+    assert.equal(fresh.ok, true, fresh.message);
+    assert.equal(fresh.headSha, first);
+
+    const bad = await prepare(ctx, "feat/nope", { base: "origin/main" });
+    assert.equal(bad.code, "bad-base");
+    assert.match(bad.message, /no origin remote/);
+    assert.doesNotMatch(bad.message, /failed in/);
+  });
+
+  it("reuses a free worktree whose branch is merged into the local default branch, and not one with unmerged commits", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    const reused = await prepare(ctx, "feature/next");
+    assert.equal(reused.action, "reuse", reused.message);
+    assert.equal(reused.path, ctx.wt1);
+    assert.equal(git(ctx.wt1, "branch", "--show-current"), "feature/next");
+
+    writeFileSync(path.join(ctx.wt1, "work.txt"), "work\n");
+    git(ctx.wt1, "add", ".");
+    git(ctx.wt1, "commit", "-qm", "work");
+    const created = await prepare(ctx, "feature/other");
+    assert.equal(created.action, "create", created.message);
+    assert.equal(created.path, ctx.wt2);
+  });
+
+  it("compares with the local default branch, not a tag of the same name", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    writeFileSync(path.join(ctx.wt1, "work.txt"), "work\n");
+    git(ctx.wt1, "add", ".");
+    git(ctx.wt1, "commit", "-qm", "work");
+    // A tag called main at the worktree's commit, which the branch main does not have.
+    git(ctx.repo, "tag", "main", "feature/done");
+    const out = await prepare(ctx, "feature/next");
+    assert.equal(out.action, "create", out.message);
+    assert.equal(out.path, ctx.wt2);
+    assert.equal(out.baseSha, git(ctx.repo, "rev-parse", "refs/heads/main"));
+  });
+
+  it("takes an explicit --base on a detached HEAD with no main or master", async () => {
+    const ctx = setupLocalOnlyRepo("develop");
+    const develop = git(ctx.repo, "rev-parse", "develop");
+    git(ctx.repo, "switch", "-q", "--detach");
+    const out = await prepare(ctx, "feature/x", { base: "develop" });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(out.headSha, develop);
+    assert.equal(out.branchedLocally, true);
+    const plain = await prepare(ctx, "feature/y");
+    assert.equal(plain.ok, true, plain.message);
+    assert.equal(plain.headSha, develop);
+  });
+
+  it("finds the checked-out default branch when a tag has its name", async () => {
+    const ctx = setupLocalOnlyRepo("develop");
+    git(ctx.repo, "tag", "develop");
+    const head = git(ctx.repo, "rev-parse", "refs/heads/develop");
+    const out = await prepare(ctx, "feature/x");
+    assert.equal(out.ok, true, out.message);
+    assert.equal(out.defaultBranch, "develop");
+    assert.equal(out.headSha, head);
+  });
+
+  it("--explain answers with no fetch warning", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    const explained = await prepare(ctx, undefined, { explainOnly: true });
+    assert.equal(explained.ok, true, explained.message);
+    assert.equal(explained.warning, undefined);
+    assert.equal(explained.defaultBranch, "main");
+    assert.equal(explained.worktrees[0].reusable, true);
+  });
+
+  it("refuses --pr with a clear result, since there is nowhere to fetch it from", async () => {
+    const ctx = setupLocalOnlyRepo();
+    const err = await runWorktreeCommand(
+      { botId: BOT, worktreeTag: BOT, repoPath: ctx.repo, pr: 42 },
+      { token: "tok", shell: { threads: [] }, resolveBusy: resolveBusyWorktreePaths },
+    ).catch((e) => e);
+    assert.equal(err.code, "pr-not-found");
+    assert.match(err.message, /no origin remote/);
+    assert.ok(err.hint);
+  });
+
+  it("refuses with a clear result when the repository has no commit to start from", async () => {
+    const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-wtempty-")));
+    const repo = path.join(root, "game");
+    git(root, "init", "-q", "-b", "main", repo);
+    mkdirSync(path.join(root, "home"));
+    const err = await prepare({ repo, home: path.join(root, "home") }, "feature/x");
+    assert.equal(err.code, "bad-base", err.message);
+    assert.doesNotMatch(err.message, /failed in/);
+  });
+});
+
+/** A new commit on the local main; returns its sha. */
+function advanceLocalMain(repo, file = "later.txt") {
+  writeFileSync(path.join(repo, file), "later\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", `add ${file}`);
+  return git(repo, "rev-parse", "HEAD");
+}
+
 /** spawnSync's result shape from a real run (so a test can watch the calls). */
 function execFileSyncResult(cmd, args, opts) {
   try {

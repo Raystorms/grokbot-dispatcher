@@ -64,6 +64,28 @@ describe("project upstream", () => {
     });
   });
 
+  it("still starts a new branch from the upstream when the repository has no origin", async () => {
+    const r = forkRepos();
+    gitIn(r.app, "remote", "add", "upstream", r.upstream);
+    gitIn(r.app, "remote", "remove", "origin");
+    await withHome(r.home, async () => {
+      setProjectUpstream(r.app, "upstream");
+      const out = await prepare(r, { branch: "fix/thing" });
+      assert.equal(out.action, "create");
+      assert.equal(out.baseSha, r.upstreamMain);
+      assert.deepEqual(out.upstream, { name: "upstream", defaultBranch: "main" });
+      assert.equal(out.branchedLocally, undefined);
+      assert.equal(out.note, undefined);
+
+      // A pull request fetched from the upstream is not "local" either.
+      const pr = await prepare(r, { pr: 7, botId: "GuideBot", worktreeTag: "GuideBot" });
+      assert.equal(pr.baseSha, r.prHead);
+      assert.equal(pr.pr.from, "upstream");
+      assert.equal(pr.branchedLocally, undefined);
+      assert.equal(pr.note, undefined);
+    });
+  });
+
   it("is found from a worktree of the repository too, as next --branch passes one (Codex review)", async () => {
     const r = forkRepos();
     gitIn(r.app, "remote", "add", "upstream", r.upstream);
