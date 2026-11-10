@@ -276,3 +276,133 @@ describe("launch --local --branch (real git)", () => {
   });
 });
 
+
+/** A repository with no remote at all (a local-only Unity-style project): `myapp` on main with one commit. */
+function setupLocalOnlyRepo() {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-local-only-")));
+  const repo = path.join(root, "myapp");
+  git(root, "init", "-q", "-b", "main", repo);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+  writeFileSync(path.join(repo, "a.txt"), "a\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
+  return { root, repo };
+}
+
+/** spawnSync that runs git for real and records the args of each call. */
+function recordingGit() {
+  const calls = [];
+  const spawnSync = (cmd, args, opts) => {
+    calls.push(args);
+    return spawnSyncReal(cmd, args, opts);
+  };
+  return { calls, spawnSync };
+}
+
+const commitHere = (repo, file) => {
+  writeFileSync(path.join(repo, file), `${file}\n`);
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", `add ${file}`);
+  return git(repo, "rev-parse", "HEAD");
+};
+
+describe("launch --local --branch in a repository with no origin remote (real git)", () => {
+  it("makes a new branch from the local HEAD without fetching, and says so", async () => {
+    const ctx = setupLocalOnlyRepo();
+    const head = git(ctx.repo, "rev-parse", "HEAD");
+    const { calls, spawnSync } = recordingGit();
+
+    const out = await launchLocal(ctx.repo, "feature/x", undefined, { spawnSync });
+    assert.equal(git(ctx.repo, "branch", "--show-current"), "feature/x");
+    assert.equal(git(ctx.repo, "rev-parse", "HEAD"), head);
+    assert.equal(out.branch, "feature/x");
+    assert.equal(out.base, "HEAD");
+    assert.equal(out.baseSha, head);
+    assert.equal(out.headSha, head);
+    assert.equal(out.fastForwarded, false);
+    assert.equal(out.branchedLocally, true);
+    assert.match(out.note, /no origin remote/);
+    assert.equal(calls.some((a) => a[0] === "fetch"), false);
+    assert.throws(() => git(ctx.repo, "rev-parse", "--abbrev-ref", "feature/x@{upstream}"));
+  });
+
+  it("starts the branch at HEAD even when HEAD is on another branch, or detached", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "switch", "-q", "-c", "feature/base");
+    const onBase = commitHere(ctx.repo, "base.txt");
+    const out = await launchLocal(ctx.repo, "feature/child");
+    assert.equal(out.baseSha, onBase);
+    assert.equal(git(ctx.repo, "rev-parse", "feature/child"), onBase);
+
+    git(ctx.repo, "switch", "-q", "--detach", "main");
+    const main = git(ctx.repo, "rev-parse", "main");
+    const detached = await launchLocal(ctx.repo, "feature/from-detached");
+    assert.equal(detached.baseSha, main);
+    assert.equal(git(ctx.repo, "branch", "--show-current"), "feature/from-detached");
+  });
+
+  it("switches to an existing local branch as it is, never moving it", async () => {
+    const ctx = setupLocalOnlyRepo();
+    git(ctx.repo, "switch", "-q", "-c", "feature/x");
+    const mine = commitHere(ctx.repo, "mine.txt");
+    git(ctx.repo, "switch", "-q", "main");
+    commitHere(ctx.repo, "later.txt");
+
+    const out = await launchLocal(ctx.repo, "feature/x");
+    assert.equal(git(ctx.repo, "branch", "--show-current"), "feature/x");
+    assert.equal(git(ctx.repo, "rev-parse", "HEAD"), mine);
+    assert.equal(out.fastForwarded, false);
+    assert.equal(out.branchedLocally, true);
+
+    // Already on it: nothing to do.
+    const again = await launchLocal(ctx.repo, "feature/x");
+    assert.equal(again.headSha, mine);
+  });
+
+  it("starts a new branch at --base, a local branch or tag, and refuses one that names nothing", async () => {
+    const ctx = setupLocalOnlyRepo();
+    const first = git(ctx.repo, "rev-parse", "HEAD");
+    git(ctx.repo, "tag", "v1");
+    commitHere(ctx.repo, "later.txt");
+
+    const out = await launchLocal(ctx.repo, "feature/from-tag", "v1");
+    assert.equal(out.base, "v1");
+    assert.equal(git(ctx.repo, "rev-parse", "HEAD"), first);
+
+    await assert.rejects(
+      launchLocal(ctx.repo, "feature/nope", "origin/main"),
+      (e) => e.code === "bad-base" && /no origin remote/.test(e.message) && !/git switch|failed in/.test(e.message) && Boolean(e.hint),
+    );
+    assert.equal(git(ctx.repo, "branch", "--show-current"), "feature/from-tag");
+  });
+
+  it("still refuses a dirty tree first, and a branch checked out in another worktree", async () => {
+    const ctx = setupLocalOnlyRepo();
+    const other = path.join(ctx.root, "myapp-wt-1");
+    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/held", other);
+    await assert.rejects(launchLocal(ctx.repo, "feature/held"), (e) => e.code === "worktree-branch-checked-out");
+
+    writeFileSync(path.join(ctx.repo, "wip.txt"), "wip\n");
+    await assert.rejects(launchLocal(ctx.repo, "feature/x"), /uncommitted changes/);
+    assert.equal(git(ctx.repo, "branch", "--show-current"), "main");
+  });
+
+  it("refuses a repository with no commit yet with a clear result, not a git error", async () => {
+    const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-local-empty-")));
+    git(root, "init", "-q", "-b", "main");
+    await assert.rejects(
+      launchLocal(root, "feature/x"),
+      (e) => e.code === "bad-base" && /no commit/.test(e.message) && !/failed in/.test(e.message) && Boolean(e.hint),
+    );
+  });
+
+  it("leaves a repository that has an origin as it was: fetched, no branchedLocally", async () => {
+    const ctx = setupRepo();
+    const { calls, spawnSync } = recordingGit();
+    const out = await launchLocal(ctx.repo, "feature/y", undefined, { spawnSync });
+    assert.equal(calls.some((a) => a[0] === "fetch" && a[1] === "origin"), true);
+    assert.equal(out.base, "origin/main");
+    assert.equal(out.branchedLocally, undefined);
+    assert.equal(out.note, undefined);
+  });
+});
