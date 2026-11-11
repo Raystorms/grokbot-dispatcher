@@ -261,6 +261,30 @@ describe("the Codex read view", () => {
     assert.doesNotMatch(JSON.stringify(view), /Qw3rTy9UiOp2AsDfGh7JkL|Zx81Qp0LmN4vR7tY2wK9/);
   });
 
+  it("--role: only that side's messages; --last counts only them, and what a role hides is reported", () => {
+    const turns = [
+      { id: "t1", status: "completed", startedAt: 1793264597, items: [{ type: "userMessage", id: "u1", content: [{ type: "text", text: "one" }] }, { type: "agentMessage", id: "a1", text: "A1" }] },
+      { id: "t2", status: "completed", startedAt: 1793264697, items: [{ type: "userMessage", id: "u2", content: [{ type: "text", text: "two" }] }, { type: "commandExecution", id: "c2", command: "ls", status: "completed" }, { type: "agentMessage", id: "a2", text: "A2" }, { type: "userMessage", id: "u3", content: [{ type: "text", text: "three" }] }] },
+    ];
+    const read = (opts) => buildCodexReadView({ turns, rec, status: {}, ...opts }).view;
+    const all = read({ all: true });
+    assert.deepEqual(all.items.filter((i) => i.role).map((i) => i.role), ["user", "assistant", "user", "assistant", "user"]);
+    assert.equal(all.role, undefined, "no role fields without a role");
+    const mine = read({ all: true, role: "assistant" });
+    assert.deepEqual(mine.items.map((i) => i.text), ["A1", "A2"]);
+    assert.deepEqual([mine.role, mine.hiddenByRole, mine.count], ["assistant", 3, 2]);
+    // The last 1 reply is A2, though a user message follows it.
+    assert.deepEqual(read({ last: 1, role: "assistant" }).items.map((i) => i.text), ["A2"]);
+    assert.deepEqual(read({ last: 2, role: "assistant" }).items.map((i) => i.text), ["A1", "A2"]);
+    assert.equal(read({ last: 1, role: "user" }).items[0].text, "three");
+    // Steps are the agent's.
+    assert.ok(read({ all: true, steps: true, role: "assistant" }).items.some((i) => i.step));
+    assert.ok(!read({ all: true, steps: true, role: "user" }).items.some((i) => i.step));
+    // The position still moves to the end: what the role hid is read.
+    const first = buildCodexReadView({ turns, rec, status: {}, role: "assistant" });
+    assert.equal(first.cursor.itemId, "u3");
+  });
+
   it("falls back to the session's last message when the turns can't be read", () => {
     const { view } = buildCodexReadView({ turns: "garbage", rec, status: { state: "idle" } });
     assert.deepEqual(view.items.map((i) => i.text), ["last words"]);

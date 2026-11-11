@@ -566,6 +566,22 @@ describe("stop, wait and read", () => {
     });
   });
 
+  it("read --role: the agent's messages only, --last counting just them, and the position still moves to the end", async () => {
+    await inHome({}, ({ worktree }) => {
+      const rec = recorded(worktree, { state: "idle" });
+      const all = buildSessionReadView(rec, null, { all: true }).view;
+      const assistants = all.items.filter((i) => i.role === "assistant");
+      const users = all.items.filter((i) => i.role === "user");
+      assert.ok(assistants.length >= 1 && users.length >= 2, "the transcript has both sides");
+      const mine = buildSessionReadView(rec, null, { all: true, role: "assistant" });
+      assert.deepEqual(mine.view.items.map((i) => i.text), assistants.map((i) => i.text));
+      assert.deepEqual([mine.view.role, mine.view.hiddenByRole], ["assistant", users.length]);
+      assert.deepEqual(buildSessionReadView(rec, null, { last: 1, role: "assistant" }).view.items.map((i) => i.text), [assistants.at(-1).text]);
+      assert.deepEqual(buildSessionReadView(rec, null, { last: 1, role: "user" }).view.items.map((i) => i.text), [users.at(-1).text]);
+      assert.equal(mine.cursor.itemId, buildSessionReadView(rec, null, { all: true }).cursor.itemId);
+    });
+  });
+
   it("read knows the bot's prompt by its text as sent, also when a secret in it is redacted for the view", async () => {
     await inHome({}, ({ worktree }) => {
       const rec = recorded(worktree, { state: "idle" });
