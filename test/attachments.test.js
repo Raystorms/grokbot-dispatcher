@@ -36,8 +36,8 @@ describe("parseArgv --attach", () => {
 
   it("documents --attach for launch and send in --help", () => {
     const help = commandHelp();
-    assert.match(help, /launch[\s\S]*--attach <path>\]\.\.\./);
-    assert.match(help, /send[\s\S]*--attach <path>\]\.\.\./);
+    assert.match(help, /launch[\s\S]*--attach <path\|https-url>\]\.\.\./);
+    assert.match(help, /send[\s\S]*--attach <path\|https-url>\]\.\.\./);
   });
 });
 

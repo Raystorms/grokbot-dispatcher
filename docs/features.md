@@ -27,6 +27,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Follow-ups and answering questions**
 - Send follow-ups; the output says where the message landed (started, steered into the running turn, queued, held or stuck).
+- `read --role assistant` (or `--assistant-only`) returns the agent's replies only, and `--last 3 --role assistant` the last three of them; `read --settle` reads a finished thread and settles it in the same call.
 - `read` returns only what's new since the bot last looked, who wrote each message, and anything waiting: questions, approvals with a coarse risk hint, a plan ready for review.
 - Answer questions and approvals as separate commands, so answering a question can never approve something. Already-answered requests are detected and not answered twice.
 - Switch model between turns, compact, interrupt, stop, rename, fork, settle and archive.
@@ -53,7 +54,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Optional graceful pause: below a usage threshold you set, the thread is asked once to wrap up at a safe point, then compacted and resumed after the reset. Nothing is force-stopped.
 
 **Attachments**
-- Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments. Files are checked first, so a bad file fails the command before any message goes out.
+- Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments, from a path on your computer or an `https://` link (downloaded first, size and type checked, and removed afterwards; never an address on your own machine or network). Files are checked first, so a bad file fails the command before any message goes out.
 
 **Watching sessions**
 - Nothing a bot runs is hidden. `sessions` lists every thread or session your bots are running, on any backend, with its status and the exact command to open it live; the local setup page shows every bot's threads in **Active Sessions** and **Settled Sessions** tabs, with one search box (title, thread ID, branch, PR, bot), a **Copy thread ID** button on each row and a copy button for each open command. Each row can be settled or reactivated, taken over or handed back, exactly as the CLI's `settle`, `unsettle`, `takeover` and `handback` do, and many stale threads settled at once (select, then confirm: every thread is tried, a thread its app has already deleted or archived counts as settled, and the message says how many were settled, how many were already deleted or already archived and which failed). Settling a Codex thread also archives it in the ChatGPT app, and Reactivate brings it back; Settling a Claude Code session has the watcher turn its Remote Control off once it is idle, so it stops showing as live at claude.ai and in the Claude app. Its **Config** tab holds the webhooks and settings, the merge method, and each backend's status.
