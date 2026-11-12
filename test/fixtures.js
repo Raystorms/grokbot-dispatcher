@@ -5,6 +5,7 @@
  */
 
 export const PROJECT_UUID = "aaaa0001-0000-4000-8000-000000000001";
+export const OTHER_PROJECT_UUID = "aaaa0002-0000-4000-8000-000000000002";
 export const THREAD_UUID = "f00dcafe-1234-4abc-8def-0123456789ab";
 /** Shares its first four characters with THREAD_UUID. */
 export const OTHER_THREAD_UUID = "f00daaaa-0000-0000-0000-000000000000";

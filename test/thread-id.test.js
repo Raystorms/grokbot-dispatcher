@@ -19,9 +19,15 @@ const log = (ids) => () => ids.map((threadId) => ({ threadId }));
 const shell = { threads: [{ id: FULL }, { id: OTHER }], archivedThreads: [{ id: ARCHIVED }] };
 
 describe("short thread ids", () => {
-  it("a full id is used as is, without a lookup", async () => {
-    const fetchShell = () => assert.fail("no lookup for a full id");
-    assert.equal(await resolveThreadId(FULL, { botId: "appbot", readLog: log([]), fetchShell }), FULL);
+  it("a full id the bot has is used as is, without a lookup in T3", async () => {
+    const fetchShell = () => assert.fail("no lookup for a full id the store has");
+    assert.equal(await resolveThreadId(FULL, { botId: "appbot", readLog: log([FULL]), readStore: () => [], fetchShell }), FULL);
+  });
+
+  it("a full id nothing knows is used as typed (T3 answers for it); an id of another shape is never looked up", async () => {
+    assert.equal(await resolveThreadId(FULL, { botId: "appbot", readLog: log([]), readStore: () => [], fetchShell: async () => ({ threads: [] }) }), FULL);
+    const fetchShell = () => assert.fail("no lookup");
+    assert.equal(await resolveThreadId("thread:delegated:x", { botId: "appbot", readLog: log([]), readStore: () => [], fetchShell }), "thread:delegated:x");
   });
 
   it("the start of the thread's own id resolves from the bot's registry, any case, without asking T3", async () => {
