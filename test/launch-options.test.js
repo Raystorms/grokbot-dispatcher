@@ -32,18 +32,24 @@ describe("launch options: what the backend needs", () => {
     assert.deepEqual(t3Backend.turns.launchOptions(), { required: ["project", "instance"] });
   });
 
-  it("t3 refuses a launch without --project or --instance with the usage error it always gave", async () => {
+  it("t3 refuses a launch without --project or --instance, naming the options and how to set a default instance", async () => {
     const expected = "launch requires --bot --project --instance --model --title";
     for (const args of [
       ["launch", "--bot", BOT_ID, "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
-      ["launch", "--bot", BOT_ID, "--project", "proj_1", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
       ["launch", "--bot", BOT_ID, "--instance", "codex", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
-      ["launch", "--bot", BOT_ID, "--project", "proj_1", "--instance", "codex", "--model", "gpt", "--title", "  ", "--prompt", "hi"],
+      // The instance left out, the project known only by id: no default or earlier thread, so it is asked for.
+      ["launch", "--bot", BOT_ID, "--project", "proj_1", "--model", "gpt", "--title", "Fix", "--prompt", "hi"],
     ]) {
       const out = await cli(args);
       assert.equal(out.code, 1, args.join(" "));
-      assert.deepEqual(out.json, { ok: false, error: expected }, args.join(" "));
+      assert.equal(out.json.ok, false, args.join(" "));
+      // Only a missing --instance gets the hint.
+      const hint = args.includes("--instance") ? "" : " (`project instance --bot <id> --project <id|title|path> --instance <id>` sets the project's default so --instance can be left out)";
+      assert.equal(out.json.error, expected + hint, args.join(" "));
     }
+    // Without a title, the usage error is the old one: nothing about the instance is looked up.
+    const noTitle = await cli(["launch", "--bot", BOT_ID, "--project", "proj_1", "--instance", "codex", "--model", "gpt", "--title", "  ", "--prompt", "hi"]);
+    assert.deepEqual(noTitle.json, { ok: false, error: expected });
   });
 
   it("a backend that needs neither launches with only --bot --model --title, and the thread is tracked", async () => {
