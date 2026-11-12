@@ -146,15 +146,15 @@ describe("a command about a thread finds it by either form of its id", () => {
     assert.throws(() => assertBotMayUseThread(BOT_ID, FULL, {}), /not one of this bot's threads/, "the check itself is on the id it is given: commands resolve first");
   });
 
-  it("settle, read, send, next and merge reach T3 with the stored id: an unreachable T3 fails after the check, for both forms", async () => {
+  it("settle, unsettle, read, send, compact, interrupt and stop get past the id check for both forms: an unreachable T3 fails after it", async () => {
     const { dir, data } = home();
     upsertThread({ bot: BOT_ID, threadId: BARE, backend: "t3", createdAt: T0 }, { dir: data });
     const env = cliEnv(dir);
     for (const typed of [FULL, BARE]) {
-      for (const args of [["settle"], ["unsettle"], ["read"], ["send", "--text", "hi"], ["compact"], ["interrupt"], ["stop"]]) {
+      for (const args of [["settle"], ["unsettle"], ["read"], ["send", "--prompt", "hi"], ["compact"], ["interrupt"], ["stop"]]) {
         const out = await runCli([...args, "--bot", BOT_ID, "--thread", typed], env);
         assert.equal(out.json?.ok, false, out.stdout);
-        assert.doesNotMatch(out.json.error, /not one of this bot's threads|--any-thread|No thread matches/, `${args[0]} ${typed}: ${out.json.error}`);
+        assert.doesNotMatch(out.json.error, /not one of this bot's threads|--any-thread|No thread matches|requires|--prompt/, `${args[0]} ${typed}: ${out.json.error}`);
       }
     }
   });
@@ -182,6 +182,14 @@ describe("one record per thread: writing and loading the thread store", () => {
     assert.equal(again.createdAt, T0);
     assert.deepEqual(listThreads({}, { dir: d }).map((t) => t.threadId), [BARE]);
     assert.equal(getThread(FULL, { dir: d }), null, "reads are exact: commands resolve the id first");
+  });
+
+  it("a bare id that two projects' records could be is no guess: it adds its own record, and neither is changed", () => {
+    const d = dir();
+    upsertThread({ bot: BOT_ID, threadId: FULL, backend: "t3", title: "p1", createdAt: T0 }, { dir: d });
+    upsertThread({ bot: BOT_ID, threadId: OTHER_FULL, backend: "t3", title: "p2", createdAt: T0 }, { dir: d });
+    upsertThread({ bot: BOT_ID, threadId: BARE, backend: "t3", title: "bare", createdAt: T1 }, { dir: d });
+    assert.deepEqual(listThreads({}, { dir: d }).map((t) => [t.threadId, t.title]).sort(), [[BARE, "bare"], [FULL, "p1"], [OTHER_FULL, "p2"]].sort());
   });
 
   it("two threads of two projects with ids that only look alike stay two records; another backend's ids are left alone", () => {
@@ -233,6 +241,18 @@ describe("one record per thread: writing and loading the thread store", () => {
     assert.equal(rec.threadId, BARE);
     assert.equal(rec.state, "settled");
     assert.equal(rec.settledAt, T1);
+  });
+
+  it("an older Active record and a newer Settled twin: the PR links of both survive (the merged record is written before the twin is dropped)", () => {
+    const d = dir();
+    seedStore(d, [{ threadId: BARE, bot: BOT_ID, createdAt: T0, rev: 9, prUrls: ["https://example.com/o/r/pull/1"] }]);
+    const files = threadStorePaths(d);
+    writeFileSync(files.settled, JSON.stringify({ version: 1, sequence: 5, threads: { [FULL]: { threadId: FULL, bot: BOT_ID, backend: "t3", title: null, createdAt: T1, rev: 5, settledAt: T1, prUrls: ["https://example.com/o/r/pull/2"] } } }));
+    mergeTwinThreads({ dir: d });
+    const [rec] = listThreads({}, { dir: d });
+    assert.deepEqual(rec.prUrls, ["https://example.com/o/r/pull/1", "https://example.com/o/r/pull/2"]);
+    assert.equal(rec.state, "active");
+    assert.equal(rec.settledAt, undefined);
   });
 
   it("pairs it can't tell apart are left as they are: another bot's, or more than two forms", () => {
