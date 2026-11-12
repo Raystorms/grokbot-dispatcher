@@ -138,7 +138,8 @@ describe("launch without --instance", () => {
   it("finds the project by its title or folder, and a default set for it", () =>
     withFake(async (calls) => {
       setProjectDefaultInstance("proj_2", "codex");
-      for (const project of ["Beta", "beta", "/Users/me/beta/"]) {
+      // The folder's tail names it too, as T3's own project lookup takes it.
+      for (const project of ["Beta", "beta", "/Users/me/beta/", "me/beta"]) {
         calls.length = 0;
         const out = await doLaunch({ project });
         assert.equal(out.instanceFrom, "default", project);
@@ -200,6 +201,17 @@ describe("launch without --instance", () => {
       await assert.rejects(doLaunch({ model: undefined, instance: "codex" }), (e) => e.message === "launch requires --bot --project --instance --model --title");
       await assert.rejects(launch({ values: launchValues({ project: undefined }), flags: {}, lists: {} }), /launch requires --bot --project --instance --model --title/);
       assert.equal(calls.length, 0);
+    }));
+
+  it("a --key retry replays the first launch even when the project's default moved since", () =>
+    withFake(async (calls) => {
+      setProjectDefaultInstance("proj_1", "codex");
+      const first = await doLaunch({ key: "k2" });
+      setProjectDefaultInstance("proj_1", "claudeAgent");
+      const again = await doLaunch({ key: "k2" });
+      assert.equal(again.replayed, true);
+      assert.equal(again.threadId, first.threadId);
+      assert.equal(calls.filter((c) => c[0] === "launch").length, 1);
     }));
 
   it("a --key retry replays the first launch without asking for the instance again", () =>
