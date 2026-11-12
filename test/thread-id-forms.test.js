@@ -12,11 +12,11 @@ import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { threadStorePaths } from "../lib/paths.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { runCli as spawnCli } from "./setup-ui-helpers.js";
-import { BOT_ID, OTHER_BOT_ID, OTHER_THREAD_UUID, PROJECT_UUID, THREAD_ID, THREAD_UUID, threadKey } from "./fixtures.js";
+import { BOT_ID, OTHER_BOT_ID, OTHER_PROJECT_UUID, OTHER_THREAD_UUID, PROJECT_UUID, THREAD_ID, THREAD_UUID, threadKey } from "./fixtures.js";
 
 const BARE = THREAD_UUID;
 const FULL = THREAD_ID;
-const OTHER_FULL = threadKey("aaaa0002-0000-4000-8000-000000000002", THREAD_UUID);
+const OTHER_FULL = threadKey(OTHER_PROJECT_UUID, THREAD_UUID);
 const T0 = "2026-10-20T08:00:00.000Z";
 const T1 = "2026-10-21T08:00:00.000Z";
 
