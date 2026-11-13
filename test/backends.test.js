@@ -425,9 +425,9 @@ describe("the t3 backend through the contract (fake T3)", () => {
 describe("commands and the watcher reach T3 only through the contract", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const read = (rel) => readFileSync(path.join(root, rel), "utf8");
-  /** `import { a, b as c } from "x"` -> [{ from, names }] (names as exported). */
+  /** `import { a, b as c } from "x"` -> [{ from, names }] (names as exported); an `import("x")` too, with no names. */
   const importsOf = (rel) =>
-    [...read(rel).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?"([^"]+)"/g)].map((m) => ({
+    [...read(rel).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*|\(\s*)?"([^"]+)"/g)].map((m) => ({
       from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2])),
       names: (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean),
     }));

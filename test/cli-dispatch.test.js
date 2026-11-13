@@ -1,12 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandHelp } from "../lib/cli/help.js";
-import { COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
+import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { cliEnv } from "./cli-env.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
@@ -78,6 +78,49 @@ describe("CLI dispatch", () => {
     assert.deepEqual([...listed].filter((name) => !Object.hasOwn(COMMANDS, name)), [], "listed in the help but not run");
     assert.deepEqual(Object.keys(COMMANDS).filter((name) => !listed.has(name)), [], "run but not listed in the help");
     for (const name of [...Object.keys(USAGE_ERRORS), ...WATCHER_COMMANDS]) assert.ok(Object.hasOwn(COMMANDS, name), name);
+  });
+
+  it("every command's module loads and has a run()", async () => {
+    assert.deepEqual(Object.keys(COMMAND_MODULES), Object.keys(COMMANDS));
+    for (const [name, load] of Object.entries(COMMAND_MODULES)) assert.equal(typeof (await load()).run, "function", name);
+  });
+
+  describe("what a command loads", () => {
+    const ROOT = path.join(path.dirname(BIN), "..");
+    /** Every file `rel` loads before it runs anything: its static imports, and theirs. */
+    function loadedWith(rel, seen = new Set()) {
+      if (seen.has(rel)) return seen;
+      seen.add(rel);
+      const file = path.join(ROOT, rel);
+      assert.ok(existsSync(file), rel);
+      for (const m of readFileSync(file, "utf8").matchAll(/^\s*(?:import|export)\b[^"'()]*?["'](\.[^"']+)["']/gm)) {
+        loadedWith(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])), seen);
+      }
+      return seen;
+    }
+    // lib/backend/default.js is the default backend's name alone (lib/paths.js reads it).
+    const heavy = (rel) => (rel.startsWith("lib/backend/") && rel !== "lib/backend/default.js") || rel.startsWith("lib/watcher/") || rel.startsWith("lib/setup-ui/");
+
+    it("the CLI's start loads no command, backend or watcher: only the command that runs does", () => {
+      const loaded = [...loadedWith("bin/grokbot-dispatcher.mjs")];
+      assert.ok(loaded.includes("lib/cli/commands/index.js"));
+      assert.deepEqual(loaded.filter((rel) => rel.startsWith("lib/cli/commands/") && rel !== "lib/cli/commands/index.js"), []);
+      assert.deepEqual(loaded.filter(heavy), []);
+      assert.ok(!loaded.includes("lib/state/thread-store.js"));
+    });
+
+    it("a hook event loads no backend, watcher or thread store", () => {
+      const loaded = [...loadedWith("lib/cli/commands/hook.js")];
+      assert.deepEqual(loaded.filter(heavy), []);
+      assert.ok(!loaded.includes("lib/state/thread-store.js"));
+    });
+
+    it("watch --status and --stop load the supervisor, not the watcher itself", () => {
+      const loaded = loadedWith("lib/cli/commands/watch.js");
+      assert.ok(loaded.has("lib/watcher/supervisor.js"));
+      assert.ok(!loaded.has("lib/watcher/runtime.js"));
+      assert.deepEqual([...loaded].filter((rel) => rel.startsWith("lib/backend/") && rel !== "lib/backend/default.js"), []);
+    });
   });
 
   it("each command reaches its own handler and fails there with one JSON object", async () => {
