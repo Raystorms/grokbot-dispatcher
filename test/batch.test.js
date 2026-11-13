@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_STEPS, parseBatch, run, splitCommandLine } from "../lib/cli/commands/batch.js";
 import { fail } from "../lib/cli/output.js";
+import { preloadCommands } from "../lib/cli/run-command.js";
 import { BOT_ID } from "./fixtures.js";
 import { cliEnv } from "./cli-env.js";
 
@@ -100,6 +101,23 @@ describe("batch run", () => {
       [1, 1, "settle", { ok: true, settled: true }],
       [2, 2, "launch", { ok: true, threadId: "th_2" }],
     ]);
+  });
+
+  it("loads every step's command before the first step runs (a step may replace the install's files)", async () => {
+    const order = [];
+    const out = await run({ values: {}, flags: {} }, "batch", {
+      input: "sync --repo-path /Users/me/dev/myrepo\nsend --bot\nlaunch --bot b --title next\nsync --check\n",
+      preloadCommands: async (names) => order.push(["preload", ...names]),
+      runCommand: async (parsed) => {
+        order.push(parsed.positional[0]);
+        return { ok: true };
+      },
+    });
+    // The line that doesn't parse (--bot without a value) names no command to load; it fails on its own turn.
+    assert.deepEqual(order, [["preload", "sync", "launch", "sync"], "sync"]);
+    assert.equal(out.steps[1].result.ok, false);
+    // The real one takes any names, known or not, and loads without running anything.
+    await preloadCommands(["store", "store", "nosuch", "gate"]);
   });
 
   it("stops at the first failure, unless --keep-going", async () => {

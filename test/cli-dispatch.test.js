@@ -7,7 +7,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandHelp } from "../lib/cli/help.js";
 import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
+import { captureFailures } from "../lib/cli/output.js";
 import { cliEnv } from "./cli-env.js";
+import { loadsIn } from "./import-scan.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 
@@ -81,8 +83,20 @@ describe("CLI dispatch", () => {
   });
 
   it("every command's module loads and has a run()", async () => {
-    assert.deepEqual(Object.keys(COMMAND_MODULES), Object.keys(COMMANDS));
     for (const [name, load] of Object.entries(COMMAND_MODULES)) assert.equal(typeof (await load()).run, "function", name);
+  });
+
+  it("a name that shares a module is run as itself, and a command gets the deps it is called with", async () => {
+    // Refused before anything is read or sent: the refusal names the command the module was told it is.
+    for (const name of ["settle", "unsettle", "archive", "unarchive", "takeover", "handback"]) {
+      const parsed = { positional: [name], values: {}, flags: {}, lists: {} };
+      await assert.rejects(captureFailures(() => COMMANDS[name](parsed, name)), (e) => e.message.startsWith(`${name} requires --bot`), name);
+    }
+    const out = await COMMANDS.batch({ positional: ["batch"], values: {}, flags: {}, lists: {} }, "batch", {
+      input: "store --check\n",
+      runCommand: async (parsed) => ({ ok: true, ran: parsed.positional[0] }),
+    });
+    assert.deepEqual(out.steps.map((step) => step.result), [{ ok: true, ran: "store" }]);
   });
 
   describe("what a command loads", () => {
@@ -93,9 +107,7 @@ describe("CLI dispatch", () => {
       seen.add(rel);
       const file = path.join(ROOT, rel);
       assert.ok(existsSync(file), rel);
-      for (const m of readFileSync(file, "utf8").matchAll(/^\s*(?:import|export)\b[^"'()]*?["'](\.[^"']+)["']/gm)) {
-        loadedWith(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])), seen);
-      }
+      for (const next of loadsIn(readFileSync(file, "utf8"), rel, { dynamic: false })) loadedWith(next, seen);
       return seen;
     }
     // lib/backend/default.js is the default backend's name alone (lib/paths.js reads it).
