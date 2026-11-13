@@ -440,14 +440,14 @@ describe("commands and the watcher reach T3 only through the contract", () => {
 
   it("sees the names a module takes from a module it loads when it runs", () => {
     const src = [
-      'const { a, b: c } = await import("../../backend/t3/x.js");',
+      'const { a, b: c, f = 1 } = await import("../../backend/t3/x.js");',
       'const d = (await import("../../backend/t3/y.js")).e;',
       'const whole = await import("./z.js");',
       '/** @param {import("node:net").Socket} s */',
       '// const { hidden } = await import("../backend/t3/commented.js");',
     ].join("\n");
     assert.deepEqual(dynamicImportsIn(src, "lib/cli/commands/w.js"), [
-      { from: "lib/backend/t3/x.js", names: ["a", "b"] },
+      { from: "lib/backend/t3/x.js", names: ["a", "b", "f"] },
       { from: "lib/backend/t3/y.js", names: ["e"] },
       { from: "lib/cli/commands/z.js", names: [] },
     ]);
@@ -570,6 +570,16 @@ describe("commands and the watcher reach T3 only through the contract", () => {
       }
     });
   }
+
+  it("the CLI and the watcher name what they take from a module they load when they run", () => {
+    // Taken whole, a module's functions are called by a name the checks below never see. The command table alone
+    // loads modules whole: each command's, to call its run().
+    const whole = commandFiles()
+      .filter((rel) => rel !== "lib/cli/commands/index.js")
+      .flatMap((rel) => dynamicImportsIn(read(rel), rel).filter((i) => !i.names.length).map((i) => `${rel} loads ${i.from}`));
+    assert.deepEqual(whole, []);
+    assert.ok(dynamicImportsIn(read("lib/cli/commands/watch.js"), "lib/cli/commands/watch.js").some((i) => i.names.includes("runWatcher")), "the scan sees watch's own");
+  });
 
   for (const rel of commandFiles()) {
     it(`${rel} imports no T3 module and no T3 function`, () => {

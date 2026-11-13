@@ -86,7 +86,7 @@ async function settle(core) {
   }
 }
 
-function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, now, respond } = {}) {
+function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, now, respond, tracked = [{ bot: "CoreBot", threadId: "a" }] } = {}) {
   const posts = [];
   const logs = [];
   const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "gd-takeover-")), "takeover.json");
@@ -97,7 +97,7 @@ function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, n
     state: state ?? { createdAt: T0, threads: {} },
     baseline: false,
     persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
+    readTracked: () => tracked,
     readConfig: () => ({ bots: { CoreBot: ENTRY }, userName: "Alex" }),
     post: async (entry, payload) => {
       posts.push(payload);
@@ -269,6 +269,28 @@ describe("watcher: takeover", () => {
     await settle(core);
     assert.deepEqual(readTakeovers({ takeoverFile }).threads, {});
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("looks for a bot's sent log once in a pass, however many threads it has, and again on the next pass", async () => {
+    const asked = [];
+    let has = false;
+    const tracked = [{ bot: "CoreBot", threadId: "a" }, { bot: "CoreBot", threadId: "b" }, { bot: "GuideBot", threadId: "c" }, { bot: "CoreBot", threadId: "d" }];
+    const mine = userMsg("unknown", "2026-10-21T08:03:00.000Z");
+    const { core, takeoverFile } = setup({ projection: proj([LAUNCH, mine]), tracked, hasSentLog: (bot) => (asked.push(bot), has) });
+    const snapshot = (seq, o) => ({ snapshotSequence: seq, threads: tracked.map((t) => thread({ id: t.threadId, latestRunCompletedAt: "2026-10-21T06:00:00.000Z", ...o })) });
+    core.applyHttpSnapshot(snapshot(1));
+    // First sight of a thread only notes its latest message: nothing to tell apart yet.
+    await core.evaluate();
+    assert.deepEqual(asked, []);
+    await core.evaluate();
+    assert.deepEqual(asked, ["CoreBot", "GuideBot"]);
+    await core.evaluate();
+    assert.deepEqual(asked, ["CoreBot", "GuideBot", "CoreBot", "GuideBot"]);
+    // A sent log that appears is seen by the next pass: the user's message is then told from the bot's.
+    has = true;
+    core.applyHttpSnapshot(snapshot(2, { latestUserMessageAt: mine.updatedAt }));
+    await settle(core);
+    assert.deepEqual(Object.keys(readTakeovers({ takeoverFile }).threads).sort(), ["a", "b", "c", "d"]);
   });
 
   it("settling still ends tracking while taken over", async () => {

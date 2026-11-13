@@ -106,14 +106,15 @@ describe("batch run", () => {
   it("loads every step's command before the first step runs (a step may replace the install's files)", async () => {
     const order = [];
     const out = await run({ values: {}, flags: {} }, "batch", {
-      input: "sync --repo-path /Users/me/dev/myrepo\nsend --bot\nlaunch --bot b --title next\nsync --check\n",
+      input: "sync --repo-path /Users/me/dev/myrepo\nsend --bot\nsetup ui\nhelp send\nlaunch --bot b --title next\nsync --check\n",
       preloadCommands: async (names) => order.push(["preload", ...names]),
       runCommand: async (parsed) => {
         order.push(parsed.positional[0]);
         return { ok: true };
       },
     });
-    // The line that doesn't parse (--bot without a value) names no command to load; it fails on its own turn.
+    // A line that doesn't parse (--bot without a value), or that a batch refuses (setup, help), loads nothing; it
+    // fails on its own turn.
     assert.deepEqual(order, [["preload", "sync", "launch", "sync"], "sync"]);
     assert.equal(out.steps[1].result.ok, false);
     // The real one takes any names, known or not, and loads without running anything.

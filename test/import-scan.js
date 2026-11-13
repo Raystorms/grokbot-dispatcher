@@ -51,7 +51,8 @@ export function loadsIn(src, rel, { dynamic = true } = {}) {
 /**
  * The names a module takes from the modules it loads with `import("x")`, outside comments:
  * `const { a, b: c } = await import("x")` (a, b) and `(await import("x")).a` (a). `[{ from, names }]`, as
- * importsOf gives them for static imports; one taken whole (`const m = await import("x")`) has no names.
+ * importsOf gives them for static imports; one taken any other way (whole, as `const m = await import("x")`, or
+ * through `.then`) has no names, which the guards that go by name refuse (test/backends.test.js).
  */
 export function dynamicImportsIn(src, rel) {
   const re = /(?:\{([^{}]*)\}\s*=\s*)?(?:\(\s*)?(?:await\s+)?\bimport\s*\(\s*(["'`])([^"'`$]+)\2\s*\)(?:\s*\)\s*\.\s*(\w+))?/g;
@@ -59,6 +60,6 @@ export function dynamicImportsIn(src, rel) {
     .filter((m) => m[3].startsWith("."))
     .map((m) => ({
       from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[3])),
-      names: [...(m[1] ?? "").split(",").map((n) => n.trim().split(/\s*:\s*/)[0]), m[4] ?? ""].filter(Boolean),
+      names: [...(m[1] ?? "").split(",").map((n) => n.trim().split(/\s*[:=]\s*/)[0]), m[4] ?? ""].filter(Boolean),
     }));
 }

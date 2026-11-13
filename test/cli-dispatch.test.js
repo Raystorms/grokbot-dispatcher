@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandHelp } from "../lib/cli/help.js";
 import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
+import { NOT_IN_BATCH } from "../lib/cli/commands/batch.js";
 import { captureFailures } from "../lib/cli/output.js";
 import { cliEnv } from "./cli-env.js";
 import { loadsIn } from "./import-scan.js";
@@ -125,6 +126,27 @@ describe("CLI dispatch", () => {
       const loaded = [...loadedWith("lib/cli/commands/hook.js")];
       assert.deepEqual(loaded.filter(heavy), []);
       assert.ok(!loaded.includes("lib/state/thread-store.js"));
+    });
+
+    it("nothing a batch can run loads a module when it runs, so a batch has all its code before its first step", () => {
+      // preloadCommands loads each step's command module and, with it, what that imports; a module loaded later
+      // (after a step replaced the install's files) would be new code next to old.
+      const table = readFileSync(path.join(ROOT, "lib/cli/commands/index.js"), "utf8");
+      const fileOf = Object.fromEntries([...table.matchAll(/^\s*"?([a-z-]+)"?: \(\) => import\("\.\/([a-z-]+\.js)"\)/gm)].map((m) => [m[1], `lib/cli/commands/${m[2]}`]));
+      assert.deepEqual(Object.keys(fileOf), Object.keys(COMMAND_MODULES));
+      const loaded = new Set();
+      for (const [name, rel] of Object.entries(fileOf)) if (!NOT_IN_BATCH.has(name)) loadedWith(rel, loaded);
+      assert.ok(loaded.has("lib/backend/index.js") && loaded.has("lib/cli/run-command.js"));
+      // What preloadCommands loads itself: the command modules, the thread store and the supervisor.
+      const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js"]);
+      const late = [...loaded]
+        .filter((rel) => !PRELOADED.has(rel))
+        .flatMap((rel) => {
+          const src = readFileSync(path.join(ROOT, rel), "utf8");
+          const before = new Set(loadsIn(src, rel, { dynamic: false }));
+          return loadsIn(src, rel).filter((from) => !before.has(from)).map((from) => `${rel} loads ${from} when it runs`);
+        });
+      assert.deepEqual(late, []);
     });
 
     it("watch --status and --stop load the supervisor, not the watcher itself", () => {
