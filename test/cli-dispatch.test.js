@@ -10,7 +10,7 @@ import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands
 import { NOT_IN_BATCH } from "../lib/cli/commands/batch.js";
 import { captureFailures } from "../lib/cli/output.js";
 import { cliEnv } from "./cli-env.js";
-import { loadsIn } from "./import-scan.js";
+import { loadsIn, withoutComments } from "./import-scan.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 
@@ -137,15 +137,24 @@ describe("CLI dispatch", () => {
       const loaded = new Set();
       for (const [name, rel] of Object.entries(fileOf)) if (!NOT_IN_BATCH.has(name)) loadedWith(rel, loaded);
       assert.ok(loaded.has("lib/backend/index.js") && loaded.has("lib/cli/run-command.js"));
-      // What preloadCommands loads itself: the command modules, the thread store and the supervisor.
+      // What preloadCommands loads itself, each by a path written out: the command modules, the thread store and the
+      // supervisor. Those two bring their own imports, which are held to the same rule.
       const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js"]);
-      const late = [...loaded]
-        .filter((rel) => !PRELOADED.has(rel))
-        .flatMap((rel) => {
-          const src = readFileSync(path.join(ROOT, rel), "utf8");
-          const before = new Set(loadsIn(src, rel, { dynamic: false }));
-          return loadsIn(src, rel).filter((from) => !before.has(from)).map((from) => `${rel} loads ${from} when it runs`);
-        });
+      const own = loadsIn(readFileSync(path.join(ROOT, "lib/cli/run-command.js"), "utf8"), "lib/cli/run-command.js");
+      for (const rel of ["lib/state/thread-store.js", "lib/watcher/supervisor.js"]) {
+        assert.ok(own.includes(rel), rel);
+        loadedWith(rel, loaded);
+      }
+      const late = [...loaded].flatMap((rel) => {
+        const src = readFileSync(path.join(ROOT, rel), "utf8");
+        const code = withoutComments(src);
+        // A load the scan can't follow: import() of anything but a path written out, or a require.
+        const unseen = (code.match(/\bimport\s*\(/g) ?? []).length - (code.match(/\bimport\s*\(\s*(["'`])[^"'`$]+\1\s*\)/g) ?? []).length;
+        const found = unseen || /\bcreateRequire\b|\brequire\s*\(/.test(code) ? [`${rel} loads a module the check can't follow`] : [];
+        if (PRELOADED.has(rel)) return found;
+        const before = new Set(loadsIn(src, rel, { dynamic: false }));
+        return [...found, ...loadsIn(src, rel).filter((from) => !before.has(from)).map((from) => `${rel} loads ${from} when it runs`)];
+      });
       assert.deepEqual(late, []);
     });
 
