@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_STEPS, parseBatch, run, splitCommandLine } from "../lib/cli/commands/batch.js";
 import { fail } from "../lib/cli/output.js";
+import { preloadCommands } from "../lib/cli/run-command.js";
 import { BOT_ID } from "./fixtures.js";
 import { cliEnv } from "./cli-env.js";
 
@@ -100,6 +101,71 @@ describe("batch run", () => {
       [1, 1, "settle", { ok: true, settled: true }],
       [2, 2, "launch", { ok: true, threadId: "th_2" }],
     ]);
+  });
+
+  it("loads every step's command before the first step runs (a step may replace the install's files)", async () => {
+    const order = [];
+    const out = await run({ values: {}, flags: {} }, "batch", {
+      input: "sync --repo-path /Users/me/dev/myrepo\nsend --bot\nsetup ui\nhelp send\nlaunch --bot b --title next\nsync --check\n",
+      preloadCommands: async (names) => {
+        order.push(["preload", ...names]);
+        return {};
+      },
+      runCommand: async (parsed) => {
+        order.push(parsed.positional[0]);
+        return { ok: true };
+      },
+    });
+    // A line that doesn't parse (--bot without a value), or that a batch refuses (setup, help), loads nothing; it
+    // fails on its own turn.
+    assert.deepEqual(order, [["preload", "sync", "launch", "sync"], "sync"]);
+    assert.equal(out.steps[1].result.ok, false);
+  });
+
+  it("a step whose command couldn't be loaded up front fails on its turn and isn't loaded again", async () => {
+    const { runCommand, ran } = fakeRun({ sync: { ok: true }, store: { ok: true } });
+    const out = await run({ values: {}, flags: { "keep-going": true } }, "batch", {
+      input: "sync --check\nlaunch --bot b --title next\nstore --check\n",
+      preloadCommands: async () => ({ launch: new Error("Cannot find module launch.js") }),
+      runCommand,
+    });
+    assert.deepEqual(ran.map((r) => r.cmd), ["sync", "store"]);
+    assert.deepEqual(out.steps.map((s) => [s.command, s.result]), [
+      ["sync", { ok: true }],
+      ["launch", { ok: false, error: "Cannot find module launch.js" }],
+      ["store", { ok: true }],
+    ]);
+  });
+
+  it("preloadCommands loads each command once and only the steps those commands run, and names what couldn't be loaded", async () => {
+    const loaded = [];
+    const gone = new Error("Cannot find module");
+    const deps = {
+      modules: {
+        store: async () => loaded.push("store"),
+        gate: async () => {
+          throw gone;
+        },
+        send: async () => loaded.push("send"),
+        hook: async () => loaded.push("hook"),
+      },
+      loadEnsureThreadStore: async () => loaded.push("thread store"),
+      loadEnsureWatcherRunning: async () => loaded.push("supervisor"),
+    };
+    // Unknown names are skipped; no command here starts the watcher, so its supervisor isn't loaded.
+    assert.deepEqual(await preloadCommands(["store", "store", "nosuch", "gate"], deps), { gate: gone });
+    assert.deepEqual(loaded.sort(), ["store", "thread store"]);
+    loaded.length = 0;
+    assert.deepEqual(await preloadCommands(["hook"], deps), {});
+    assert.deepEqual(loaded, ["hook"]);
+    loaded.length = 0;
+    assert.deepEqual(await preloadCommands(["send", "store"], deps), {});
+    assert.deepEqual(loaded.sort(), ["send", "store", "supervisor", "thread store"]);
+    // A command is unloaded when a step around it is: the supervisor here, which store doesn't use.
+    const noSupervisor = { ...deps, loadEnsureWatcherRunning: async () => Promise.reject(gone) };
+    assert.deepEqual(await preloadCommands(["send", "store"], noSupervisor), { send: gone });
+    // The real modules load, without running anything.
+    assert.deepEqual(await preloadCommands(["store", "nosuch", "gate", "threads"]), {});
   });
 
   it("stops at the first failure, unless --keep-going", async () => {

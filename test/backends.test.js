@@ -26,6 +26,7 @@ import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
+import { dynamicImportsIn, loadsIn } from "./import-scan.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
@@ -425,12 +426,34 @@ describe("the t3 backend through the contract (fake T3)", () => {
 describe("commands and the watcher reach T3 only through the contract", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const read = (rel) => readFileSync(path.join(root, rel), "utf8");
-  /** `import { a, b as c } from "x"` -> [{ from, names }] (names as exported). */
-  const importsOf = (rel) =>
-    [...read(rel).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?"([^"]+)"/g)].map((m) => ({
+  /**
+   * `import { a, b as c } from "x"` -> [{ from, names }] (names as exported), and what the module takes from an
+   * `import("x")` (dynamicImportsIn: `const { a } = await import("x")`, `(await import("x")).a`).
+   */
+  const importsOf = (rel) => [
+    ...[...read(rel).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?"([^"]+)"/g)].map((m) => ({
       from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2])),
       names: (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean),
-    }));
+    })),
+    ...dynamicImportsIn(read(rel), rel),
+  ];
+
+  it("sees the names a module takes from a module it loads when it runs", () => {
+    const src = [
+      'const { a, b: c, f = 1 } = await import("../../backend/t3/x.js");',
+      'const d = (await import("../../backend/t3/y.js")).e;',
+      'const whole = await import("./z.js");',
+      '/** @param {import("node:net").Socket} s */',
+      '// const { hidden } = await import("../backend/t3/commented.js");',
+    ].join("\n");
+    assert.deepEqual(dynamicImportsIn(src, "lib/cli/commands/w.js"), [
+      { from: "lib/backend/t3/x.js", names: ["a", "b", "f"] },
+      { from: "lib/backend/t3/y.js", names: ["e"] },
+      { from: "lib/cli/commands/z.js", names: [] },
+    ]);
+    const lazy = importsOf("lib/cli/run-command.js");
+    assert.ok(lazy.some((i) => i.from === "lib/state/thread-store.js" && i.names.includes("ensureThreadStore")), "the scan sees run-command's own");
+  });
   /** The t3 backend's modules: T3's transport, session and T3-only operations, for lib/backend/t3/ alone to use. */
   const isT3 = (from) => from.startsWith("lib/backend/t3/");
   /**
@@ -548,6 +571,16 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     });
   }
 
+  it("the CLI and the watcher name what they take from a module they load when they run", () => {
+    // Taken whole, a module's functions are called by a name the checks below never see. The command table alone
+    // loads modules whole: each command's, to call its run().
+    const whole = commandFiles()
+      .filter((rel) => rel !== "lib/cli/commands/index.js")
+      .flatMap((rel) => dynamicImportsIn(read(rel), rel).filter((i) => !i.names.length).map((i) => `${rel} loads ${i.from}`));
+    assert.deepEqual(whole, []);
+    assert.ok(dynamicImportsIn(read("lib/cli/commands/watch.js"), "lib/cli/commands/watch.js").some((i) => i.names.includes("runWatcher")), "the scan sees watch's own");
+  });
+
   for (const rel of commandFiles()) {
     it(`${rel} imports no T3 module and no T3 function`, () => {
       const imports = importsOf(rel);
@@ -596,47 +629,6 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     });
   }
 
-  /** `src` with its comments taken out; strings and template literals are kept as they are. */
-  const withoutComments = (src) => {
-    let out = "";
-    let quote = null;
-    for (let i = 0; i < src.length; i++) {
-      const c = src[i];
-      if (quote) {
-        out += c;
-        if (c === "\\") {
-          out += src[++i] ?? "";
-          continue;
-        }
-        if (c === quote || (c === "\n" && quote !== "`")) quote = null;
-        continue;
-      }
-      if (c === "/" && src[i + 1] === "/") {
-        while (i < src.length && src[i] !== "\n") i++;
-        out += "\n";
-        continue;
-      }
-      if (c === "/" && src[i + 1] === "*") {
-        const end = src.indexOf("*/", i + 2);
-        i = end < 0 ? src.length : end + 1;
-        out += " ";
-        continue;
-      }
-      if (c === '"' || c === "'" || c === "`") quote = c;
-      out += c;
-    }
-    return out;
-  };
-  /**
-   * Every module a module loads by path: `import ... from`, `export ... from`, bare `import "x"` and
-   * dynamic `import("x")` (quoted or a plain template literal), outside comments, resolved against the
-   * module's folder (packages and node: builtins left out).
-   */
-  const loadsIn = (src, rel) =>
-    [...withoutComments(src).matchAll(/(?:\b(?:import|export)\b[^"'`;]*?\bfrom\s*|\bimport\s*\(?\s*)(["'`])([^"'`$]+)\1/g)]
-      .map((m) => m[2])
-      .filter((spec) => spec.startsWith("."))
-      .map((spec) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
   const loadsOf = (rel) => loadsIn(read(rel), rel);
   /** Every .js and .mjs file under bin, lib and scripts, as repo-relative paths. */
   const codeFiles = () => {
