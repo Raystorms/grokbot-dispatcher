@@ -1,5 +1,8 @@
 // `next`: settle a finished thread and launch the next one on its worktree and branch, in one call.
 import { describe, it } from "node:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import { OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { run as next } from "../lib/cli/commands/next.js";
@@ -38,6 +41,21 @@ function fakes({ launchError } = {}) {
 const values = (o = {}) => ({ bot: BOT, thread: THREAD_ID.slice(-12), title: "Next step", prompt: "Do the next step", ...o });
 
 describe("next", () => {
+  it("reads its prompt before settling anything: a prompt file that can't be used leaves the finished thread as it was (Codex review)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-next-prompt-"));
+    const file = path.join(dir, "p.txt");
+    writeFileSync(file, "-\n");
+    const f = fakes();
+    const v = values({ branch: "feature-2", "prompt-file": file });
+    delete v.prompt;
+    await assert.rejects(next({ values: v, flags: {}, lists: {} }, "next", f.deps), (e) => e.code === "prompt-empty");
+    assert.deepEqual(f.order, [], "nothing settled, nothing launched");
+    writeFileSync(file, "Line one\nLine two\n");
+    await next({ values: v, flags: {}, lists: {} }, "next", f.deps);
+    assert.equal(f.launches[0].values.prompt, "Line one\nLine two", "launch gets the text, not the file");
+    assert.equal(Object.hasOwn(f.launches[0].values, "prompt-file"), false);
+  });
+
   it("launches on the finished thread's worktree, branch, project, instance and model, then settles it", async () => {
     const f = fakes();
     const out = await next({ values: values(), flags: {}, lists: {} }, "next", f.deps);

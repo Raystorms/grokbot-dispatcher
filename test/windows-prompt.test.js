@@ -171,6 +171,21 @@ describe("--prompt - (stdin) and --prompt-file", () => {
     assert.throws(() => readPromptForCommand({ "prompt-file": file("ansi.txt", Buffer.from([0x63, 0x61, 0x66, 0xe9])) }, "launch"), (e) => e.code === "prompt-not-utf8");
     assert.equal(decodePrompt(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("ab", "utf16le").swap16()]), "x"), "ab");
   });
+
+  it("refuses UTF-16 cut mid-character rather than reading it with a replacement character (Codex review)", () => {
+    assert.throws(() => decodePrompt(Buffer.from([0xff, 0xfe, 0x41]), "p.txt"), (e) => e.code === "prompt-not-utf8");
+    assert.throws(() => decodePrompt(Buffer.from([0xff, 0xfe, 0x00, 0xd8]), "p.txt"), (e) => e.code === "prompt-not-utf8", "a lone surrogate");
+  });
+
+  it("refuses a prompt that is just \"-\" from stdin or a file, so it is never taken for --prompt - again (Codex review)", () => {
+    assert.throws(() => readStdinPrompt(stdinOf("-\r\n")), (e) => e.code === "prompt-empty");
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-prompt-dash-"));
+    const p = path.join(dir, "p.txt");
+    writeFileSync(p, " -\n");
+    assert.throws(() => readPromptForCommand({ "prompt-file": p }, "next"), (e) => e.code === "prompt-empty");
+    writeFileSync(p, "");
+    assert.throws(() => readPromptForCommand({ "prompt-file": p }, "launch"), (e) => e.code === "prompt-empty");
+  });
 });
 
 describe("a prompt that may have been cut without a trace", () => {
