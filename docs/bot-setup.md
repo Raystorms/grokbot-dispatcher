@@ -107,7 +107,7 @@ git clone https://github.com/Raystorms/grokbot-dispatcher.git <install-path>
 
 From now on, run the CLI like this:
 
-- **Windows:** `cd <install-path>; .\grokbot-dispatcher.cmd <command> ...`
+- **Windows:** `cd <install-path>; .\grokbot-dispatcher.cmd <command> ...`. A prompt with more than one line never goes inline there (cmd.exe cuts it at the first line break, and the CLI refuses it with `args-cut-by-cmd`): pipe it in with `--prompt -` after setting `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`, or use `--prompt-file <path>` (see [Multi-line prompts on Windows](reference.md#windows-multi-line-prompts)).
 - **macOS / Linux:** `<install-path>/bin/grokbot-dispatcher.mjs <command> ...`
 
 The rest of this file writes `grokbot-dispatcher <command>` for short. Every command prints one JSON object; `"ok": true` means it worked, otherwise `error` says why.
