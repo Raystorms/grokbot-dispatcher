@@ -29,7 +29,7 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
    cd C:\Users\me\grokbot-dispatcher
    ```
 
-   From the clone, run `.\grokbot-dispatcher.cmd` (or `.\grokbot-dispatcher.ps1`) on Windows and `./bin/grokbot-dispatcher.mjs` on macOS or Linux. Or run `npm link` there once, on any OS, to put `grokbot-dispatcher` on your `PATH`; the examples here use that name.
+   From the clone, run `.\grokbot-dispatcher.cmd` (or `.\grokbot-dispatcher.ps1`) on Windows and `./bin/grokbot-dispatcher.mjs` on macOS or Linux. On Windows, a prompt of several lines goes in on stdin (`--prompt -`) or in a file (`--prompt-file`), not inline through the `.cmd`, which would cut it at its first line (it refuses, `args-cut-by-cmd`); the `.ps1` passes it whole. See [Multi-line prompts on Windows](reference.md#windows-multi-line-prompts). Or run `npm link` there once, on any OS, to put `grokbot-dispatcher` on your `PATH`; the examples here use that name.
 
 2. Set up the shared T3 API key (once; all bots reuse it). Only needed for the T3 Code backend:
 

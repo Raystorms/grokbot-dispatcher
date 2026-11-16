@@ -139,6 +139,30 @@ describe("wake hints: readNeeded and next", () => {
     assert.equal(withHints(stale).next, "completed: review the result");
     assert.equal(sent({ status: "question-pending" }).next, "question: answer");
   });
+
+  it("starts a wake that carries pooled wakes with every thread it covers, and drops the list once none is carried", () => {
+    const own = { threadId: "th_b", title: "Part B", status: "completed", result: result({ lastMessage: { text: "B done" } }) };
+    const pooled = [
+      { threadId: "th_a", title: "Part A", status: "failed", result: result({ error: "boom" }) },
+      { threadId: "th_c", title: "Part C", status: "question-pending", question: { questions: [{ question: "Which?" }] } },
+    ];
+    const wake = toWake({ ...own, pooled }).payload;
+    assert.deepEqual(Object.keys(wake).slice(0, 2), ["threads", "next"], "the list and what to do with it come first");
+    assert.equal(wake.next, "This wake covers 3 threads: report each one (see threads). This thread: completed: review the result");
+    assert.deepEqual(wake.threads, [
+      { threadId: "th_b", title: "Part B", status: "completed", next: "completed: review the result" },
+      { threadId: "th_a", title: "Part A", status: "failed", next: "failed: inspect" },
+      { threadId: "th_c", title: "Part C", status: "question-pending", next: "question: answer" },
+    ]);
+    assert.deepEqual(wake.pooled.map((p) => p.threadId), ["th_a", "th_c"], "pooled is unchanged, each whole with its hints");
+    assert.equal(wake.pooled[1].next, "question: answer");
+    // A re-send carries no pooled wakes (the record drops them): the stale list goes too.
+    const { pooled: _p, ...resent } = wake;
+    const again = withHints(resent);
+    assert.equal(again.threads, undefined);
+    assert.equal(again.next, "completed: review the result");
+    assert.equal(withHints(own).threads, undefined, "a wake about one thread has no list");
+  });
 });
 
 describe("wake hints: the result and request blocks", () => {

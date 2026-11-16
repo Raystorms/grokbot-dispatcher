@@ -17,13 +17,17 @@ Worker agents (T3 Code threads, Claude Code background sessions or Codex threads
 ```powershell
 # Windows
 cd <install-path>; .\grokbot-dispatcher.cmd <command> ...
+# Multi-line prompt: pipe it in, never inline
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false); @'
+<prompt lines>
+'@ | .\grokbot-dispatcher.cmd launch ... --prompt -
 ```
 ```sh
 # macOS / Linux (or `grokbot-dispatcher <command>` when it is on PATH)
 <install-path>/bin/grokbot-dispatcher.mjs <command> ...
 ```
 
-Run every command yourself, in the same turn, as one Shell call (write the prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
+Run every command yourself, in the same turn, as one Shell call (prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
 
 Several actions at once (settle plus launch, send plus compact): one `batch` call, one command per line on stdin or `--file <path>`, written as after `grokbot-dispatcher` (or a JSON array of its words, for text with quotes or newlines). Each line keeps its own `--bot <agent id>` and checks. It prints each step's `result` in order and stops at the first failure (the rest are `skipped`) unless `--keep-going`. Several launches: one `batch`, each `launch ... --prompt <<P1` followed by the prompt's lines and a line `P1` (a word other than the shell's here-doc's).
 
@@ -39,7 +43,7 @@ A thread `<id>` is the full id or the start of its own id (after the last `:`, a
 
 The default is T3 Code. `GROKBOT_DISPATCHER_BACKEND=claude` (Claude Code background sessions) or `=codex` picks another, only on commands that don't yet know a thread (`launch`, `auth`, `projects`, `worktree`, `usage`); later commands find it by thread id. The user chooses. Every session is visible to the user, who can watch and take it over with that backend's own tools.
 
-`sessions --bot <agent id>` lists every thread you're running with its status and the `open` command to watch it (`claude attach <id>`, `cd <worktree> && codex resume --remote unix:// <id>`; T3: find it by title in the app). `setup ui --open` opens the user's setup page (Active and Settled Sessions, search, Copy thread ID): point the user there when they ask what you're running or how to watch or join one.
+`sessions --bot <agent id>` lists every thread you're running with its status and the `open` command to watch it (`claude attach <id>`, `cd <worktree> && codex resume --remote unix:// <id>`; T3: find it by title in the app). `setup ui --open` opens the user's setup page: point the user there when they ask what you're running or how to watch or join one.
 
 ## One-time setup
 
@@ -60,7 +64,7 @@ Once per bot; the full steps are in `<install-path>/docs/bot-setup.md`.
 - A pull request, also a fork's: `--worktree --pr <n>` bases the worktree on its head (branch `pr-<n>` unless `--branch`); never `--base <sha>` for it. When a checkout's `origin` is a fork lagging its source, ask the user once whether to set `project upstream --path <repo path> --upstream <remote or owner/name>`: new worktrees then start from that repository's default branch and `--pr` fetches from it.
 - `--local` works in the project folder; never run parallel threads in one checkout. If a local `--branch` refuses (uncommitted changes, an active turn), stop and ask the user.
 - `--wait` is only for jobs under a minute (default timeout 600 s). Otherwise launch and end your turn, and **don't poll** (no loops, no repeated `read`): the watcher wakes you.
-- Runtime: leave the default. Never pass `--allow-full-access` unless the user explicitly asks.
+- Runtime: leave the default; `--allow-full-access` only when the user explicitly asks.
 - Threads whose next step needs **all** of them done (parallel parts of one change, a fix and its review) get the same `--group <name>`: the last member's wake carries every result. Don't group independent threads. `group --bot <agent id> --thread <id> --name <name>` adds a launched thread; `--off` removes it.
 - Claude Code and Codex: give the user the `session.open` command `launch` prints. Claude: `workspace-not-trusted` on a first launch into a repo means the user runs `claude` once there and trusts the folder. Codex is not available on Windows.
 - Files from the user: `--attach <path or https:// URL>` on `launch` or `send` (repeatable; a path on the user's computer, or a public https link the tool downloads itself; images up to 10 MiB, other files 50 MiB, 100 files per message).
@@ -73,7 +77,7 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 ## Reading
 
-`read <id> --bot <agent id>` returns the messages since your last read, plus `state` and what is waiting; `--last <n>`, `--all` or `--steps` only when needed. `--role assistant` (or `--assistant-only`) returns only the agent's replies and makes `--last <n>` count them (`--last 1 --assistant-only` is its latest reply); what a role hides still counts as read. `--settle` settles the thread right after reading it (output: the read plus `settle`, whose `ok: false` means it was refused while the read stands): use it on a finished thread with no PR. It works on any thread and changes nothing. Avoid `thread <id>` (about 170 KB). `threads --bot <agent id>` lists your threads with a `progress` line for each busy one: use it for "how far along is it?" instead of a `read` per thread. `store --search <text>` finds a thread, Active or Settled (filters `--state active|settled`, `--branch`, `--pr <number>`, `--id <prefix>`, `--title`); `store --check` counts them. `notify wake --bot <agent id> --policy all` wakes you for every turn end (`--settle`, `--pool`, `--resend`, `--reset` adjust it; the default is `act`, which sends wakes of your threads within the pool window, 30 s unless `settings.json` sets `wakePoolSeconds`, as one wake).
+`read <id> --bot <agent id>` returns the messages since your last read, plus `state` and what is waiting; `--last <n>`, `--all` or `--steps` only when needed. `--role assistant` (or `--assistant-only`) returns only the agent's replies and makes `--last <n>` count them (`--last 1 --assistant-only` is its latest reply); what a role hides still counts as read. `--settle` settles the thread right after reading it (output: the read plus `settle`, whose `ok: false` means it was refused while the read stands): use it on a finished thread with no PR. It works on any thread and changes nothing. Avoid `thread <id>` (about 170 KB). `threads --bot <agent id>` lists your threads with a `progress` line for each busy one: use it for "how far along is it?" instead of a `read` per thread. `store --search <text>` finds a thread, Active or Settled (filters `--state active|settled`, `--branch`, `--pr <number>`, `--id <prefix>`, `--title`); `notify wake --bot <agent id> --policy all` wakes you for every turn end (`--settle`, `--pool`, `--resend`, `--reset` adjust it; the default, `act`, sends your wakes within 30 s, or `settings.json`'s `wakePoolSeconds`, as one).
 
 ## Follow-ups
 
@@ -110,7 +114,6 @@ When a thread's context is too long, its direction changed, or it should continu
 Threads never merge their own PR (`merge` refuses inside a dispatched thread with `merge-in-thread`); the lead bot does. Whether you merge only after the user's OK or may merge yourself on a given repo is the user's rule: ask if you don't know it, default to asking.
 
 For the go-ahead or a failure's logs, `pr-status --pr <n> --repo-path <repo path> --bot <agent id>` gives the checks (required or not), each failure's log excerpt and whether it also fails on the base (`onBase.hint`), mergeability, and the thread by full id (`headMatches` false: the PR and the thread's branch differ). Don't run `gh` yourself. Report and ask for the go, then `merge` or `merge-when-green`.
-
 
 - `gate --pr <n> [--repo-path <repo path>] [--test-timeout <min>]` is read only: the PR head is pushed and checked out with the base's latest, the tree is clean, the privacy scan and full test run pass, no test process is left behind, and GitHub says it is mergeable. A thread can run it on its own PR before saying it is done. A branch pushed under another name still passes when its head commit is the PR's. A failure is `gate-failed`.
 - `merge --bot <agent id> --pr <n> [--method merge|squash|rebase] [--repo-path <repo path>] [--sync <checkout>]... [--restart-watcher] [--test-timeout <min>]` runs the gate (refusing on any failure), merges exactly the gated head (`--method`; left out, the user's setting, else a merge commit; `merge-method-not-allowed` names the allowed ones: tell the user, or pass one if they said so), settles the owning thread (its worktree is kept) and fast-forwards each `--sync` checkout. `--restart-watcher` only when the PR changed grokbot-dispatcher itself. Report the `summary`, `mergeCommit` and the gate's test counts.

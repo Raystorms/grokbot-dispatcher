@@ -51,6 +51,7 @@ describe("failure codes", () => {
   it("KNOWN_ERROR_CODES lists the codes callers may branch on", () => {
     assert.deepEqual([...KNOWN_ERROR_CODES].sort(), [
       "already-answered",
+      "args-cut-by-cmd",
       "auth-renew-failed",
       "auth-required",
       "bad-base",
@@ -81,6 +82,8 @@ describe("failure codes", () => {
       "not-limited",
       "pr-not-found",
       "pr-not-open",
+      "prompt-empty",
+      "prompt-not-utf8",
       "session-archived",
       "session-busy",
       "session-in-use",
