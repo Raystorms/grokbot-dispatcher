@@ -117,9 +117,18 @@ describe("wake pool", () => {
     assert.deepEqual(wake.pooled.map((p) => [p.threadId, p.status, p.runId]), [["th_a", "completed", run("th_a", 1)]]);
     assert.match(wake.pooled[0].result.lastMessage.text, /Done with th_a/);
     assert.equal(withHints(wake).readNeeded, false, "everything the bot needs for both threads is in the wake");
-    assert.match(withHints(wake).next, /\+1 pooled/);
+    const hinted = withHints(wake);
+    assert.equal(hinted.next, "This wake covers 2 threads: report each one (see threads). This thread: completed: review the result");
+    assert.equal(Object.keys(hinted)[0], "threads", "the list of threads comes first");
+    assert.deepEqual(hinted.threads, [
+      { threadId: "th_b", title: "Part th_b", status: "completed", next: "completed: review the result" },
+      { threadId: "th_a", title: "Part th_a", status: "completed", next: "completed: review the result" },
+    ]);
     assert.equal(s.state.threads.th_a.outcome, "pool-released");
     assert.equal(s.state.threads.th_b.payload.pooled, undefined, "the state file keeps no pooled ends: a re-send is about B alone");
+    // Read straight from the state: the carried ids are an audit field of the record, which no reader exposes.
+    assert.deepEqual(s.state.threads.th_b.pooledThreadIds, ["th_a"], "the sent record keeps the ids of what it carried");
+    assert.equal(s.state.threads.th_b.payload.threads, undefined, "and no list of them in the payload a re-send reads");
     // Nothing more, however long they sit (A is told: no unwoken stall either).
     await s.show(4000, done("th_a", 1, 10), done("th_b", 1, 30));
     assert.equal(s.posts.length, 1);
@@ -179,7 +188,15 @@ describe("wake pool", () => {
     const hinted = withHints(wake);
     assert.equal(hinted.readNeeded, false);
     assert.deepEqual(hinted.pooled.map((p) => [p.readNeeded, p.next]), [[false, "completed: review the result"], [false, "question: answer"]]);
-    assert.match(hinted.next, /\+2 pooled/);
+    assert.match(hinted.next, /^This wake covers 3 threads: report each one/);
+    assert.deepEqual(hinted.threads.map((t) => [t.threadId, t.status, t.next]), [
+      ["th_b", "completed", "completed: review the result"],
+      ["th_a", "completed", "completed: review the result"],
+      ["th_c", "question-pending", "question: answer"],
+    ]);
+    assert.equal(JSON.stringify(hinted).match(/Which database\?/g).length, 1, "the list carries no copy of what a pooled entry holds");
+    // An audit field of the record (see the first test).
+    assert.deepEqual(s.state.threads.th_b.pooledThreadIds, ["th_a", "th_c"]);
     assert.equal(s.state.threads.th_c.outcome, "pool-released");
     await s.show(300, asking);
     assert.equal(s.posts.length, 1, "never sent again while it waits");
