@@ -423,6 +423,28 @@ describe("openbot size limit (64 KiB)", () => {
     assert.deepEqual(buildBody(wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(30_000) } }], group: { name: "g", members: [member(30_000)] }, result: { text: big(30_000) } })).omitted, ["pooled"]);
   });
 
+  it("what marking a cut adds is counted: a step that only just covers the excess is not taken for enough", () => {
+    // Over by 100 bytes; cutting the carried wake saves a little more than that, but not once `omitted` and the read
+    // hints are added, so the result (which does fix it) goes alone and the carried wake is left whole.
+    const pooled = [{ threadId: "th_2", status: "completed", at: AT, result: { text: big(120) } }];
+    const sized = (pad) => wakeOf({ pooled, result: { text: big(3_000) }, extra: big(pad) });
+    const bytesOf = (w) => Buffer.byteLength(JSON.stringify({ type: openbotEventType(1), occurredAt: AT, data: w.payload }));
+    const wake = sized(MAX_BODY_BYTES + 100 - bytesOf(sized(0)));
+    assert.equal(bytesOf(wake), MAX_BODY_BYTES + 100);
+    const built = buildBody(wake);
+    assert.deepEqual(built.omitted, ["result"]);
+    assert.equal(sentData(built).pooled[0].result.text.length, 120);
+  });
+
+  it("a block kept whole in the last resorts is not named in omitted", () => {
+    const members = [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", at: AT }, { threadId: "th_3", title: "API", state: "working" }];
+    const built = buildBody(wakeOf({ group: { name: "g", complete: false, members }, question: { q: big(70_000) } }));
+    const data = sentData(built);
+    assert.ok(built.omitted.includes("question"));
+    assert.equal(built.omitted.includes("group"), false, JSON.stringify(built.omitted));
+    assert.deepEqual(data.group, { name: "g", complete: false, members });
+  });
+
   it("a carried block is judged by what cutting it saves, not by its size: carried wakes with small results are left whole", () => {
     // The pooled block is big (its own small blocks) but its results are small, so cutting it would not fix the excess.
     const pooled = Array.from({ length: 4 }, (_, i) => ({ threadId: `th_p${i}`, status: "completed", question: { q: big(2_500) }, result: { text: "small" } }));
@@ -454,17 +476,24 @@ describe("openbot size limit (64 KiB)", () => {
     assert.ok(built.body.length <= MAX_BODY_BYTES);
     assert.ok(data.threads.length > 0 && data.threadsCut > 0);
     assert.equal(data.threads.length + data.threadsCut, 1501);
+    // The most that fit, not the first halving that does (1501 halved twice is 375).
+    assert.ok(data.threads.length > 400, `${data.threads.length} lines`);
+    assert.ok(MAX_BODY_BYTES - built.body.length < 200, `${MAX_BODY_BYTES - built.body.length} bytes to spare`);
     assert.equal(data.readNeeded, true);
   });
 
   it("other threads' wakes are cut to their routing fields, not lost: the bot still learns which ended and how", () => {
     const pooled = [{ threadId: "th_2", title: "Docs", status: "failed", reason: "run-ended", at: AT, next: "failed: read", result: { text: big(40_000) } }, { threadId: "th_3", status: "completed", at: AT, question: { questions: [{ question: "Which?" }] }, result: { text: big(40_000) } }];
-    const data = sentData(buildBody(wakeOf({ pooled, result: { text: "main" } })));
+    const wake = wakeOf({ pooled, result: { text: "main" } });
+    const data = sentData(buildBody(wake));
     assert.deepEqual(data.omitted, ["pooled"]);
     assert.deepEqual(data.pooled.map((e) => [e.threadId, e.status]), [["th_2", "failed"], ["th_3", "completed"]]);
     assert.equal(data.pooled[0].title, "Docs");
     assert.deepEqual(data.pooled[1].question, { questions: [{ question: "Which?" }] }, "a small question stays");
-    assert.ok(data.pooled.every((e) => !("result" in e) && e.readNeeded === true && e.readReason === READ_REASONS.trimmed));
+    assert.ok(data.pooled.every((e) => !("result" in e) && e.readNeeded === true));
+    // A carried wake that already needed a read keeps its own reason; one that did not says it was trimmed.
+    assert.deepEqual(data.pooled.map((e) => e.readReason), wake.payload.pooled.map((e) => (e.readNeeded ? e.readReason : READ_REASONS.trimmed)));
+    assert.ok(data.pooled.some((e) => e.readReason !== READ_REASONS.trimmed), "this case has a reason of its own to keep");
     assert.equal(data.result.text, "main", "this thread's own result stays");
   });
 

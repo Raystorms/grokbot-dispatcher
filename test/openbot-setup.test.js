@@ -354,6 +354,19 @@ describe("setup page script with the connector choice", () => {
     assert.equal(page.el("test").disabled, false);
   });
 
+  it("a new bot typed with the id of a listed OpenBot bot opens on OpenBot, not the default", async () => {
+    const page = fakePage({ mode: "status", answer: (url) => (url === "/api/status" ? { ok: true, status: { watcher: {}, backends: [], bots: [{ bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true }] } } : { ok: true, threads: [], counts: { active: 0, settled: 0 }, facets: {}, total: 0 }) });
+    const select = page.el("connector");
+    select.options = OPTIONS;
+    select.selectedIndex = 0;
+    runPage(page);
+    await page.settle();
+    page.el("new-bot-id").value = BOT_ID.toUpperCase();
+    page.el("new-bot-name").value = "CoreBot";
+    page.el("new-bot-setup").fire("click");
+    assert.equal(select.options[select.selectedIndex].value, "openbot");
+  });
+
   it("a Config tab bot is opened on the connector it has", async () => {
     const page = fakePage({ mode: "status", answer: (url) => (url === "/api/status" ? { ok: true, status: { watcher: {}, backends: [], bots: [{ bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true }] } } : { ok: true, threads: [], counts: { active: 0, settled: 0 }, facets: {}, total: 0 }) });
     const select = page.el("connector");
@@ -487,6 +500,16 @@ describe("notify set --connector (the real CLI, secret piped in)", () => {
     assert.equal(grok.json.connector, "grokbot");
     assert.deepEqual(findBotConfig(readNotifyConfig({ configFile }), BOT_ID), { type: "grokbot", url: WEBHOOK_URL, key: "topsecret", header: "X-Key" });
     for (const out of [again, grok]) assert.ok(!(out.stdout + out.stderr).includes(SECRET_BODY));
+  });
+
+  it("a new key for a Grok Bot bot keeps the header it was set up with, as the setup page does", () => {
+    const home = homeDir();
+    const configFile = path.join(home, ".grokbot-dispatcher", "notify.json");
+    assert.equal(cli(home, ["notify", "set", "--bot", BOT_ID, "--header", "X-Key"], `${WEBHOOK_URL}\nX-Key: first\n`).json.ok, true);
+    const again = cli(home, ["notify", "set", "--bot", BOT_ID], `${WEBHOOK_URL}\nsecond\n`);
+    assert.equal(again.json.ok, true, again.stderr);
+    assert.equal(again.json.header, "X-Key");
+    assert.deepEqual(findBotConfig(readNotifyConfig({ configFile }), BOT_ID), { type: "grokbot", url: WEBHOOK_URL, key: "second", header: "X-Key" });
   });
 
   it("refuses the secret as an argument, an unknown connector and a header with openbot, before reading anything", () => {
