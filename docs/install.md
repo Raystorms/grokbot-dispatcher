@@ -69,7 +69,7 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
 
 ## Connect an OpenBot agent (instead of a Grok Bot)
 
-The watcher can wake an [OpenBot](https://github.com/nightly-labs/openbot) agent through a webhook routine. The wake is delivered as a signed event, so there is a signing secret instead of an Authorization header. Grok Bot setups are unaffected: a bot with no `type` in its entry still works exactly as before.
+The watcher can wake an OpenBot agent through a webhook routine. The wake is delivered as a signed event, so there is a signing secret instead of an Authorization header. Grok Bot setups are unaffected: a bot with no `type` in its entry still works exactly as before.
 
 1. In OpenBot, create a routine on the agent with a **Webhook** trigger. Its URL is shown on the routine's card; its signing secret (`whsec_…`) is made when you generate it and shown **once**. Replacing a secret in OpenBot stops the old one at once, so if one is lost or leaked, generate a new one and repeat step 3. Optional: filter the routine on event type `grokbot-dispatcher.wake.v1`, or on a payload field such as `/status`.
 2. Pick the bot ID: a UUID that stays the same for this agent (the agent's own, if it has one). It is the name the tool keeps the agent's threads under and it is `data.bot` in every wake.

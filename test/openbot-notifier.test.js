@@ -418,6 +418,23 @@ describe("openbot size limit (64 KiB)", () => {
     assert.equal(data.result.text, "main", "this thread's own result stays");
   });
 
+  it("a pooled wake's threads list stays first, whole when other blocks are cut and cut down only in the last resorts", () => {
+    const pooled = [{ threadId: "th_2", title: "Docs", status: "failed", at: AT, result: { text: big(40_000) } }];
+    const trimmed = sentData(buildBody(wakeOf({ pooled, result: { text: big(30_000) } })));
+    assert.equal(Object.keys(trimmed)[0], "threads");
+    assert.deepEqual(trimmed.threads.map((t) => t.threadId), ["th_1", "th_2"]);
+    assert.ok(!trimmed.omitted.includes("threads"));
+    // Every block too big to keep: the routing level keeps the threads list, its own line first.
+    const huge = big(70_000);
+    const built = buildBody(wakeOf({ pooled, title: huge, question: { q: huge }, result: { text: huge } }));
+    const data = sentData(built);
+    assert.ok(built.body.length <= MAX_BODY_BYTES);
+    assert.equal(Object.keys(data)[0], "threads");
+    assert.deepEqual(data.threads.map((t) => [t.threadId, t.status]), [["th_1", "completed"], ["th_2", "failed"]]);
+    assert.ok(data.threads.every((t) => (t.title ?? "").length <= 500));
+    assert.match(data.next, /covers 2 threads/);
+  });
+
   it("group members lose their results, not their place", () => {
     const members = [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", result: { text: big(70_000) } }, { threadId: "th_3", state: "working" }];
     const data = sentData(buildBody(wakeOf({ group: { name: "g", complete: false, members } })));
@@ -490,7 +507,7 @@ describe("openbot size limit (64 KiB)", () => {
   it("the minimal form fits however much is thrown at it: multi-byte text, control characters that grow six-fold, every field huge", () => {
     const worst = { multibyte: "é😀日".repeat(30_000), control: "\u0001\"\\".repeat(30_000) };
     for (const [kind, text] of Object.entries(worst)) {
-      const payload = { bot: text, threadId: text, title: text, projectId: text, status: text, reason: text, at: text, resend: 3, final: true, capWake: 2, next: text, question: { q: text }, approval: { d: text }, merge: { m: text }, auth: { a: text }, result: { text }, pooled: Array.from({ length: 200 }, () => ({ threadId: text, status: text, at: text, next: text })) };
+      const payload = { bot: text, threadId: text, title: text, projectId: text, status: text, reason: text, at: text, resend: 3, final: true, capWake: 2, next: text, question: { q: text }, approval: { d: text }, merge: { m: text }, auth: { a: text }, result: { text }, pooled: Array.from({ length: 200 }, () => ({ threadId: text, status: text, at: text, next: text })), threads: Array.from({ length: 201 }, () => ({ threadId: text, title: text, status: text, next: text })) };
       const built = buildBody({ version: 1, payload });
       assert.ok(built.body.length <= MAX_BODY_BYTES, `${kind}: ${built.body.length} bytes`);
       const data = sentData(built);
