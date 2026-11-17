@@ -51,6 +51,8 @@ const USAGE_ERRORS = {
   unsettle: "unsettle requires --bot <id> and --thread <id>",
   archive: "archive requires --bot <id> and --thread <id>",
   unarchive: "unarchive requires --bot <id> and --thread <id>",
+  snooze: "snooze requires --bot <id> and --thread <id>",
+  unsnooze: "unsnooze requires --bot <id> and --thread <id>",
   rename: "rename requires --bot <id> and --thread <id>",
   fork: "fork requires --bot <id> and --thread <id>",
   "auto-resume": "auto-resume requires --bot <id> and --thread <id>",
@@ -89,7 +91,7 @@ describe("CLI dispatch", () => {
 
   it("a name that shares a module is run as itself, and a command gets the deps it is called with", async () => {
     // Refused before anything is read or sent: the refusal names the command the module was told it is.
-    for (const name of ["settle", "unsettle", "archive", "unarchive", "takeover", "handback"]) {
+    for (const name of ["settle", "unsettle", "archive", "unarchive", "snooze", "unsnooze", "takeover", "handback"]) {
       const parsed = { positional: [name], values: {}, flags: {}, lists: {} };
       await assert.rejects(captureFailures(() => COMMANDS[name](parsed, name)), (e) => e.message.startsWith(`${name} requires --bot`), name);
     }

@@ -7,6 +7,7 @@ import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { parseGroupName, resolveGroupHoldMs, DEFAULT_GROUP_HOLD_MS } from "../lib/wake/group.js";
 import { withHints } from "../lib/wake/hints.js";
+import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -113,6 +114,13 @@ describe("wake groups: names and the cap", () => {
 });
 
 describe("wake groups: holding and carrying", () => {
+  it("a member snoozed while it works doesn't hold the others: their wakes go out as if it had left", async () => {
+    const s = setup();
+    await s.start(running("th_a"), { ...running("th_b"), snoozedUntil: SNOOZE_INDEFINITE_UNTIL });
+    await s.show(1, completed("th_a", 1, 1));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status]), [["th_a", "completed"]]);
+  });
+
   it("the first member to finish waits; the last one's wake carries it, with its result, and it is never sent again", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"));

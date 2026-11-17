@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { withHints } from "../lib/wake/hints.js";
+import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 
 const SEC = 1000;
 const T0 = "2026-10-23T09:00:00.000Z";
@@ -101,6 +102,38 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
 }
 
 describe("wake pool", () => {
+  it("no wake is pooled to wait for a snoozed thread's end, which never goes out while it is snoozed", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10, { snoozedUntil: SNOOZE_INDEFINITE_UNTIL }));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(76); // B is due (45 s after its end); A's end is held, not due.
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.length ?? 0]), [["th_b", 0]], "B goes out on time, alone");
+    assert.equal(s.state.threads.th_a.outcome, "paused");
+  });
+
+  it("a pool-held end of a thread snoozed meanwhile is never carried, and not replayed after unsnooze", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(55); // A is pool-held, waiting for B.
+    assert.equal(s.state.threads.th_a.outcome, "pool-held");
+    await s.show(60, done("th_a", 1, 10, { snoozedUntil: SNOOZE_INDEFINITE_UNTIL }));
+    assert.equal(s.state.threads.th_a.outcome, "paused", "recorded as seen");
+    await s.show(76);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.length ?? 0]), [["th_b", 0]], "B goes out alone");
+    await s.show(200, done("th_a", 1, 10));
+    await s.show(400);
+    assert.deepEqual(s.posts.map((p) => p.threadId), ["th_b"], "A's end is not replayed after unsnooze");
+    // A's next wake after unsnooze lists the end held when the snooze landed, so the bot still hears of it.
+    await s.show(500, done("th_a", 2, 500));
+    await s.show(600);
+    const next = s.posts.find((p) => p.threadId === "th_a");
+    assert.ok(next, "A's next end wakes as usual");
+    assert.ok(JSON.stringify(next).includes(run("th_a", 1)), "and carries the end held at the snooze");
+  });
+
   it("two threads ending 20 s apart: one wake, carrying the first one's whole result, never sent again", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));

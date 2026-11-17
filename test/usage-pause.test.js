@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 // The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
@@ -423,6 +424,31 @@ describe("low-usage pause: the watcher", () => {
     const t = setup({ takeovers: { a: { bot: "CoreBot", state: "taken-over" } } });
     await t.show(running("run_1"));
     assert.equal(t.dispatched.length, 0);
+  });
+
+  it("a snooze ends a pause under way: nothing more is sent into the thread, before or after unsnooze", async () => {
+    const snoozed = { snoozedUntil: SNOOZE_INDEFINITE_UNTIL };
+    const t = setup();
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    await t.show({ ...running("run_1"), ...snoozed });
+    assert.equal(t.state.pauses.a, undefined);
+    assert.ok(t.logs.some((l) => l.event === "pause-dropped" && l.reason === "snoozed"));
+    const endMs = t.now();
+    await t.show({ ...ended("run_1", "completed", endMs), ...snoozed });
+    assert.equal(t.posts.length, 0, "its end is held as seen");
+    // Unsnoozed: the pause is over; nothing is compacted or resumed, and the end held meanwhile isn't replayed.
+    t.advance(24 * 60 * 60_000);
+    await t.show(ended("run_1", "completed", endMs));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.equal(t.posts.length, 0);
+  });
+
+  it("sends no pause message into a thread snoozed before the watcher's snapshot shows it", async () => {
+    // T3 has it snoozed (the thread read right before sending says so); the shell the watcher has doesn't show it yet.
+    const t = setup({ messages: { fetchProjection: async () => ({ ...projectionFor(running("run_1")), thread: { id: "a", snoozedUntil: SNOOZE_INDEFINITE_UNTIL } }) } });
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, []);
   });
 
   it("drops the pause when the user takes over after it was asked: no compaction, no wake, no resume", async () => {
