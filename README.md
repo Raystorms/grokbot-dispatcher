@@ -32,6 +32,7 @@ You use Grok Bot as your team of leads and want them to hand the actual coding t
 - **Fewer steps for the bot.** A bot can read just the agent's replies, read and settle a finished thread in one call, and attach a file from a web link as well as from your computer. Each project can remember which account its threads run on, so a bot doesn't have to name it every time.
 - **Bots are woken, not constantly checking.** A small background watcher on your computer tells the bot when a thread finishes, fails, asks a question or hits a usage limit. In between, the bot does nothing.
 - **A tray icon and a web page.** On Windows and macOS, a small tray (menu bar) icon shows the watcher is running, and both start again when you log in. On Linux there is no tray: the web page's Config tab has the same watcher buttons (Start, Stop, Update). A page on your own computer lists every session, with search, and holds the settings.
+- **Works with an OpenBot agent too.** Instead of a Grok Bot, the watcher can wake an OpenBot agent through a webhook routine, with each wake signed using the routine's secret. Grok Bot setups don't change. See [Connect an OpenBot agent](docs/install.md#connect-an-openbot-agent-instead-of-a-grok-bot).
 - **One-click update.** Choose **Update** in the tray menu, or on the web page, to get the newest version and restart the watcher.
 
 ## Why it helps
@@ -44,7 +45,7 @@ You need a computer with [Node.js 22 or newer](https://nodejs.org/), [Git](https
 
 1. Give your Grok Bot this link and ask it to set the project up on your computer: `https://github.com/Raystorms/grokbot-dispatcher`.
 2. Answer its questions: which computer and folder, and which coding app. It checks what's installed, but never installs anything for you.
-3. When it asks, paste the bot's webhook key into the local page it opens for you. The key goes straight to the tool; the bot never sees it.
+3. When it asks, paste the bot's webhook key (for an OpenBot agent, the routine's signing secret) into the local page it opens for you. It goes straight to the tool; the bot never sees it.
 4. Ask the bot to start a small test job and watch it show up in your coding app.
 
 Prefer to do it yourself? See [Install](docs/install.md).
