@@ -102,6 +102,16 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
 }
 
 describe("wake pool", () => {
+  it("no wake is pooled to wait for a snoozed thread's end, which never goes out while it is snoozed", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10, { snoozedUntil: SNOOZE_INDEFINITE_UNTIL }));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(76); // B is due (45 s after its end); A's end is held, not due.
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.length ?? 0]), [["th_b", 0]], "B goes out on time, alone");
+    assert.equal(s.state.threads.th_a.outcome, "paused");
+  });
+
   it("a pool-held end of a thread snoozed meanwhile is never carried, and not replayed after unsnooze", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
