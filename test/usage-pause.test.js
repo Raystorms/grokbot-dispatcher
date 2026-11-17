@@ -426,21 +426,29 @@ describe("low-usage pause: the watcher", () => {
     assert.equal(t.dispatched.length, 0);
   });
 
-  it("keeps a pause under way while the thread is snoozed, sending nothing into it, and carries on after unsnooze", async () => {
+  it("a snooze ends a pause under way: nothing more is sent into the thread, before or after unsnooze", async () => {
     const snoozed = { snoozedUntil: SNOOZE_INDEFINITE_UNTIL };
     const t = setup();
     await t.show(running("run_1"));
     assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
     await t.show({ ...running("run_1"), ...snoozed });
+    assert.equal(t.state.pauses.a, undefined);
+    assert.ok(t.logs.some((l) => l.event === "pause-dropped" && l.reason === "snoozed"));
     const endMs = t.now();
     await t.show({ ...ended("run_1", "completed", endMs), ...snoozed });
-    assert.equal(t.state.pauses.a?.phase, "asked", "kept, not dropped as a takeover");
-    assert.ok(!t.logs.some((l) => l.event === "pause-dropped"));
-    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "no compaction into a snoozed thread (it would end the snooze)");
-    assert.equal(t.posts.length, 0);
-    // Unsnoozed: the pause carries on where it was.
+    assert.equal(t.posts.length, 0, "its end is held as seen");
+    // Unsnoozed: the pause is over; nothing is compacted or resumed, and the end held meanwhile isn't replayed.
+    t.advance(24 * 60 * 60_000);
     await t.show(ended("run_1", "completed", endMs));
-    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.equal(t.posts.length, 0);
+  });
+
+  it("sends no pause message into a thread snoozed before the watcher's snapshot shows it", async () => {
+    // T3 has it snoozed (the thread read right before sending says so); the shell the watcher has doesn't show it yet.
+    const t = setup({ messages: { fetchProjection: async () => ({ ...projectionFor(running("run_1")), thread: { id: "a", snoozedUntil: SNOOZE_INDEFINITE_UNTIL } }) } });
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, []);
   });
 
   it("drops the pause when the user takes over after it was asked: no compaction, no wake, no resume", async () => {

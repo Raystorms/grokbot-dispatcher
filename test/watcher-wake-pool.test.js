@@ -126,6 +126,12 @@ describe("wake pool", () => {
     await s.show(200, done("th_a", 1, 10));
     await s.show(400);
     assert.deepEqual(s.posts.map((p) => p.threadId), ["th_b"], "A's end is not replayed after unsnooze");
+    // A's next wake after unsnooze lists the end held when the snooze landed, so the bot still hears of it.
+    await s.show(500, done("th_a", 2, 500));
+    await s.show(600);
+    const next = s.posts.find((p) => p.threadId === "th_a");
+    assert.ok(next, "A's next end wakes as usual");
+    assert.ok(JSON.stringify(next).includes(run("th_a", 1)), "and carries the end held at the snooze");
   });
 
   it("two threads ending 20 s apart: one wake, carrying the first one's whole result, never sent again", async () => {

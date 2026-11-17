@@ -15,7 +15,8 @@ import { run as runSnooze } from "../lib/cli/commands/snooze.js";
 import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { liveFields } from "../lib/sessions/overview.js";
 import { getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { setLimitAutoResume } from "../lib/backend/t3/limits.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
@@ -206,6 +207,7 @@ describe("watcher: a snoozed thread sends no wake", () => {
   };
 
   function setup({ respond, armLimitResume } = {}) {
+    const clock = { now: NOW };
     const posts = [];
     const logs = [];
     const arms = [];
@@ -223,7 +225,8 @@ describe("watcher: a snoozed thread sends no wake", () => {
         return respond ? respond(posts.length) : { ok: true, status: 200, attempts: 1 };
       },
       log: (event, fields) => logs.push({ event, ...fields }),
-      now: () => NOW,
+      now: () => clock.now,
+      lastReadAt: () => null,
       armLimitResume:
         armLimitResume ??
         (async (threadId) => {
@@ -232,7 +235,7 @@ describe("watcher: a snoozed thread sends no wake", () => {
         }),
       readAutoResumeOptOuts: () => ({}),
     });
-    return { core, posts, logs, state, arms };
+    return { core, posts, logs, state, arms, clock };
   }
 
   it("holds its run ends (recorded as seen), replays none of them after unsnooze, and wakes for what comes after", async () => {
@@ -274,6 +277,42 @@ describe("watcher: a snoozed thread sends no wake", () => {
     await core.evaluate();
     await flush();
     assert.deepEqual(posts.map((p) => p.status), ["limit"]);
+  });
+
+  it("an unread wake sent before the snooze is re-sent no more, during the snooze or after it", async () => {
+    const { core, posts, state, clock } = setup();
+    const asking = thread({ status: "running", latestRunCompletedAt: null, pendingRuntimeRequest: { id: "rq", kind: "user_input", createdAt: AFTER } });
+    core.applyHttpSnapshot({ threads: [asking] });
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["question-pending"]);
+    core.applyHttpSnapshot({ threads: [{ ...asking, snoozedUntil: SNOOZE_INDEFINITE_UNTIL }] });
+    await core.evaluate();
+    await flush();
+    assert.equal(state.threads.a.resendEnded, "snoozed");
+    clock.now += RESEND_FIRST_MS + 60_000;
+    core.applyHttpSnapshot({ threads: [asking] }); // unsnoozed, the question still unread
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["question-pending"], "not re-sent");
+  });
+
+  it("an arm into a thread T3 shows snoozed on the last read before sending is cancelled", async () => {
+    const limited = { id: "a", status: "failed", latestRunId: "run_1", lastErrorClass: "usage_limit", usageLimitResetAt: LATER, lastError: "limit" };
+    let sent = false;
+    const dispatch = async (_token, _command, { beforeSend }) => {
+      await beforeSend();
+      sent = true;
+      return {};
+    };
+    await assert.rejects(
+      setLimitAutoResume("tok", limited, { runId: "run_1" }, { dispatch, recheck: async () => ({ ...limited, snoozedUntil: SNOOZE_INDEFINITE_UNTIL }) }),
+      (e) => e.code === "cancelled" && /snoozed/.test(e.message),
+    );
+    assert.equal(sent, false);
+    // A disarm still goes out: turning a resume off never wakes the thread.
+    await setLimitAutoResume("tok", limited, { off: true, runId: "run_1" }, { dispatch, recheck: async () => ({ ...limited, snoozedUntil: SNOOZE_INDEFINITE_UNTIL }) });
+    assert.equal(sent, true);
   });
 
   it("a snooze whose wake time has passed holds nothing", async () => {
