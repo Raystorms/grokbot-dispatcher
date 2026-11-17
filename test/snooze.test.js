@@ -9,13 +9,8 @@ import path from "node:path";
 import { CAPABILITIES, registerBackend } from "../lib/backend/index.js";
 import { threadSummary } from "../lib/backend/t3/backend.js";
 import { threadStatus } from "../lib/backend/t3/thread-read.js";
-import {
-  buildSnoozeCommand,
-  buildUnsnoozeCommand,
-  isThreadSnoozed,
-  SNOOZE_INDEFINITE_UNTIL,
-  snoozeWakeTime,
-} from "../lib/backend/t3/thread-manage.js";
+import { buildSnoozeCommand, buildUnsnoozeCommand } from "../lib/backend/t3/thread-manage.js";
+import { isLimitSnooze, isSnoozed, isSnoozeHold, SNOOZE_INDEFINITE_UNTIL, snoozeFields } from "../lib/thread-snooze.js";
 import { run as runSnooze } from "../lib/cli/commands/snooze.js";
 import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { liveFields } from "../lib/sessions/overview.js";
@@ -46,15 +41,26 @@ describe("T3's snooze, with no wake time", () => {
   });
 
   it("reads snoozed as T3 does: a wake time still ahead; an indefinite one has no wake time to show", () => {
-    assert.equal(isThreadSnoozed({ snoozedUntil: null }, NOW), false);
-    assert.equal(isThreadSnoozed({}, NOW), false);
-    assert.equal(isThreadSnoozed({ snoozedUntil: PAST }, NOW), false, "its time passed: it has woken");
-    assert.equal(isThreadSnoozed({ snoozedUntil: "not a date" }, NOW), false);
-    assert.equal(isThreadSnoozed({ snoozedUntil: LATER }, NOW), true);
-    assert.equal(isThreadSnoozed({ snoozedUntil: SNOOZE_INDEFINITE_UNTIL }, NOW), true);
-    assert.equal(snoozeWakeTime({ snoozedUntil: SNOOZE_INDEFINITE_UNTIL }, NOW), null);
-    assert.equal(snoozeWakeTime({ snoozedUntil: LATER }, NOW), LATER);
-    assert.equal(snoozeWakeTime({ snoozedUntil: PAST }, NOW), null);
+    assert.equal(isSnoozed({ snoozedUntil: null }, NOW), false);
+    assert.equal(isSnoozed({}, NOW), false);
+    assert.equal(isSnoozed({ snoozedUntil: PAST }, NOW), false, "its time passed: it has woken");
+    assert.equal(isSnoozed({ snoozedUntil: "not a date" }, NOW), false);
+    assert.equal(isSnoozed({ snoozedUntil: LATER }, NOW), true);
+    assert.equal(isSnoozed({ snoozedUntil: SNOOZE_INDEFINITE_UNTIL }, NOW), true);
+    assert.deepEqual(snoozeFields({ snoozedUntil: SNOOZE_INDEFINITE_UNTIL }, NOW), { snoozed: true });
+    assert.deepEqual(snoozeFields({ snoozedUntil: LATER }, NOW), { snoozed: true, snoozedUntil: LATER });
+    assert.deepEqual(snoozeFields({ snoozedUntil: PAST }, NOW), {});
+  });
+
+  it("T3's own usage-limit snooze is snoozed but no hold; one set by someone (or after the recovery changed) is", () => {
+    const limitSnooze = { snoozedUntil: LATER, limitRecovery: { runId: "run_1", resetAt: LATER, autoResume: false, snooze: true } };
+    assert.equal(isSnoozed(limitSnooze, NOW), true);
+    assert.equal(isLimitSnooze(limitSnooze), true);
+    assert.equal(isSnoozeHold(limitSnooze, NOW), false);
+    // Snoozed by hand over it (T3's thread.snooze turns the recovery's snooze off), or to another time: a hold.
+    assert.equal(isSnoozeHold({ ...limitSnooze, limitRecovery: { ...limitSnooze.limitRecovery, snooze: false } }, NOW), true);
+    assert.equal(isSnoozeHold({ ...limitSnooze, snoozedUntil: SNOOZE_INDEFINITE_UNTIL }, NOW), true);
+    assert.equal(isSnoozeHold({ snoozedUntil: SNOOZE_INDEFINITE_UNTIL }, NOW), true);
   });
 
   it("shows in the thread summary and read's status only while snoozed (settled or not)", () => {
@@ -75,7 +81,10 @@ describe("T3's snooze, with no wake time", () => {
   it("sessions shows it from the backend's live thread", () => {
     const read = (live) => ({ live: new Map([["th_1", live]]) });
     const rec = { threadId: "th_1", state: "active" };
-    assert.equal(liveFields(rec, read({ id: "th_1", status: "idle", snoozedUntil: SNOOZE_INDEFINITE_UNTIL }), null).snoozed, true);
+    const indefinite = liveFields(rec, read({ id: "th_1", status: "idle", snoozedUntil: SNOOZE_INDEFINITE_UNTIL }), null);
+    assert.deepEqual([indefinite.snoozed, indefinite.snoozedUntil], [true, null]);
+    const timed = liveFields(rec, read({ id: "th_1", status: "idle", snoozedUntil: "2999-01-01T00:00:00.000Z" }), null);
+    assert.deepEqual([timed.snoozed, timed.snoozedUntil], [true, "2999-01-01T00:00:00.000Z"]);
     assert.equal(liveFields(rec, read({ id: "th_1", status: "idle", snoozedUntil: null }), null).snoozed, false);
     assert.equal(liveFields(rec, null, null).snoozed, null);
   });
@@ -249,6 +258,22 @@ describe("watcher: a snoozed thread sends no wake", () => {
     await core.evaluate();
     await flush();
     assert.deepEqual(posts.map((p) => [p.status, p.threadId]), [["completed", "a"]]);
+  });
+
+  it("T3's own usage-limit snooze holds nothing: the limit wake goes out", async () => {
+    const { core, posts } = setup();
+    const limited = thread({
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: LATER,
+      lastError: "limit",
+      snoozedUntil: LATER,
+      limitRecovery: { runId: "run_1", resetAt: LATER, autoResume: true, snooze: true },
+    });
+    core.applyHttpSnapshot({ threads: [limited] });
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["limit"]);
   });
 
   it("a snooze whose wake time has passed holds nothing", async () => {

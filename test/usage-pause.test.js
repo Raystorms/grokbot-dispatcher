@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 // The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
@@ -423,6 +424,23 @@ describe("low-usage pause: the watcher", () => {
     const t = setup({ takeovers: { a: { bot: "CoreBot", state: "taken-over" } } });
     await t.show(running("run_1"));
     assert.equal(t.dispatched.length, 0);
+  });
+
+  it("keeps a pause under way while the thread is snoozed, sending nothing into it, and carries on after unsnooze", async () => {
+    const snoozed = { snoozedUntil: SNOOZE_INDEFINITE_UNTIL };
+    const t = setup();
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    await t.show({ ...running("run_1"), ...snoozed });
+    const endMs = t.now();
+    await t.show({ ...ended("run_1", "completed", endMs), ...snoozed });
+    assert.equal(t.state.pauses.a?.phase, "asked", "kept, not dropped as a takeover");
+    assert.ok(!t.logs.some((l) => l.event === "pause-dropped"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "no compaction into a snoozed thread (it would end the snooze)");
+    assert.equal(t.posts.length, 0);
+    // Unsnoozed: the pause carries on where it was.
+    await t.show(ended("run_1", "completed", endMs));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
   });
 
   it("drops the pause when the user takes over after it was asked: no compaction, no wake, no resume", async () => {

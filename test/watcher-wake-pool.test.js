@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { withHints } from "../lib/wake/hints.js";
+import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 
 const SEC = 1000;
 const T0 = "2026-10-23T09:00:00.000Z";
@@ -101,6 +102,22 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
 }
 
 describe("wake pool", () => {
+  it("a pool-held end of a thread snoozed meanwhile is never carried, and not replayed after unsnooze", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(55); // A is pool-held, waiting for B.
+    assert.equal(s.state.threads.th_a.outcome, "pool-held");
+    await s.show(60, done("th_a", 1, 10, { snoozedUntil: SNOOZE_INDEFINITE_UNTIL }));
+    assert.equal(s.state.threads.th_a.outcome, "paused", "recorded as seen");
+    await s.show(76);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.length ?? 0]), [["th_b", 0]], "B goes out alone");
+    await s.show(200, done("th_a", 1, 10));
+    await s.show(400);
+    assert.deepEqual(s.posts.map((p) => p.threadId), ["th_b"], "A's end is not replayed after unsnooze");
+  });
+
   it("two threads ending 20 s apart: one wake, carrying the first one's whole result, never sent again", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
