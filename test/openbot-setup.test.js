@@ -47,7 +47,7 @@ describe("notify.json with an openbot entry", () => {
   it("saves { type, url, secret } and reads it back; the description has no secret", () => {
     const deps = tmpDeps();
     const described = setBotNotifyConfig(BOT_ID, { url: OPENBOT_URL, key: OPENBOT_SECRET, connector: "openbot" }, deps);
-    assert.deepEqual(described, { bot: BOT_ID, configured: true, urlHost: "openbot.example.com", secretSet: true, eventType: "grokbot-dispatcher.wake.v1" });
+    assert.deepEqual(described, { bot: BOT_ID, configured: true, connector: "openbot", urlHost: "openbot.example.com", secretSet: true, eventType: "grokbot-dispatcher.wake.v1" });
     assert.deepEqual(findBotConfig(readNotifyConfig(deps), BOT_ID), { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET });
     assert.ok(!JSON.stringify(described).includes(SECRET_BODY));
   });
@@ -95,7 +95,7 @@ describe("setup actions with the openbot connector", () => {
     const actions = createSetupActions({ bot: BOT_ID }, deps);
     assert.equal(actions.pageConnector(), "grokbot", "no entry yet");
     const saved = savedWith(actions);
-    assert.deepEqual(saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", header: undefined, secretSet: true });
+    assert.deepEqual(saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true, eventType: "grokbot-dispatcher.wake.v1" });
     assert.ok(!JSON.stringify(saved).includes(SECRET_BODY));
     assert.deepEqual(findBotConfig(readNotifyConfig(deps), BOT_ID), { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET });
     assert.equal(actions.pageConnector(), "openbot", "the bot's own");
@@ -397,7 +397,7 @@ describe("setup server with the openbot connector", () => {
       const res = await post("/api/save", { name: "CoreBot", url: OPENBOT_URL, key: OPENBOT_SECRET, connector: "openbot" });
       const text = await res.text();
       assert.equal(res.status, 200);
-      assert.deepEqual(JSON.parse(text).saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true });
+      assert.deepEqual(JSON.parse(text).saved, { bot: BOT_ID, name: "CoreBot", connector: "openbot", urlHost: "openbot.example.com", secretSet: true, eventType: "grokbot-dispatcher.wake.v1" });
       assert.deepEqual(findBotConfig(readNotifyConfig(deps), BOT_ID), { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET });
       assert.ok(!text.includes(SECRET_BODY));
       assert.ok(!JSON.stringify(logs).includes(SECRET_BODY));
@@ -472,6 +472,21 @@ describe("notify set --connector (the real CLI, secret piped in)", () => {
     const list = cli(home, ["notify", "list"]);
     assert.deepEqual(list.json.bots.map((b) => [b.connector, b.urlHost, b.secretSet]), [["openbot", "openbot.example.com", true]]);
     for (const out of [set, list]) assert.ok(!(out.stdout + out.stderr).includes(SECRET_BODY));
+  });
+
+  it("without --connector, a bot keeps the connector it has: a new secret for an openbot bot is saved as one", () => {
+    const home = homeDir();
+    const configFile = path.join(home, ".grokbot-dispatcher", "notify.json");
+    assert.equal(cli(home, ["notify", "set", "--bot", BOT_ID, "--connector", "openbot"], `${OPENBOT_URL}\n${OPENBOT_SECRET}\n`).json.ok, true);
+    const again = cli(home, ["notify", "set", "--bot", BOT_ID], `${OPENBOT_URL}\n${OTHER_OPENBOT_SECRET}\n`);
+    assert.equal(again.json.ok, true, again.stderr);
+    assert.equal(again.json.connector, "openbot");
+    assert.deepEqual(findBotConfig(readNotifyConfig({ configFile }), BOT_ID), { type: "openbot", url: OPENBOT_URL, secret: OTHER_OPENBOT_SECRET });
+    // A --header, or --connector grokbot, is what moves it to Grok Bot.
+    const grok = cli(home, ["notify", "set", "--bot", BOT_ID, "--header", "X-Key"], `${WEBHOOK_URL}\nX-Key: topsecret\n`);
+    assert.equal(grok.json.connector, "grokbot");
+    assert.deepEqual(findBotConfig(readNotifyConfig({ configFile }), BOT_ID), { type: "grokbot", url: WEBHOOK_URL, key: "topsecret", header: "X-Key" });
+    for (const out of [again, grok]) assert.ok(!(out.stdout + out.stderr).includes(SECRET_BODY));
   });
 
   it("refuses the secret as an argument, an unknown connector and a header with openbot, before reading anything", () => {

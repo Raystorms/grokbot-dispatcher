@@ -4,10 +4,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { deliverWake } from "../lib/notify-send.js";
-import { MAX_BODY_BYTES, TRIMMED_READ_REASON, buildBody, deliveryIdFor, openbotEventType, openbotNotifier, signBody, validateSecret } from "../lib/notifiers/openbot.js";
+import { MAX_BODY_BYTES, buildBody, deliveryIdFor, openbotEventType, openbotNotifier, signBody, validateSecret } from "../lib/notifiers/openbot.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
 import { redactSecrets, redactStrict } from "../lib/redact.js";
 import { toWake } from "../lib/wake/format.js";
+import { READ_REASONS } from "../lib/wake/hints.js";
 import { OPENBOT_SECRET, OPENBOT_URL, OTHER_OPENBOT_SECRET } from "./fixtures.js";
 
 const ENTRY = { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET };
@@ -91,7 +92,7 @@ describe("openbot config", () => {
 
   it("describes itself with the host and the event type, never the path (the route) or the secret", () => {
     const d = openbotNotifier.describe(ENTRY);
-    assert.deepEqual(d, { urlHost: "openbot.example.com", secretSet: true, eventType: "grokbot-dispatcher.wake.v1" });
+    assert.deepEqual(d, { connector: "openbot", urlHost: "openbot.example.com", secretSet: true, eventType: "grokbot-dispatcher.wake.v1" });
     const text = JSON.stringify(d);
     assert.ok(!text.includes("routine_fake_route") && !text.includes(OPENBOT_SECRET.slice(8)));
   });
@@ -383,13 +384,26 @@ describe("openbot size limit (64 KiB)", () => {
       const data = sentData(built);
       assert.equal(built.omitted.length, 1, JSON.stringify(Object.keys(extra)));
       assert.equal(data.readNeeded, true, JSON.stringify(Object.keys(extra)));
-      assert.equal(data.readReason, TRIMMED_READ_REASON);
-      assert.equal(TRIMMED_READ_REASON, "payload-trimmed");
+      const own = wakeOf(extra).payload;
+      assert.equal(data.readReason, own.readNeeded ? own.readReason : READ_REASONS.trimmed, "a reason it already had stands");
+      assert.equal(READ_REASONS.trimmed, "payload-trimmed");
     }
   });
 
   it("the id does not change when blocks are left out", () => {
     assert.equal(deliveryIdFor(wakeOf({ result: { text: big(70_000) } })), deliveryIdFor(wakeOf()));
+  });
+
+  it("a wake carrying a different set of other threads' ends has its own id; the same set in any order keeps it", () => {
+    const b = { threadId: "th_2", status: "completed", at: AT, runId: "r2" };
+    const c = { threadId: "th_3", status: "failed", at: AT, runId: "r3" };
+    const one = deliveryIdFor(wakeOf({ pooled: [b] }));
+    assert.notEqual(one, deliveryIdFor(wakeOf()), "carrying an end is not the bare wake");
+    assert.notEqual(deliveryIdFor(wakeOf({ pooled: [b, c] })), one, "a newly pooled end is not the earlier delivery's duplicate");
+    assert.equal(deliveryIdFor(wakeOf({ pooled: [b, c] })), deliveryIdFor(wakeOf({ pooled: [c, b] })));
+    assert.equal(deliveryIdFor(wakeOf({ pooled: [{ ...b, result: { text: "rebuilt" } }] })), one, "what a retry rebuilds is not identity");
+    const member = (state) => ({ threadId: "th_4", state, status: state === "carried" ? "completed" : null });
+    assert.notEqual(deliveryIdFor(wakeOf({ group: { name: "g", members: [member("working")] } })), deliveryIdFor(wakeOf({ group: { name: "g", members: [member("carried")] } })));
   });
 
   it("only what is needed is left out: a big result alone goes, the small blocks stay", () => {
@@ -400,11 +414,47 @@ describe("openbot size limit (64 KiB)", () => {
     assert.deepEqual(data.jobs, [{ cmd: "sleep" }]);
   });
 
-  it("carried wakes, then group, then folded ends, then the result go in that order", () => {
+  it("the first step, in order, whose own saving fixes the excess goes; else the one that saves most", () => {
     const member = (n) => ({ threadId: "th_2", state: "carried", result: { text: big(n) } });
+    // 4 x 25 KB: no block alone is enough, so the biggest saving (a whole block) goes, then the first that fixes the rest.
     const wake = wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(25_000) } }], group: { name: "g", members: [member(25_000)] }, foldedEnds: [{ status: "failed", x: big(25_000) }], result: { text: big(25_000) } });
-    assert.deepEqual(buildBody(wake).omitted, ["pooled", "group"]);
-    assert.deepEqual(buildBody(wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(40_000) } }], foldedEnds: [{ x: big(40_000) }], result: { text: big(40_000) } })).omitted, ["pooled", "foldedEnds"]);
+    assert.deepEqual(buildBody(wake).omitted, ["foldedEnds", "pooled"]);
+    // Each block alone enough: the carried wakes go first.
+    assert.deepEqual(buildBody(wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(30_000) } }], group: { name: "g", members: [member(30_000)] }, result: { text: big(30_000) } })).omitted, ["pooled"]);
+  });
+
+  it("a carried block is judged by what cutting it saves, not by its size: carried wakes with small results are left whole", () => {
+    // The pooled block is big (its own small blocks) but its results are small, so cutting it would not fix the excess.
+    const pooled = Array.from({ length: 4 }, (_, i) => ({ threadId: `th_p${i}`, status: "completed", question: { q: big(2_500) }, result: { text: "small" } }));
+    const built = buildBody(wakeOf({ pooled, result: { text: big(60_000) } }));
+    assert.deepEqual(built.omitted, ["result"]);
+    const data = sentData(built);
+    assert.ok(data.pooled.every((e) => e.result?.text === "small" && e.readReason !== READ_REASONS.trimmed));
+  });
+
+  it("the last resorts keep a line for every thread a wake covers and every group member, however many", () => {
+    const huge = big(70_000);
+    const pooled = Array.from({ length: 30 }, (_, i) => ({ threadId: `th_p${i}`, status: "completed", at: AT, question: { q: big(3_000) } }));
+    const members = Array.from({ length: 12 }, (_, i) => ({ threadId: `th_m${i}`, state: "carried", status: "failed", at: AT, result: { text: "r" } }));
+    const built = buildBody(wakeOf({ pooled, group: { name: "g", complete: true, members }, question: { q: huge } }));
+    const data = sentData(built);
+    assert.ok(built.body.length <= MAX_BODY_BYTES);
+    assert.equal(data.threads.length, 31, "its own line and one per pooled wake");
+    assert.deepEqual(data.threads.slice(1).map((t) => t.threadId), pooled.map((p) => p.threadId));
+    assert.equal("threadsCut" in data, false);
+    assert.deepEqual(data.group.members.map((m) => [m.threadId, m.state]), members.map((m) => [m.threadId, "carried"]));
+    assert.equal(data.group.name, "g");
+  });
+
+  it("with more carried threads than fit, as many lines as fit and threadsCut says how many are missing", () => {
+    const id = (i) => `th_${String(i).padStart(90, "0")}`;
+    const pooled = Array.from({ length: 1500 }, (_, i) => ({ threadId: id(i), status: "completed" }));
+    const built = buildBody(wakeOf({ pooled, result: { text: big(10) } }));
+    const data = sentData(built);
+    assert.ok(built.body.length <= MAX_BODY_BYTES);
+    assert.ok(data.threads.length > 0 && data.threadsCut > 0);
+    assert.equal(data.threads.length + data.threadsCut, 1501);
+    assert.equal(data.readNeeded, true);
   });
 
   it("other threads' wakes are cut to their routing fields, not lost: the bot still learns which ended and how", () => {
@@ -414,7 +464,7 @@ describe("openbot size limit (64 KiB)", () => {
     assert.deepEqual(data.pooled.map((e) => [e.threadId, e.status]), [["th_2", "failed"], ["th_3", "completed"]]);
     assert.equal(data.pooled[0].title, "Docs");
     assert.deepEqual(data.pooled[1].question, { questions: [{ question: "Which?" }] }, "a small question stays");
-    assert.ok(data.pooled.every((e) => !("result" in e) && e.readNeeded === true && e.readReason === TRIMMED_READ_REASON));
+    assert.ok(data.pooled.every((e) => !("result" in e) && e.readNeeded === true && e.readReason === READ_REASONS.trimmed));
     assert.equal(data.result.text, "main", "this thread's own result stays");
   });
 
@@ -439,7 +489,7 @@ describe("openbot size limit (64 KiB)", () => {
     const members = [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", result: { text: big(70_000) } }, { threadId: "th_3", state: "working" }];
     const data = sentData(buildBody(wakeOf({ group: { name: "g", complete: false, members } })));
     assert.deepEqual(data.omitted, ["group"]);
-    assert.deepEqual(data.group.members, [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", readNeeded: true, readReason: TRIMMED_READ_REASON }, { threadId: "th_3", state: "working" }]);
+    assert.deepEqual(data.group.members, [{ threadId: "th_2", title: "Docs", state: "carried", status: "completed", readNeeded: true, readReason: READ_REASONS.trimmed }, { threadId: "th_3", state: "working" }]);
     assert.equal(data.group.name, "g");
   });
 
@@ -451,7 +501,7 @@ describe("openbot size limit (64 KiB)", () => {
     const data = sentData(built);
     assert.equal(data.pooled[0].extra, "kept whole");
     assert.deepEqual(data.pooled[0].result, { text: "small" });
-    assert.notEqual(data.pooled[0].readReason, TRIMMED_READ_REASON, "not cut, so not marked");
+    assert.notEqual(data.pooled[0].readReason, "not cut, so not marked");
     assert.deepEqual(data.group.members[0].result, { text: "small" });
   });
 
@@ -459,7 +509,7 @@ describe("openbot size limit (64 KiB)", () => {
     const members = [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", result: { text: big(70_000) } }];
     const built = buildBody(wakeOf({ group: { name: "g", members } }));
     assert.deepEqual(built.omitted, ["group"]);
-    assert.deepEqual(sentData(built).group.members, [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", readNeeded: true, readReason: TRIMMED_READ_REASON }], "a cut member says so; the others are left as they were");
+    assert.deepEqual(sentData(built).group.members, [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", readNeeded: true, readReason: READ_REASONS.trimmed }], "a cut member says so; the others are left as they were");
     assert.deepEqual(buildBody(wakeOf({ group: { members: [null, { threadId: "th_2", foldedEnds: [], result: {} }] }, result: { text: big(70_000) } })).omitted, ["result"], "nothing to cut in the group: it is not named");
   });
 
@@ -496,7 +546,7 @@ describe("openbot size limit (64 KiB)", () => {
     assert.ok(data.omitted.includes("question") && data.omitted.includes("result") && data.omitted.includes("plan"));
     assert.ok(!data.omitted.includes("approval") && !data.omitted.includes("threadId"));
     assert.equal(data.readNeeded, true);
-    assert.equal(data.readReason, TRIMMED_READ_REASON);
+    assert.equal(data.readReason, READ_REASONS.trimmed);
     assert.ok("next" in data, "the hint stays");
     const { fetch, calls } = fakeFetch(202);
     assert.equal((await openbotNotifier.deliver(wake, ENTRY, { fetch })).ok, true);
