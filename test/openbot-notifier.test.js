@@ -343,6 +343,7 @@ describe("openbot answers", () => {
   it("the setup test says what each answer means", () => {
     const say = (res) => openbotNotifier.failureMessage(res);
     assert.match(say({ status: 401 }), /secret is wrong, or .*clock/);
+    assert.match(say({ status: 403 }), /refused the request \(HTTP 403\): check the signing secret/);
     assert.match(say({ status: 404 }), /doesn't know this URL/);
     assert.match(say({ status: 503 }), /offline or busy/);
     assert.match(say({ status: 413 }), /too large/);
@@ -414,13 +415,13 @@ describe("openbot size limit (64 KiB)", () => {
     assert.deepEqual(data.jobs, [{ cmd: "sleep" }]);
   });
 
-  it("the first step, in order, whose own saving fixes the excess goes; else the one that saves most", () => {
+  it("the step that loses least while fixing the excess goes; when none does alone, the one that saves most", () => {
     const member = (n) => ({ threadId: "th_2", state: "carried", result: { text: big(n) } });
-    // 4 x 25 KB: no block alone is enough, so the biggest saving (a whole block) goes, then the first that fixes the rest.
+    // 4 x 25 KB: no block alone is enough, so the biggest saving (a whole block) goes, then the least of those that fix the rest.
     const wake = wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(25_000) } }], group: { name: "g", members: [member(25_000)] }, foldedEnds: [{ status: "failed", x: big(25_000) }], result: { text: big(25_000) } });
-    assert.deepEqual(buildBody(wake).omitted, ["foldedEnds", "pooled"]);
-    // Each block alone enough: the carried wakes go first.
-    assert.deepEqual(buildBody(wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(30_000) } }], group: { name: "g", members: [member(30_000)] }, result: { text: big(30_000) } })).omitted, ["pooled"]);
+    assert.deepEqual(buildBody(wake).omitted, ["foldedEnds", "group"]);
+    // Both enough alone: the one that loses less goes (the carried wake's 20 KB, not this thread's 40 KB result).
+    assert.deepEqual(buildBody(wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(25_000) } }], result: { text: big(45_000) } })).omitted, ["pooled"]);
   });
 
   it("what marking a cut adds is counted: a step that only just covers the excess is not taken for enough", () => {
@@ -434,6 +435,33 @@ describe("openbot size limit (64 KiB)", () => {
     const built = buildBody(wake);
     assert.deepEqual(built.omitted, ["result"]);
     assert.equal(sentData(built).pooled[0].result.text.length, 120);
+  });
+
+  it("of the steps enough alone, the one that loses least goes: a small usage block before the run's result", () => {
+    const sized = (pad) => wakeOf({ usage: { left: 80, detail: big(6_000) }, result: { text: big(60_000) }, extra: big(pad) });
+    const bytesOf = (w) => Buffer.byteLength(JSON.stringify({ type: openbotEventType(1), occurredAt: AT, data: w.payload }));
+    const wake = sized(MAX_BODY_BYTES + 2_000 - bytesOf(sized(0)));
+    const built = buildBody(wake);
+    assert.deepEqual(built.omitted, ["usage"]);
+    assert.equal(sentData(built).result.text.length, 60_000, "the final message goes out whole");
+  });
+
+  it("in the last resorts a big question is shortened, not dropped, and the wake says its question is incomplete", () => {
+    const built = buildBody(wakeOf({ status: "question-pending", question: { questions: [{ question: big(70_000) }] }, result: undefined }));
+    const data = sentData(built);
+    assert.ok(built.body.length <= MAX_BODY_BYTES);
+    assert.ok(built.omitted.includes("question"));
+    assert.ok(data.question.questions[0].question.length > 0 && data.question.questions[0].question.length <= 2_000);
+    assert.equal(data.readNeeded, true);
+    assert.equal(data.readReason, READ_REASONS.question);
+  });
+
+  it("an untitled thread's line is not taken for a cut one", () => {
+    const pooled = [{ threadId: "th_2", status: "completed", at: AT }];
+    const wake = wakeOf({ title: null, pooled, question: { q: big(70_000) } });
+    assert.equal(wake.payload.threads[0].title, null);
+    const built = buildBody(wake);
+    assert.equal(built.omitted.includes("threads"), false, JSON.stringify(built.omitted));
   });
 
   it("a block kept whole in the last resorts is not named in omitted", () => {
@@ -571,11 +599,11 @@ describe("openbot size limit (64 KiB)", () => {
     assert.equal(data.title.length, 500, "a long string is cut");
     assert.deepEqual(data.approval, { kind: "command", detail: "ls" }, "a small block stays");
     assert.deepEqual(data.merge, { pr: 7, repo: "r", outcome: "queued" });
-    assert.equal("question" in data, false, "the one too big to fit is named, not sent");
+    assert.ok(data.question.questions[0].question.length <= 2_000, "the one too big to fit is shortened, not dropped");
     assert.ok(data.omitted.includes("question") && data.omitted.includes("result") && data.omitted.includes("plan"));
     assert.ok(!data.omitted.includes("approval") && !data.omitted.includes("threadId"));
     assert.equal(data.readNeeded, true);
-    assert.equal(data.readReason, READ_REASONS.trimmed);
+    assert.equal(data.readReason, READ_REASONS.question, "a shortened question says so");
     assert.ok("next" in data, "the hint stays");
     const { fetch, calls } = fakeFetch(202);
     assert.equal((await openbotNotifier.deliver(wake, ENTRY, { fetch })).ok, true);

@@ -502,14 +502,14 @@ describe("notify set --connector (the real CLI, secret piped in)", () => {
     for (const out of [again, grok]) assert.ok(!(out.stdout + out.stderr).includes(SECRET_BODY));
   });
 
-  it("a new key for a Grok Bot bot keeps the header it was set up with, as the setup page does", () => {
+  it("a new key for a Grok Bot bot goes in Authorization unless --header says otherwise, as before", () => {
     const home = homeDir();
     const configFile = path.join(home, ".grokbot-dispatcher", "notify.json");
     assert.equal(cli(home, ["notify", "set", "--bot", BOT_ID, "--header", "X-Key"], `${WEBHOOK_URL}\nX-Key: first\n`).json.ok, true);
-    const again = cli(home, ["notify", "set", "--bot", BOT_ID], `${WEBHOOK_URL}\nsecond\n`);
+    const again = cli(home, ["notify", "set", "--bot", BOT_ID], `${WEBHOOK_URL}\nAuthorization: Bearer second\n`);
     assert.equal(again.json.ok, true, again.stderr);
-    assert.equal(again.json.header, "X-Key");
-    assert.deepEqual(findBotConfig(readNotifyConfig({ configFile }), BOT_ID), { type: "grokbot", url: WEBHOOK_URL, key: "second", header: "X-Key" });
+    assert.equal(again.json.header, "Authorization");
+    assert.deepEqual(findBotConfig(readNotifyConfig({ configFile }), BOT_ID), { type: "grokbot", url: WEBHOOK_URL, key: "Bearer second", header: "Authorization" });
   });
 
   it("refuses the secret as an argument, an unknown connector and a header with openbot, before reading anything", () => {
