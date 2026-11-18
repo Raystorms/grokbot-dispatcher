@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
-import { MIN, at as jobAt, flush as jobFlush, setup as jobSetup, shell as jobShell } from "./job-hold-helpers.js";
+import { MIN, RUN as JOB_RUN, at as jobAt, flush as jobFlush, setup as jobSetup, shell as jobShell } from "./job-hold-helpers.js";
 
 const run = (id, n) => `run:${id}:ordinal:${n}`;
 const flush = async () => {
@@ -385,5 +385,76 @@ describe("review round 1", () => {
     s.state.threads.th_a = { bot: "CoreBot", key: `completed:${compactRun}`, status: "completed", at: "2026-11-17T20:03:00.000Z", outcome: "folded" };
     await s.show("2026-11-17T20:04:00.000Z", completed("th_a", 2, "2026-11-17T20:02:30.000Z", "2026-11-17T20:03:00.000Z", { settledAt: "2026-11-17T20:04:00.000Z" }));
     assert.deepEqual(s.posts.slice(1).map((p) => [p.status, p.final, p.compaction, p.foldedEnds]), [["completed", true, true, undefined]]);
+  });
+});
+
+describe("review round 2", () => {
+  /** A restart's state (this file's layout is the point): `rec` is the latest run's record; run 1's end is folded. */
+  const restartState = (rec, extra = {}) => ({
+    createdAt: "2026-11-17T18:00:00.000Z",
+    lastSeenAt: "2026-11-17T20:05:00.000Z",
+    threads: { th_a: { bot: "CoreBot", key: `completed:${run("th_a", 3)}`, status: "completed", at: "2026-11-17T20:04:00.000Z", ...rec } },
+    ...extra,
+  });
+
+  it("a turn the user ran and handed back stays quiet when T3 settles the thread", async () => {
+    const s = setup({ state: restartState({ outcome: "handed-back" }), now: "2026-11-17T20:06:00.000Z" });
+    await s.snapshot(completed("th_a", 3, "2026-11-17T20:03:00.000Z", "2026-11-17T20:04:00.000Z", { settledAt: "2026-11-17T20:05:30.000Z" }));
+    await s.show("2026-11-17T20:07:00.000Z");
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.settled.threads.th_a);
+  });
+
+  it("an earlier end's final wake leaves the latest run's record as it was: the latest end the bot saw in its --wait isn't sent after it", async () => {
+    const fold = { key: `failed:${run("th_a", 1)}`, status: "failed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" };
+    const s = setup({ state: restartState({ outcome: "seen-by-bot" }, { foldedEnds: { th_a: [fold] } }), now: "2026-11-17T20:06:00.000Z" });
+    await s.snapshot(completed("th_a", 3, "2026-11-17T20:03:00.000Z", "2026-11-17T20:04:00.000Z", { settledAt: "2026-11-17T20:05:30.000Z", lastError: "the latest run's error" }));
+    await s.show("2026-11-17T20:07:00.000Z");
+    await s.show("2026-11-17T20:08:00.000Z");
+    assert.deepEqual(
+      s.posts.map((p) => [p.status, p.final, p.earlierEnd]),
+      [["failed", true, true]],
+    );
+    assert.ok(!s.posts[0].result?.error, "the latest run's error is not the earlier run's");
+    assert.equal(s.settled.threads.th_a?.record?.key, `completed:${run("th_a", 3)}`);
+  });
+
+  it("a completion held for background jobs, settled behind a queued follow-up: it rides in that run's final wake", async () => {
+    const { core, posts } = jobSetup();
+    core.applyHttpSnapshot({ threads: [jobShell()] });
+    await core.evaluate();
+    await jobFlush();
+    assert.deepEqual(posts, [], "held");
+    const next = JOB_RUN.replace(/:3$/, ":4");
+    core.applyHttpSnapshot({ threads: [jobShell({ status: "queued", latestRunId: next, latestRunStartedAt: null, latestRunCompletedAt: null, settledAt: jobAt(MIN) })] });
+    await core.evaluate();
+    await jobFlush();
+    core.applyHttpSnapshot({ threads: [jobShell({ status: "interrupted", latestRunId: next, latestRunStartedAt: jobAt(2 * MIN), latestRunCompletedAt: jobAt(3 * MIN), settledAt: jobAt(MIN) })] });
+    await core.evaluate();
+    await jobFlush();
+    assert.deepEqual(
+      posts.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => [e.status, e.runId])]),
+      [["interrupted", true, [["completed", JOB_RUN]]]],
+    );
+  });
+
+  it("an end held in the wake pool, settled behind a follow-up: it rides in that run's final wake", async () => {
+    const tracked = ["th_a", "th_b", "th_c"].map((threadId) => ({ bot: "CoreBot", threadId }));
+    const s = setup({ tracked });
+    const t0 = "2026-11-17T20:00:00.000Z";
+    await s.start(running("th_a", 1, t0), running("th_b", 1, t0), running("th_c", 1, t0));
+    await s.show("2026-11-17T20:00:10.000Z", completed("th_a", 1, t0, "2026-11-17T20:00:10.000Z"));
+    await s.show("2026-11-17T20:00:30.000Z", completed("th_b", 1, t0, "2026-11-17T20:00:30.000Z"));
+    await s.show("2026-11-17T20:00:56.000Z");
+    // A direct state read: whether the end is held for the pool shows nowhere else before it goes out.
+    assert.equal(s.state.threads.th_a?.outcome, "pool-held");
+    const queued = shell("th_a", { status: "queued", latestRunId: run("th_a", 2), latestRunStartedAt: null, latestRunCompletedAt: null, settledAt: "2026-11-17T20:00:58.000Z" });
+    await s.show("2026-11-17T20:00:58.000Z", queued);
+    await s.show("2026-11-17T20:01:30.000Z", completed("th_a", 2, "2026-11-17T20:01:00.000Z", "2026-11-17T20:01:30.000Z", { settledAt: "2026-11-17T20:00:58.000Z" }));
+    const a = s.posts.filter((p) => p.threadId === "th_a");
+    assert.deepEqual(
+      a.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => e.runId)]),
+      [["completed", true, [run("th_a", 1)]]],
+    );
   });
 });
