@@ -9,7 +9,7 @@ import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 // The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
-import { COMPACT_WAIT_MS, lowUsage, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
+import { COMPACT_WAIT_MS, lowUsage, PAUSE_AT_PLAIN_MAX, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
 import { parseNotifyConfig } from "../lib/state/notify-config.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 
@@ -35,12 +35,31 @@ const usageBlock = (percentLeft, { resetsAt = RESET, expired = false } = {}) => 
 });
 
 describe("low-usage pause: settings and usage", () => {
-  it("parses --pause-at as a whole percent 1-99, or off", () => {
+  it("parses --pause-at as a whole percent of usage left 1-99, or off", () => {
     assert.equal(parsePauseAt("15"), 15);
     assert.equal(parsePauseAt("15%"), 15);
+    assert.equal(parsePauseAt("15left"), 15);
+    assert.equal(parsePauseAt(String(PAUSE_AT_PLAIN_MAX)), PAUSE_AT_PLAIN_MAX);
     assert.equal(parsePauseAt("off"), null);
     assert.equal(parsePauseAt("0"), null);
-    for (const bad of ["", "100", "-3", "12.5", "abc"]) assert.throws(() => parsePauseAt(bad), /Invalid --pause-at/);
+    assert.equal(parsePauseAt("0%"), null);
+    for (const bad of ["", "100", "100left", "0left", "-3", "12.5", "abc", "left"]) assert.throws(() => parsePauseAt(bad), /Invalid --pause-at/);
+    assert.throws(() => parsePauseAt("abc", "--percent"), /Invalid --percent/, "named after the option it came from");
+  });
+
+  // 2026-11-18: a thread launched with `--pause-at 90`, meaning "at 90% used", was paused a minute in with 53% left.
+  it("refuses a plain --pause-at above 50 (almost always meant as percent used), taking it only as <n>left", () => {
+    for (const raw of ["90", "90%", "51"]) {
+      assert.throws(
+        () => parsePauseAt(raw),
+        (e) => e.code === "pause-at-ambiguous" && /percent of usage LEFT/.test(e.message) && e.hint.includes(`--pause-at ${100 - parseInt(raw, 10)}`),
+        raw,
+      );
+    }
+    assert.throws(() => parsePauseAt("90", "--percent"), (e) => e.code === "pause-at-ambiguous" && e.hint.startsWith("--percent 10"));
+    assert.equal(parsePauseAt("90left"), 90);
+    assert.equal(parsePauseAt("90% left"), 90);
+    assert.equal(parsePauseAt("90 LEFT"), 90);
   });
 
   it("uses the thread's own threshold, else the bot's default (any case), else none", () => {
@@ -200,6 +219,8 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
     advance: (ms) => (clock += ms),
     now: () => clock,
     pastRuns,
+    /** Hold the projection reads on `g.promise` (null: no more). */
+    setGate: (g) => (gate = g),
   };
 }
 
@@ -213,26 +234,26 @@ describe("low-usage pause: the watcher", () => {
     const t = setup({
       messages: {
         messageIds: () => ({ commandId: `cmd-${++n}`, messageId: `msg-${n}` }),
-        deliveryFor: async (projection) => (projections.push(projection), { mode: "queue", delivery: { after: "turn" } }),
+        deliveryFor: async (projection) => (projections.push(projection), { mode: "steer", delivery: { into: "turn" } }),
         sendMessage: async (threadId, message) => sent.push({ threadId, ...message }),
       },
     });
     await t.show(running("run_1"));
     assert.equal(projections.length, 1, "asked how to reach the turn, with the thread's projection");
-    assert.deepEqual(sent, [{ threadId: "a", text: PAUSE_MESSAGE, commandId: "cmd-1", messageId: "msg-1", delivery: { after: "turn" } }]);
+    assert.deepEqual(sent, [{ threadId: "a", text: PAUSE_MESSAGE, commandId: "cmd-1", messageId: "msg-1", delivery: { into: "turn" } }]);
     assert.deepEqual(t.recorded, ["msg-1"], "in the sent log first");
-    assert.equal(t.state.pauses.a.asked, "queue");
+    assert.equal(t.state.pauses.a.asked, "steer");
     await t.show(ended("run_1", "completed", t.now()));
     assert.deepEqual(sent[1], { threadId: "a", text: "/compact", commandId: "cmd-2", messageId: "msg-2" }, "no delivery: it starts a turn now");
   });
 
-  it("asks nothing while the backend holds the message back, and nothing when its turn can't take one", async () => {
+  it("asks nothing while the backend holds the message back, and ends the pause when the turn can't take one", async () => {
     let mode = "held";
     const sent = [];
     const t = setup({
       messages: {
         messageIds: () => ({ commandId: "c", messageId: "m" }),
-        deliveryFor: async () => ({ mode }),
+        deliveryFor: async () => ({ mode, ...(mode === "queue" ? { delivery: { after: "turn" } } : {}) }),
         sendMessage: async (threadId, message) => sent.push(message),
       },
     });
@@ -243,7 +264,19 @@ describe("low-usage pause: the watcher", () => {
     t.advance(60_000);
     await t.show(running("run_1"));
     assert.deepEqual(sent, []);
-    assert.equal(t.state.pauses.a.asked, "cannot-deliver");
+    assert.equal(t.state.pauses.a, undefined, "no pause it can't ask for");
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["cannot-steer"]);
+    // A backend that could only queue it behind the turn is not asked either: the message would start after the turn.
+    mode = "queue";
+    t.advance(60_000);
+    await t.show(running("run_2"));
+    assert.deepEqual(sent, []);
+    assert.equal(t.state.pauses.a, undefined);
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["cannot-steer", "cannot-steer"]);
+    // The turn's end is its own.
+    await t.show(ended("run_2", "completed", t.now()));
+    assert.deepEqual(t.posts.map((p) => p.status), ["completed"]);
+    assert.deepEqual(sent, [], "nothing compacted");
   });
 
   it("forgets a thread's last usage look once the thread is gone, so one that comes back is looked at again at once", async () => {
@@ -519,20 +552,129 @@ describe("low-usage pause: the watcher", () => {
     assert.equal(t.state.pauses.a.phase, "paused");
   });
 
-  it("queues the message when the provider can't steer, and the earlier turn's end goes out as the pause wake only", async () => {
-    const t = setup({ steer: false });
+  // 2026-11-18: a Claude thread (T3: its steering cuts off the running tool) launched with a threshold of 90 had the
+  // ask queued behind its turn a minute in. The turn finished its final report hours later; T3 then started the queued
+  // ask as a turn of its own, the pause compacted the thread, and the turn's completed wake was folded into the pause
+  // wake, itself folded until the resume two days later: the bot never heard the thread had finished.
+  it("replay 2026-11-18: a thread that finishes on its own while usage is low gets its completed wake, never an ask, compaction or pause", async () => {
+    let left = 53;
+    const t = setup({ steer: false, pauseAt: 90, percentLeft: () => left, wakeDefaults: { wakePolicy: "act" } });
     await t.show(running("run_1"));
-    assert.deepEqual(t.dispatched[0].dispatchMode, { type: "queue_after_active" });
-    // T3 makes the queued message the latest run while run_1 still runs, then run_1 ends unseen.
+    assert.ok(t.logs.some((l) => l.event === "pause-low-usage" && l.percentLeft === 53), "below the threshold it was given");
+    assert.deepEqual(t.dispatched, [], "no ask queued behind the running turn");
+    assert.equal(t.state.pauses.a, undefined);
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["cannot-steer"]);
+    // Hours of work, usage going down (39% left on the 5-hour window by the end).
+    left = 39;
+    for (let i = 0; i < 4; i++) {
+      t.advance(60 * 60_000);
+      await t.show(running("run_1"));
+    }
+    assert.deepEqual(t.dispatched, [], "not asked again for the same run");
+    // The final report: the run ends on its own.
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    t.advance(60_000);
+    await t.show(ended("run_1", "completed", endMs));
+    assert.deepEqual(t.posts.map((p) => [p.status, p.result?.runId]), [["completed", "run_1"]], "its own completed wake");
+    assert.deepEqual(t.dispatched, [], "no finish-and-stop message and no /compact into the finished thread");
+    assert.ok(!t.logs.some((l) => l.event === "wake-folded" || l.event === "pause-compacting" || l.event === "pause-ready"));
+    assert.equal(t.state.threads.a.key, "completed:run_1");
+  });
+
+  it("replay 2026-11-18: a pause an older watcher queued behind the turn never takes the turn's end over, nor compacts", async () => {
+    // As the previous watcher left it in notify-state.json: asked by queueing the message behind run_1.
+    const state = {
+      createdAt: T0,
+      threads: {},
+      pauses: {
+        a: { bot: "CoreBot", phase: "asked", runId: "run_1", pauseAt: 90, percentLeft: 53, resetAt: RESET, askedAt: new Date(START).toISOString(), commandId: "cmd-ask", messageId: "msg-ask", attempts: 1, asked: "queue" },
+      },
+      pauseAsked: { a: "run_1" },
+    };
+    const t = setup({ steer: false, pauseAt: 90, percentLeft: () => 39, state });
+    await t.show(running("run_1"));
+    assert.equal(t.state.pauses.a?.phase, "asked", "still waiting on the turn");
+    // run_1 finishes (its final report), then T3 starts the queued ask as run_2.
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    assert.equal(t.state.pauses.a, undefined, "the run ended on its own: the pause is over");
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["ended-on-its-own"]);
+    assert.deepEqual(t.posts.map((p) => [p.status, p.result?.runId]), [["completed", "run_1"]], "run_1's completed wake goes out");
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 20_000));
+    assert.deepEqual(t.dispatched, [], "no /compact");
+    assert.ok(!t.posts.some((p) => p.status === "paused-low-usage"));
+    assert.ok(!t.logs.some((l) => l.event === "wake-folded" || l.event === "pause-compacting"));
+  });
+
+  it("replay 2026-11-18, the same end found behind the queued ask's turn: it goes out as usual, never stood for by the pause", async () => {
+    const state = {
+      createdAt: T0,
+      threads: {},
+      pauses: {
+        a: { bot: "CoreBot", phase: "asked", runId: "run_1", pauseAt: 90, percentLeft: 53, resetAt: RESET, askedAt: new Date(START).toISOString(), commandId: "cmd-ask", messageId: "msg-ask", attempts: 1, asked: "queue" },
+      },
+      pauseAsked: { a: "run_1" },
+    };
+    const t = setup({ steer: false, pauseAt: 90, percentLeft: () => 39, state });
+    await t.show(running("run_1"));
+    // T3 shows the queued ask as the latest run while run_1 still runs, then run_1 ends unseen.
     await t.show({ ...running("run_2"), status: "queued", activeRunId: "run_1" });
+    assert.equal(t.state.pauses.a?.phase, "asked", "the asked run still runs ahead of the queued one");
     t.pastRuns.push({ id: "run_1", status: "completed", completedAt: new Date(START + 5_000).toISOString() });
     await t.show(running("run_2"));
+    assert.equal(t.state.pauses.a, undefined);
+    // run_2 is then looked at in its own right, and isn't asked either (this provider can't take it in).
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["moved-on", "cannot-steer"]);
     await t.show(ended("run_2", "completed", START + 20_000));
-    await t.show(running("run_3"));
-    await t.show(ended("run_3", "completed", START + 40_000));
-    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage"], "no completed wake for run_1 or run_2");
-    assert.ok(!t.logs.some((l) => l.event === "run-end-unknown"), "run_1's end was looked up, and stood for by the pause");
-    assert.equal(t.posts[0].result.runId, "run_2", "the turn that answered the pause");
+    assert.deepEqual(t.posts.map((p) => [p.status, p.runId ?? p.result?.runId]), [["completed", "run_1"], ["completed", "run_2"]], "run_1's end wakes the bot");
+    assert.ok(!t.logs.some((l) => l.event === "wake-folded" || l.event === "pause-compacting"));
+    assert.deepEqual(t.dispatched, []);
+  });
+
+  it("an ask that reaches the thread just after its run ended (T3 starts it as a turn of its own) never compacts, and the run's end still wakes the bot", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    const [askCommand] = t.dispatched;
+    assert.deepEqual(askCommand.dispatchMode, { type: "steer_active", targetRunId: "run_1" });
+    // run_1 had just finished its own final turn: T3 started the steered ask as run_2.
+    const endMs = t.now();
+    t.pastRuns.push({ id: "run_1", status: "completed", completedAt: new Date(endMs).toISOString() });
+    t.pastRuns.push({ id: "run_2", status: "running", userMessageId: askCommand.messageId });
+    await t.show(ended("run_1", "completed", endMs));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "no /compact");
+    assert.equal(t.state.pauses.a, undefined);
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["ask-own-turn"]);
+    assert.deepEqual(t.posts.map((p) => [p.status, p.result?.runId]), [["completed", "run_1"]], "run_1's completed wake, handed back");
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 10_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.ok(!t.posts.some((p) => p.status === "paused-low-usage"));
+  });
+
+  it("an end held for the compaction and handed back once the thread is past it is looked up, not lost", async () => {
+    const t = setup({ wakeDefaults: { wakePolicy: "all" } });
+    await t.show(running("run_1"));
+    const [askCommand] = t.dispatched;
+    const endMs = t.now();
+    t.pastRuns.push({ id: "run_1", status: "completed", completedAt: new Date(endMs).toISOString() });
+    t.pastRuns.push({ id: "run_2", status: "running", userMessageId: askCommand.messageId });
+    // The compaction's check is held up while the shell moves on to run_2.
+    let open;
+    const gate = { promise: new Promise((r) => (open = r)) };
+    t.setGate(gate);
+    await t.glance(ended("run_1", "completed", endMs));
+    assert.equal(t.state.pauses.a?.phase, "compacting");
+    assert.equal(t.posts.length, 0, "held for the pause");
+    await t.glance(running("run_2"));
+    t.setGate(null);
+    open();
+    await t.flush();
+    await t.show(running("run_2"));
+    assert.equal(t.state.pauses.a, undefined);
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "no /compact");
+    assert.deepEqual(t.posts.map((p) => [p.status, p.runId ?? p.result?.runId]), [["completed", "run_1"]], "looked up behind run_2 and sent");
   });
 
   it("never steers into a provider whose steering cuts off a running tool, and never restarts a turn", () => {
@@ -542,11 +684,10 @@ describe("low-usage pause: the watcher", () => {
       mode: "steer",
       delivery: { type: "steer_active", targetRunId: "run_1" },
     });
-    // Claude as T3 reports it: steering interrupts the running tool, so the message is queued.
-    assert.deepEqual(pauseDelivery(caps({ supportsActiveSteering: true, activeSteeringInterruptsTools: true, supportsQueuedMessages: true })), {
-      mode: "queue",
-      delivery: { type: "queue_after_active" },
-    });
+    // Claude as T3 reports it: steering interrupts the running tool, and a queued message would only start once the
+    // turn has ended, on a thread that already finished: it can't be asked.
+    assert.deepEqual(pauseDelivery(caps({ supportsActiveSteering: true, activeSteeringInterruptsTools: true, supportsQueuedMessages: true })), { mode: "none" });
+    assert.deepEqual(pauseDelivery(caps({ supportsQueuedMessages: true })), { mode: "none" });
     assert.deepEqual(pauseDelivery(caps({ supportsSteeringByInterruptRestart: true })), { mode: "none" });
     assert.deepEqual(pauseDelivery({ runs: [] }), { mode: "idle" });
     // A pending question or approval: nothing goes in (a message would answer it), even to an idle thread.

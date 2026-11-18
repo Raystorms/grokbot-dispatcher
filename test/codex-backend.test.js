@@ -1219,6 +1219,22 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
+  it("a low-usage pause ask finds the turn over: nothing is sent, no turn is started, nothing in the sent log", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = seed(26, "busy");
+        // The turn the ask was for has just finished.
+        daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
+        const worker = openWorker({ bot: BOT, backend: codexBackend });
+        const ids = worker.events.messageIds();
+        const out = await worker.events.message(threadId, { text: "Please wrap up.", ...ids, delivery: { type: "steer" } });
+        assert.deepEqual(out, { messageId: ids.messageId, turnEnded: true });
+        assert.equal(daemon.callsOf("turn/steer").length + daemon.callsOf("turn/start").length, 0, "never a turn of its own on a finished thread");
+        assert.deepEqual(readSentLog(BOT).threads[threadId]?.messages ?? [], []);
+      }),
+    );
+  });
+
   it("a thread followed because the daemon said a turn ran there is no longer followed once that turn has ended", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
