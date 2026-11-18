@@ -596,3 +596,50 @@ describe("the bot's own settle", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
   });
 });
+
+describe("a stall is no end: the run's end still goes out after it", () => {
+  const t0 = "2026-11-17T19:50:00.000Z";
+  const END = "2026-11-17T20:00:00.000Z";
+  const held = (o = {}) => completed("th_a", 1, t0, END, { pendingBackgroundTasks: [SUBAGENT], ...o });
+  const stalledFirst = async (s) => {
+    await s.start(running("th_a", 1, t0));
+    await s.show(END, held());
+    await s.show("2026-11-17T20:21:00.000Z");
+    await s.show("2026-11-17T20:22:00.000Z");
+    assert.deepEqual(s.posts.map((p) => p.status), ["stalled"]);
+  };
+
+  it("a pending-work stall went out, then T3 settles the thread with the work still out: the completion goes out as the final wake", async () => {
+    const s = setup();
+    await stalledFirst(s);
+    await s.show("2026-11-17T20:30:00.000Z", held({ settledAt: "2026-11-17T20:29:59.000Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["stalled", undefined], ["completed", true]]);
+  });
+
+  it("the bot settles after a pending-work stall: the completion still goes out as the final wake", async () => {
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:25:00.000Z" }] });
+    await stalledFirst(s);
+    await s.show("2026-11-17T20:25:01.000Z", held({ settledAt: "2026-11-17T20:25:00.100Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["stalled", undefined], ["completed", true]]);
+  });
+
+  it("an unwoken stall stood for the end: settled after it, the thread stays quiet; a stall without the mark doesn't", async () => {
+    const r1 = run("th_a", 1);
+    // A restart's state (this file's layout is the point): the stall about run 1 went out, marked or not.
+    const restart = (mark) => ({
+      createdAt: "2026-11-17T18:00:00.000Z",
+      lastSeenAt: "2026-11-17T20:25:00.000Z",
+      threads: { th_a: { bot: "CoreBot", key: `stalled:${r1}`, status: "stalled", at: "2026-11-17T20:20:00.000Z", outcome: "notified", sentAt: "2026-11-17T20:20:00.000Z", ...mark } },
+      woken: { th_a: { [`${r1}|stalled`]: { sentAt: "2026-11-17T20:20:00.000Z", resends: 0, at: "2026-11-17T20:20:00.000Z", ...mark } } },
+    });
+    const shown = completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:26:00.000Z" });
+    const quiet = setup({ state: restart({ unwoken: true }), now: "2026-11-17T20:27:00.000Z" });
+    await quiet.snapshot(shown);
+    await quiet.show("2026-11-17T20:28:00.000Z");
+    assert.deepEqual(quiet.posts, []);
+    const owed = setup({ state: restart({}), now: "2026-11-17T20:27:00.000Z" });
+    await owed.snapshot(shown);
+    await owed.show("2026-11-17T20:28:00.000Z");
+    assert.deepEqual(owed.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+});
