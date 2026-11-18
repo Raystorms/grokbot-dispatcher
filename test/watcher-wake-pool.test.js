@@ -301,6 +301,25 @@ describe("wake pool", () => {
     assert.equal(s.posts.length, 1, "answered: nothing re-sent");
   });
 
+  it("a held end released behind a later wake that already told the bot of it is let go: recorded superseded, never carried", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(56);
+    assert.equal(s.state.threads.th_a.outcome, "pool-held");
+    // Meanwhile an unwoken stall about A's run went out (an older watcher's, kept in the state file): it stood for that end.
+    s.state.woken.th_a = { [`${run("th_a", 1)}|stalled`]: { sentAt: at(40), resends: 0, at: at(40), unwoken: true } };
+    await s.show(60, running("th_b", 2));
+    await s.show(87);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.state.threads.th_a.outcome, "superseded");
+    await s.show(100, done("th_b", 2, 100));
+    await s.show(150);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+    assert.equal(s.logs.filter((l) => l.event === "skip-stale" && l.threadId === "th_a").length, 1);
+  });
+
   it("a pause wake held while its compaction still runs past its cap is carried, not dropped (Codex review)", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c", 2));

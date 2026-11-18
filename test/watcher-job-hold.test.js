@@ -204,7 +204,7 @@ describe("background jobs: the cap", () => {
     const { core, posts, tick, env, logs } = setup();
     let cpu = 5000;
     let busy = true;
-    env.procs = () => processTable({ replay: { cpuMs: busy ? (cpu += 3000) : cpu } });
+    env.procs = () => processTable({ replay: { cpuMs: busy ? (cpu += 10_000) : cpu } });
     core.applyHttpSnapshot({ threads: [shell()] });
     await core.evaluate();
     await flush();
@@ -298,7 +298,7 @@ describe("a pending-work stall waits while the work's processes still do somethi
     let cpu = 5000;
     const busy = { value: true };
     // The suite the turn started (pid 24) burns CPU between scans while `busy`.
-    const procs = () => processTable({ replay: { cpuMs: busy.value ? (cpu += 2000) : cpu } });
+    const procs = () => processTable({ replay: { cpuMs: busy.value ? (cpu += 10_000) : cpu } });
     const { core, posts, logs, tick } = setup({ procs, stallMs: 20 * MIN });
     core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [{ taskId: "t1", kind: "command", description: "npm test" }] })] });
     await core.evaluate();
@@ -331,9 +331,9 @@ describe("a pending-work stall waits while the work's processes still do somethi
 describe("busy work puts a wake off only so long", () => {
   const task = { taskId: "t1", kind: "command", description: "npm run dev" };
 
-  it("a dev server ticking over (a few ms of CPU a minute) is idle: one stalled wake at the window", async () => {
+  it("a dev server ticking over (a polling watcher, about 3 s of CPU a minute) is idle: one stalled wake at the window", async () => {
     let cpu = 5000;
-    const { core, posts, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: (cpu += 30) } }), stallMs: 20 * MIN });
+    const { core, posts, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: (cpu += 3000) } }), stallMs: 20 * MIN });
     core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
     await core.evaluate();
     await flush();
@@ -374,7 +374,7 @@ describe("a dry run holds a busy stall as the live watcher would", () => {
   it("logs no stall while the work's processes are busy, then one once they sit idle", async () => {
     let cpu = 5000;
     let busy = true;
-    const { core, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: busy ? (cpu += 3000) : cpu } }), stallMs: 20 * MIN, deps: { dryRun: true } });
+    const { core, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: busy ? (cpu += 10_000) : cpu } }), stallMs: 20 * MIN, deps: { dryRun: true } });
     core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [{ taskId: "t1", kind: "command", description: "npm test" }] })] });
     await core.evaluate();
     await flush();

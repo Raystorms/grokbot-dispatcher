@@ -587,6 +587,27 @@ describe("the bot's own settle", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
   });
 
+  it("read --settle before the last end's wake went out: the bot read that turn, so the ends folded behind it get no final wake", async () => {
+    const run1 = { key: `completed:${run("th_a", 1)}`, status: "completed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" };
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:36.000Z" }] });
+    await s.start(running("th_a", 2, t0));
+    // Run 1's end was folded for a next wake (as a hidden end the thread moved on from leaves it).
+    s.state.foldedEnds = { th_a: [run1] };
+    await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 2, t0, END));
+    assert.deepEqual(s.posts, [], "waiting out its settle window");
+    s.env.readAt = "2026-11-17T20:03:35.000Z";
+    await s.show("2026-11-17T20:03:37.000Z", completed("th_a", 2, t0, END, { settledAt: "2026-11-17T20:03:36.100Z" }));
+    await s.show("2026-11-17T20:05:00.000Z");
+    assert.deepEqual(s.posts, []);
+    // Settled by T3 instead (no read): the latest end goes out as the final wake, carrying run 1's.
+    const t3 = setup();
+    await t3.start(running("th_a", 2, t0));
+    t3.state.foldedEnds = { th_a: [run1] };
+    await t3.show("2026-11-17T20:03:31.000Z", completed("th_a", 2, t0, END));
+    await t3.show("2026-11-17T20:03:37.000Z", completed("th_a", 2, t0, END, { settledAt: "2026-11-17T20:03:36.100Z" }));
+    assert.deepEqual(t3.posts.map((p) => [p.final, p.foldedEnds?.map((e) => e.runId)]), [[true, [run("th_a", 1)]]]);
+  });
+
   it("a run still going when the bot settled ends in a final wake", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:00.000Z" }] });
     await s.start(running("th_a", 1, t0));
