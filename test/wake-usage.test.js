@@ -358,7 +358,7 @@ describe("wake usage: on every watcher POST", () => {
     assert.equal(posts[0].status, "completed");
   });
 
-  it("checks the thread again after usage is read: settled meanwhile, nothing is sent", async () => {
+  it("checks the thread again after usage is read: settled meanwhile, the wake as planned is not sent, the final wake is", async () => {
     let release;
     const { core, posts } = setup(() => new Promise((r) => (release = r)));
     core.applyHttpSnapshot({ threads: [thread("a")] });
@@ -366,9 +366,15 @@ describe("wake usage: on every watcher POST", () => {
     await new Promise((r) => setImmediate(r));
     assert.equal(typeof release, "function", "usage is being read");
     core.applyHttpSnapshot({ threads: [thread("a", { settledAt: AFTER })] });
-    release({ at: AFTER, self: null });
+    const first = release;
+    first({ at: AFTER, self: null });
     await done;
-    assert.equal(posts.length, 0);
+    assert.equal(posts.length, 0, "the wake as planned stopped at the check");
+    for (let i = 0; i < 10 && release === first; i++) await new Promise((r) => setImmediate(r));
+    assert.notEqual(release, first, "the final wake reads usage in turn");
+    release({ at: AFTER, self: null });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    assert.deepEqual(posts.map((p) => [p.status, p.final]), [["completed", true]]);
   });
 
   it("drops a wake without a result block whose state was recorded while usage was read", async () => {

@@ -73,7 +73,7 @@ describe("watcher: result block in the wake", () => {
     assert.ok(Buffer.byteLength(JSON.stringify(posts[0])) < RESULT_TEXT_MAX + 4_000);
   });
 
-  it("a settle while the result is being built stops the wake", async () => {
+  it("a settle while the result is being built stops the wake as planned; the end goes out as the final wake instead", async () => {
     let release;
     const gate = new Promise((r) => (release = r));
     const { core, posts } = setup({ fetchResultProjection: () => gate.then(() => projection()) });
@@ -83,7 +83,8 @@ describe("watcher: result block in the wake", () => {
     core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ pendingBackgroundTasks: [], settledAt: at(MIN) }) }]);
     release();
     await sent;
-    assert.equal(posts.length, 0);
+    await flush();
+    assert.deepEqual(posts.map((p) => [p.status, p.final]), [["completed", true]]);
   });
 
   it("the result lookup as a whole is bounded, ticket request included", async () => {
