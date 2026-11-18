@@ -344,6 +344,25 @@ describe("busy work puts a wake off only so long", () => {
     assert.equal(posts.filter((p) => !p.resend).length, 1);
   });
 
+  it("a dev server starting a short child between the looks (a poll, a git status) is still idle; a new process that works is busy", async () => {
+    let n = 0;
+    const child = (cpuMs) => () => processTable({ replay: { cpuMs: 5000 }, extra: [proc(900 + ++n, 24, "git.exe", { cmd: "git status", cwd: `${WT}\\`, createdMs: Date.parse(at(19 * MIN)), cpuMs })] });
+    const quiet = setup({ procs: child(40), stallMs: 20 * MIN });
+    quiet.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
+    await quiet.core.evaluate();
+    await flush();
+    await quiet.tick(22 * MIN);
+    assert.deepEqual(quiet.posts.map((p) => p.status), ["stalled"]);
+    assert.equal(quiet.logs.filter((l) => l.event === "hold-stall-busy").length, 0);
+    const working = setup({ procs: child(20_000), stallMs: 20 * MIN });
+    working.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
+    await working.core.evaluate();
+    await flush();
+    await working.tick(22 * MIN);
+    assert.deepEqual(working.posts, []);
+    assert.ok(working.logs.some((l) => l.event === "hold-stall-busy"));
+  });
+
   it("work that never stops using CPU (spinning) still gets its stalled wake, 2 hours on", async () => {
     let cpu = 5000;
     const { core, posts, tick } = setup({ procs: () => processTable({ replay: { cpuMs: (cpu += 30_000) } }), stallMs: 20 * MIN });

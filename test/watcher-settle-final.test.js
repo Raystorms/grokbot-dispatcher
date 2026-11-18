@@ -591,7 +591,8 @@ describe("the bot's own settle", () => {
     const run1 = { key: `completed:${run("th_a", 1)}`, status: "completed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" };
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:36.000Z" }] });
     await s.start(running("th_a", 2, t0));
-    // Run 1's end was folded for a next wake (as a hidden end the thread moved on from leaves it).
+    // Run 1's end was folded for a next wake (as a hidden end the thread moved on from leaves it). A direct state write:
+    // the fold as folds.js keeps it, without driving a hidden run through the core.
     s.state.foldedEnds = { th_a: [run1] };
     await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 2, t0, END));
     assert.deepEqual(s.posts, [], "waiting out its settle window");

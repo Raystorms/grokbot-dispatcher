@@ -113,6 +113,10 @@ describe("busy thread: the planner", () => {
     assert.equal(isBusy(shell()), false);
     for (const s of ["preparing", "starting", "running", "waiting"]) assert.equal(isBusy(shell({ activityRunStatus: s })), true, s);
     for (const s of ["completed", "failed", null]) assert.equal(isBusy(shell({ activityRunStatus: s })), false, String(s));
+    // The planner agrees: no wake for the latest end while that run goes on (it isn't planned and dropped on every pass).
+    const now = Date.parse("2026-10-23T09:30:00.000Z");
+    assert.equal(deriveNotifyState(shell({ activityRunStatus: "running" }), now), null);
+    assert.equal(deriveNotifyState(shell(), now)?.status, "completed");
   });
 
   it("a run T3 started from a background wake is no message written after a wake (messageAfter)", () => {

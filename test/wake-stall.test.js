@@ -152,6 +152,7 @@ describe("watcher: stalled wake", () => {
     assert.deepEqual(posts.map((p) => p.status), ["stalled", "completed"]);
     assert.equal(posts[1].at, T_DONE, "about the turn's end");
     assert.ok(!logs.some((l) => l.event === "skip-stale"));
+    // A direct state read: the recorded end is what a restart dedupes against (below).
     assert.equal(state.threads.a.key, `completed:${RUN}`);
     // The same end twice is a duplicate: planned again (a restart), never sent again.
     const again = setup({ state });

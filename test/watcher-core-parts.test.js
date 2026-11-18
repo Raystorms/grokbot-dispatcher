@@ -190,6 +190,7 @@ describe("watcher core parts: the thread's flags on a wake", () => {
     assert.deepEqual(threadFlags(shell({ status: "running", activeRunId: "run_1" })), { running: true, queued: false });
     // The latest run ended, but one behind it still goes (T3's activityRunStatus).
     assert.deepEqual(threadFlags(shell({ activityRunStatus: "waiting" })), { running: true, queued: false });
+    assert.deepEqual(threadFlags(shell({ activityRunStatus: "queued" })), { running: false, queued: true }, "as isBusy counts it");
     assert.deepEqual(threadFlags(shell({ status: "queued", activeRunId: "run_1", latestRunId: "run_2" })), { running: true, queued: true });
     assert.deepEqual(threadFlags(shell({ status: "queued" })), { running: false, queued: true });
     assert.deepEqual(threadFlags(undefined), {}, "a thread not seen: nothing claimed");

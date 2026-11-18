@@ -307,6 +307,7 @@ describe("wake pool", () => {
     await s.show(10, done("th_a", 1, 10));
     await s.show(30, done("th_b", 1, 30));
     await s.show(56);
+    // Direct state reads and writes: the hold is a record, and the release is meant to replace it (no reader exposes it).
     assert.equal(s.state.threads.th_a.outcome, "pool-held");
     // Meanwhile an unwoken stall about A's run went out (an older watcher's, kept in the state file): it stood for that end.
     s.state.woken.th_a = { [`${run("th_a", 1)}|stalled`]: { sentAt: at(40), resends: 0, at: at(40), unwoken: true } };
