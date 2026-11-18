@@ -45,7 +45,9 @@ function world({ ci = {}, home } = {}) {
     cwd: dir,
     now: () => now,
     readSettings: () => ({}),
-    organizeThread: async ({ thread }) => {
+    // A settle on the bot's behalf leaves a thread it keeps open as it is (lib/sessions/thread-actions.js organizeThread `auto`).
+    organizeThread: async ({ thread, auto }) => {
+      if (auto && getThread(thread)?.keepOpen) return { threadId: thread, action: "settle", settled: false, keptOpen: true };
       settled.push(thread);
       return { threadId: thread, action: "settle" };
     },

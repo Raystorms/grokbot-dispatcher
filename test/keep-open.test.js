@@ -59,7 +59,12 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }
   const reopens = [];
   const state = { createdAt: "2026-11-17T18:00:00.000Z", threads: {} };
   const settled = { threads: {} };
-  const env = { reopenError: null };
+  /**
+   * `reopenError`: the unsettle fails with it; `onReopen`: runs while the unsettle is on its way; `takeovers`: what
+   * takeover.json holds; `projection`: what a projection read waits for (a user message being classified); `settles`:
+   * the threads settled again.
+   */
+  const env = { reopenError: null, onReopen: null, takeovers: {}, projection: null, settles: [] };
   const core = createWatcherCore({
     pendingWork,
     state,
@@ -79,11 +84,23 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }
     fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
     headCommit: async () => null,
     // The user took the thread over (takeover.json), with takeover detection on.
-    ...(takenOver ? { fetchProjection: async () => ({ runs: [], visibleTurnItems: [] }), readTakeovers: () => ({ threads: { th_a: { state: "taken-over" } } }) } : {}),
+    ...(takenOver
+      ? {
+          fetchProjection: async () => (env.projection ? env.projection : { runs: [], visibleTurnItems: [] }),
+          readTakeovers: () => ({ threads: env.takeovers }),
+          readSent: () => ({ messages: new Map(), requests: new Map() }),
+        }
+      : {}),
+    // The store's mark as it is now: the tracked list's.
+    isKeptOpen: (threadId) => tracked.find((t) => t.threadId === threadId)?.keepOpen === true,
+    settleThread: async (threadId) => {
+      env.settles.push(threadId);
+    },
     ...(reopen
       ? {
           reopenThread: async (threadId) => {
             reopens.push({ threadId, at: new Date(clock.now).toISOString(), posted: posts.length });
+            env.onReopen?.();
             if (env.reopenError) throw new Error(env.reopenError);
             return { threadId };
           },
@@ -226,6 +243,7 @@ describe("keep-open: T3 settles a marked thread on its PR's merge", () => {
       );
     }
     const s = setup({ takenOver: true });
+    s.env.takeovers = { th_a: { state: "taken-over" } };
     await s.start(completed("th_a", 1, START, END));
     await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
     await s.show("2026-11-17T20:06:00.000Z");
@@ -261,6 +279,58 @@ describe("keep-open: T3 settles a marked thread on its PR's merge", () => {
     await s.show(new Date(t + 1000).toISOString());
     assert.ok(s.settled.threads.th_a, "left settled");
     assert.equal(s.reopens.length, KEEP_OPEN_MAX_TRIES);
+  });
+});
+
+describe("keep-open: the watcher's edge cases", () => {
+  it("an unsettle that goes through while the thread still shows the same settle is tried at most KEEP_OPEN_MAX_TRIES times", async () => {
+    const s = setup();
+    await s.start(completed("th_a", 1, START, END));
+    let t = Date.parse("2026-11-17T20:05:00.000Z");
+    await s.show(new Date(t).toISOString(), completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
+    for (let i = 0; i < KEEP_OPEN_MAX_TRIES + 2; i++) {
+      t += KEEP_OPEN_RETRY_MS + 1000;
+      await s.show(new Date(t).toISOString());
+    }
+    assert.equal(s.reopens.length, KEEP_OPEN_MAX_TRIES);
+    assert.equal(s.events("keep-open-gave-up").length, 1);
+    assert.ok(s.settled.threads.th_a, "left settled");
+  });
+
+  // The settle's final wake waits for the classification (skip-checking), so the thread isn't done with yet either.
+  it("settled while a user message in it is still being classified: neither unsettled nor left settled meanwhile", async () => {
+    const s = setup({ takenOver: true });
+    await s.start(completed("th_a", 1, START, END, { latestUserMessageAt: START }));
+    // A new user message: its classification reads the thread's projection, which doesn't answer yet.
+    s.env.projection = new Promise(() => {});
+    await s.show("2026-11-17T20:04:00.000Z", completed("th_a", 1, START, END, { latestUserMessageAt: "2026-11-17T20:04:00.000Z" }));
+    await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, START, END, { latestUserMessageAt: "2026-11-17T20:04:00.000Z", settledAt: "2026-11-17T20:05:00.000Z" }));
+    await s.show("2026-11-17T20:06:00.000Z");
+    assert.deepEqual(s.reopens, []);
+    assert.equal(s.settled.threads.th_a, undefined, "not moved meanwhile");
+    assert.deepEqual(s.events("keep-open-skipped"), []);
+  });
+
+  it("the bot's settle took the mark off since the pass's list was read: no unsettle", async () => {
+    const s = setup();
+    await s.start(completed("th_a", 1, START, END));
+    // The store says unmarked; the watcher's list (read at the start of the pass) still says marked.
+    const list = s.tracked[0];
+    let reads = 0;
+    Object.defineProperty(list, "keepOpen", { get: () => (reads++ === 0 ? true : undefined), configurable: true });
+    await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
+    assert.deepEqual(s.reopens, []);
+  });
+
+  it("the bot's settle lands while the unsettle is on its way: settled again", async () => {
+    const s = setup();
+    s.env.onReopen = () => delete s.tracked[0].keepOpen;
+    await s.start(completed("th_a", 1, START, END));
+    await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
+    assert.equal(s.reopens.length, 1);
+    assert.deepEqual(s.env.settles, ["th_a"]);
+    assert.equal(s.events("keep-open-resettled").length, 1);
+    assert.equal(s.events("keep-open-unsettled").length, 0);
   });
 });
 
@@ -354,7 +424,7 @@ describe("keep-open: the mark in the thread store", () => {
     });
   });
 
-  it("an explicit settle clears the mark and the thread stays settled; a failed settle keeps it", async () => {
+  it("an explicit settle clears the mark and the thread stays settled; the mark stays off when the settle fails", async () => {
     await withStore(async (calls) => {
       await keepOpenThread({ bot: BOT_ID, thread: "th_own" });
       const out = await organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle" });
@@ -368,10 +438,19 @@ describe("keep-open: the mark in the thread store", () => {
       async () => {
         await keepOpenThread({ bot: BOT_ID, thread: "th_own" });
         await assert.rejects(organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle" }), /boom/);
-        assert.equal(marked("th_own"), true, "put back");
+        assert.equal(marked("th_own"), false, "it may have landed: the bot asked for it to end");
       },
       { settleError: "boom" },
     );
+  });
+
+  it("a settle on the bot's behalf (merge) leaves a marked thread unsettled and marked", async () => {
+    await withStore(async (calls) => {
+      await keepOpenThread({ bot: BOT_ID, thread: "th_own" });
+      assert.deepEqual(await organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle", auto: true }), { threadId: "th_own", action: "settle", settled: false, keptOpen: true });
+      assert.deepEqual(calls, []);
+      assert.equal(marked("th_own"), true);
+    });
   });
 
   it("unsettle leaves the mark as it is", async () => {
@@ -407,6 +486,14 @@ describe("keep-open: the mark in the thread store", () => {
         calls.filter((c) => c[0] === "send"),
         [["send", "th_own"]],
       );
+    });
+  });
+
+  it("send --keep-open refused for a key used for another message leaves no mark", async () => {
+    await withStore(async () => {
+      await send({ values: { bot: BOT_ID, thread: "th_own", prompt: "One.", key: "k1" }, flags: {}, lists: {} });
+      await assert.rejects(send({ values: { bot: BOT_ID, thread: "th_own", prompt: "Two.", key: "k1" }, flags: { "keep-open": true }, lists: {} }), (e) => e.code === "command-key-reused");
+      assert.equal(marked("th_own"), false);
     });
   });
 
