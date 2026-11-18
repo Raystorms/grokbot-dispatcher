@@ -438,15 +438,16 @@ describe("wake pool", () => {
     }
   });
 
-  it("a held end of a thread settled meanwhile is dropped", async () => {
+  it("a held end of a thread settled meanwhile goes out by itself as its final wake, not pooled", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
     await s.show(10, done("th_a", 1, 10));
     await s.show(30, done("th_b", 1, 30));
     await s.show(56);
     await s.show(60, done("th_a", 1, 10, { settledAt: at(60) }));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status, p.final]), [["th_a", "completed", true]], "at once, on the settle");
     await s.show(76);
-    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled, p.final]), [["th_a", undefined, true], ["th_b", undefined, undefined]]);
   });
 
   it("a dry run logs the one pooled wake it would send", async () => {
@@ -461,7 +462,7 @@ describe("wake pool", () => {
     assert.deepEqual(s.posts, []);
   });
 
-  it("a held end settled while the carrying wake reads its result is left out of that wake (Codex review)", async () => {
+  it("a held end settled while the carrying wake reads its result is left out of that wake, and goes out as its final wake (Codex review)", async () => {
     let s;
     const onFetch = async (threadId) => {
       if (threadId === "th_a" && s.clock.now >= Date.parse(at(76))) s.core.applyStreamValues([{ kind: "thread.updated", sequence: 999, thread: done("th_a", 1, 10, { settledAt: at(76) }) }]);
@@ -472,7 +473,7 @@ describe("wake pool", () => {
     await s.show(30, done("th_b", 1, 30));
     await s.show(56);
     await s.show(76);
-    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled, p.final]), [["th_b", undefined, undefined], ["th_a", undefined, true]]);
   });
 
   it("a held end of a thread the user took over is neither carried nor sent by itself (Codex review)", async () => {

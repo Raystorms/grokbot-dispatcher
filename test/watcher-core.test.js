@@ -300,7 +300,7 @@ describe("watcher core: once per state change", () => {
     assert.equal(state.threads.a.key, "approval:req_1");
   });
 
-  it("drops a queued state when the thread was settled before it could be sent", async () => {
+  it("drops a queued question when the thread was settled before it could be sent; the settled turn's end goes out as its final wake", async () => {
     let release;
     const gate = new Promise((r) => (release = r));
     const { core, posts, logs } = setup({
@@ -320,20 +320,24 @@ describe("watcher core: once per state change", () => {
     release();
     await first;
     await new Promise((r) => setImmediate(r));
-    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    // run_2 ended as T3 settled the thread: a settle is not the thread moving on, so that end still reaches the bot.
+    assert.deepEqual(posts.map((p) => [p.status, p.final]), [["completed", undefined], ["completed", true]]);
     assert.ok(logs.some((l) => l.event === "skip-settled" && l.status === "question-pending"));
   });
 
-  it("sends nothing when the settle arrives in the same stream chunk as the completion", async () => {
+  it("a settle in the same stream chunk as the completion: the end goes out as the final wake, once", async () => {
     const { core, posts, logs } = setup();
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread("a", { status: "running", latestRunCompletedAt: null })] });
     core.applyStreamValues([
       { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a") },
       { kind: "thread.updated", sequence: 3, location: "active", thread: thread("a", { settledAt: AFTER, settledOverride: "settled" }) },
     ]);
-    await new Promise((r) => setImmediate(r));
-    assert.equal(posts.length, 0);
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     assert.ok(logs.some((l) => l.event === "skip-settled" && l.status === "completed"));
+    assert.deepEqual(posts.map((p) => [p.status, p.final]), [["completed", true]]);
+    await core.evaluate();
+    await core.evaluate();
+    assert.equal(posts.length, 1, "once");
   });
 
   it("ignores an HTTP snapshot older than the stream for that thread", async () => {

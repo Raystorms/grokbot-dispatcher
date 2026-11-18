@@ -1,0 +1,310 @@
+// A settle is never the thread moving on (lib/watcher/core/finals.js watchSettles): a run end the bot has not heard of
+// yet goes out as the thread's final wake when T3 settles the thread at the same moment (its PR merged in the last
+// turn) or while the end is held (settle window, wake pool, wake group, pending work, background jobs), and so do ends
+// folded into a next wake that a settled thread never gets. A settled thread that was woken, or one the user runs a
+// turn in after it moved to the Settled section, stays quiet.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
+import { MIN, at as jobAt, flush as jobFlush, setup as jobSetup, shell as jobShell } from "./job-hold-helpers.js";
+
+const run = (id, n) => `run:${id}:ordinal:${n}`;
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
+
+const shell = (id, o = {}) => ({
+  id,
+  projectId: "proj_1",
+  title: `T ${id}`,
+  status: "completed",
+  latestRunId: run(id, 1),
+  activeRunId: null,
+  latestRunRequestedAt: "2026-11-17T19:50:00.000Z",
+  latestRunStartedAt: "2026-11-17T19:50:00.000Z",
+  latestRunCompletedAt: "2026-11-17T19:55:00.000Z",
+  pendingRuntimeRequest: null,
+  pendingBackgroundTasks: [],
+  settledAt: null,
+  ...o,
+});
+const running = (id, n, startedAt, o = {}) =>
+  shell(id, { status: "running", latestRunId: run(id, n), activeRunId: run(id, n), latestRunStartedAt: startedAt, latestRunCompletedAt: null, ...o });
+const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: startedAt, latestRunCompletedAt: completedAt, ...o });
+
+/**
+ * A core on a fake clock under the default wake policy (`act`: a 45 s settle window, a 30 s pool), with its Settled
+ * section in memory. `show(iso, ...threads)`: T3's stream shows those threads at `iso`, then the passes (and timers due).
+ */
+function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given, settled: givenSettled, previousSeenAt, now = "2026-11-17T19:50:00.000Z" } = {}) {
+  const clock = { now: Date.parse(now) };
+  const posts = [];
+  const logs = [];
+  const timers = [];
+  const state = given ?? { createdAt: "2026-11-17T18:00:00.000Z", threads: {} };
+  const settled = givenSettled ?? { threads: {} };
+  const core = createWatcherCore({
+    pendingWork,
+    state,
+    settled,
+    persistSettled: () => true,
+    persist: () => {},
+    // The store marks a thread Settled once the watcher moved it there (no bot reopen mark: a later unsettle is the user's).
+    readTracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
+    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } } }),
+    post: async (_e, payload) => {
+      posts.push(payload);
+      return { ok: true, status: 200, attempts: 1 };
+    },
+    log: (event, fields) => logs.push({ event, at: new Date(clock.now).toISOString(), ...fields }),
+    now: () => clock.now,
+    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
+    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
+    headCommit: async () => null,
+    ...(previousSeenAt ? { previousSeenAt } : {}),
+  });
+  let seq = 1;
+  const show = async (iso, ...threads) => {
+    clock.now = Date.parse(iso);
+    if (threads.length) core.applyStreamValues(threads.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
+    for (let i = 0; i < 3; i++) {
+      for (const t of timers.splice(0)) {
+        if (t.due <= clock.now) t.fn();
+        else timers.push(t);
+      }
+      await core.evaluate();
+      await flush();
+    }
+  };
+  /** The watcher's first look shows `threads` as they are (a restart, a catch-up). */
+  const snapshot = async (...threads) => {
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads });
+    await core.evaluate();
+    await flush();
+  };
+  /**
+   * A watcher already running: its first look shows each thread idle after a turn from before it started (recorded
+   * as baseline), and only then `threads` (the turn the test is about starts under it, as on the night).
+   */
+  const start = async (...threads) => {
+    await snapshot(...threads.map((t) => shell(t.id, { latestRunId: run(t.id, 0), latestRunStartedAt: "2026-11-17T17:00:00.000Z", latestRunCompletedAt: "2026-11-17T17:10:00.000Z" })));
+    await show(new Date(clock.now).toISOString(), ...threads);
+  };
+  const events = (name) => logs.filter((l) => l.event === name);
+  return { core, posts, logs, state, settled, clock, show, start, snapshot, events };
+}
+
+describe("settled at the end of the last turn (the 2026-11-17 replays)", () => {
+  it("settled ~30 ms after the final message, while the end waits out its settle window: the end goes out as the final wake", async () => {
+    const s = setup();
+    await s.start(running("th_a", 1, "2026-11-17T19:50:00.000Z"));
+    // The final assistant message at .608: the watcher sees the run completed and holds it for its 45 s window.
+    await s.show("2026-11-17T20:03:30.805Z", completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:03:30.608Z"));
+    assert.deepEqual(
+      s.events("hold-settle").map((l) => [l.status, l.settleSec]),
+      [["completed", 45]],
+    );
+    assert.deepEqual(s.posts, []);
+    // T3 settles the thread at .639 (the PR merged); the watcher sees it at .974.
+    await s.show("2026-11-17T20:03:30.974Z", completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:03:30.608Z", { settledAt: "2026-11-17T20:03:30.639Z" }));
+    assert.deepEqual(s.events("skip-moved-on"), [], "a settle is not the thread moving on");
+    assert.deepEqual(
+      s.posts.map((p) => [p.threadId, p.status, p.final, p.foldedEnds]),
+      [["th_a", "completed", true, undefined]],
+    );
+    assert.equal(s.events("notified").length, 1);
+    // Then it moves to the Settled section, with that wake as its last one, and nothing more goes out.
+    await s.show("2026-11-17T20:03:34.000Z");
+    assert.equal(s.events("threads-settled").length, 1);
+    assert.equal(s.settled.threads.th_a.record.key, `completed:${run("th_a", 1)}`);
+    assert.equal(s.settled.threads.th_a.record.outcome, "notified");
+    await s.show("2026-11-17T20:10:00.000Z");
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("completed and settled in one update, never held: the end goes out as the final wake before the thread moves", async () => {
+    const s = setup();
+    await s.start(running("th_a", 2, "2026-11-17T20:05:00.000Z"));
+    await s.show("2026-11-17T20:12:55.050Z", completed("th_a", 2, "2026-11-17T20:05:00.000Z", "2026-11-17T20:12:55.000Z", { settledAt: "2026-11-17T20:12:55.030Z" }));
+    assert.deepEqual(s.events("hold-settle"), [], "a final wake never waits");
+    assert.deepEqual(
+      s.posts.map((p) => [p.status, p.final]),
+      [["completed", true]],
+    );
+    assert.equal(s.settled.threads.th_a?.record?.key, `completed:${run("th_a", 2)}`, "moved once the wake was decided");
+    await s.show("2026-11-17T20:20:00.000Z");
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("the same across a restart: a held end kept in the state file goes out as the final wake when the thread shows settled", async () => {
+    const first = setup();
+    await first.start(running("th_a", 1, "2026-11-17T19:50:00.000Z"));
+    await first.show("2026-11-17T20:03:30.805Z", completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:03:30.608Z"));
+    assert.ok(first.state.settling?.th_a, "kept while it waits");
+    // The watcher restarts; T3 settled the thread meanwhile.
+    const second = setup({ state: first.state, now: "2026-11-17T20:03:40.000Z" });
+    await second.snapshot(completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:03:30.608Z", { settledAt: "2026-11-17T20:03:30.639Z" }));
+    await second.show("2026-11-17T20:03:41.000Z");
+    assert.deepEqual(
+      second.posts.map((p) => [p.status, p.final]),
+      [["completed", true]],
+    );
+    assert.deepEqual(second.events("skip-moved-on"), []);
+  });
+});
+
+describe("settled while the end is held", () => {
+  it("held for pending work (a subagent still out): the completion goes out as the final wake", async () => {
+    const s = setup();
+    await s.start(running("th_a", 1, "2026-11-17T19:50:00.000Z"));
+    await s.show("2026-11-17T20:00:00.000Z", completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:00:00.000Z", { pendingBackgroundTasks: [SUBAGENT] }));
+    assert.deepEqual(s.posts, [], "held for the subagent");
+    await s.show("2026-11-17T20:01:00.000Z", completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:00:00.000Z", { pendingBackgroundTasks: [SUBAGENT], settledAt: "2026-11-17T20:00:59.000Z" }));
+    assert.deepEqual(
+      s.posts.map((p) => [p.status, p.final]),
+      [["completed", true]],
+    );
+    assert.ok(s.settled.threads.th_a);
+  });
+
+  it("held in the bot's wake pool: the held end goes out as its own final wake at the settle, not in another thread's wake", async () => {
+    const tracked = ["th_a", "th_b", "th_c"].map((threadId) => ({ bot: "CoreBot", threadId }));
+    const s = setup({ tracked });
+    const t0 = "2026-11-17T20:00:00.000Z";
+    await s.start(running("th_a", 1, t0), running("th_b", 1, t0), running("th_c", 1, t0));
+    await s.show("2026-11-17T20:00:10.000Z", completed("th_a", 1, t0, "2026-11-17T20:00:10.000Z"));
+    await s.show("2026-11-17T20:00:30.000Z", completed("th_b", 1, t0, "2026-11-17T20:00:30.000Z"));
+    await s.show("2026-11-17T20:00:56.000Z");
+    assert.equal(s.state.threads.th_a?.outcome, "pool-held");
+    await s.show("2026-11-17T20:01:00.000Z", completed("th_a", 1, t0, "2026-11-17T20:00:10.000Z", { settledAt: "2026-11-17T20:01:00.000Z" }));
+    assert.deepEqual(
+      s.posts.map((p) => [p.threadId, p.status, p.final]),
+      [["th_a", "completed", true]],
+    );
+    await s.show("2026-11-17T20:01:16.000Z");
+    assert.deepEqual(
+      s.posts.map((p) => [p.threadId, p.final, p.pooled]),
+      [
+        ["th_a", true, undefined],
+        ["th_b", undefined, undefined],
+      ],
+    );
+  });
+
+  it("held for its wake group: the held member's end goes out as its final wake when it settles", async () => {
+    const tracked = ["th_a", "th_b"].map((threadId) => ({ bot: "CoreBot", threadId, group: "ship" }));
+    const s = setup({ tracked });
+    const t0 = "2026-11-17T20:00:00.000Z";
+    await s.start(running("th_a", 1, t0), running("th_b", 1, t0));
+    await s.show("2026-11-17T20:00:10.000Z", completed("th_a", 1, t0, "2026-11-17T20:00:10.000Z"));
+    await s.show("2026-11-17T20:01:00.000Z");
+    assert.equal(s.state.threads.th_a?.outcome, "group-held", "B still works");
+    await s.show("2026-11-17T20:02:00.000Z", completed("th_a", 1, t0, "2026-11-17T20:00:10.000Z", { settledAt: "2026-11-17T20:02:00.000Z" }));
+    assert.deepEqual(
+      s.posts.map((p) => [p.threadId, p.status, p.final]),
+      [["th_a", "completed", true]],
+    );
+  });
+
+  it("held for background jobs: the completion goes out as the final wake, with the jobs", async () => {
+    const { core, posts, logs } = jobSetup();
+    core.applyHttpSnapshot({ threads: [jobShell()] });
+    await core.evaluate();
+    await jobFlush();
+    assert.deepEqual(posts, [], "held");
+    assert.ok(logs.some((l) => l.event === "hold-background-jobs"));
+    core.applyHttpSnapshot({ threads: [jobShell({ settledAt: jobAt(MIN) })] });
+    await core.evaluate();
+    await jobFlush();
+    assert.deepEqual(
+      posts.map((p) => [p.status, p.final]),
+      [["completed", true]],
+    );
+  });
+});
+
+describe("ends folded for a settled thread are sent, not dropped", () => {
+  it("an end folded when the thread moved on rides in the final wake of the turn T3 settled it after", async () => {
+    const s = setup();
+    const t0 = "2026-11-17T20:00:00.000Z";
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T20:01:00.000Z", completed("th_a", 1, t0, "2026-11-17T20:01:00.000Z"));
+    // The agent carries on by itself within the window (a PR update starts the next run): run 1's end is folded.
+    await s.show("2026-11-17T20:01:20.000Z", running("th_a", 2, "2026-11-17T20:01:20.000Z"));
+    assert.equal(s.events("skip-moved-on").length, 1);
+    await s.show("2026-11-17T20:03:00.000Z", completed("th_a", 2, "2026-11-17T20:01:20.000Z", "2026-11-17T20:03:00.000Z", { settledAt: "2026-11-17T20:03:00.020Z" }));
+    assert.deepEqual(
+      s.posts.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => e.runId)]),
+      [["completed", true, [run("th_a", 1)]]],
+    );
+  });
+
+  it("folds left when the latest end already went out: the newest folded end goes out as the final wake, carrying the rest", async () => {
+    const later = run("th_a", 3);
+    // A restart's state (this file's layout is the point here): run 3's wake went out; runs 1 and 2 were folded after it
+    // (a looked-up end, a held one let go) and are still owed.
+    const state = {
+      createdAt: "2026-11-17T18:00:00.000Z",
+      lastSeenAt: "2026-11-17T20:05:00.000Z",
+      threads: { th_a: { bot: "CoreBot", key: `completed:${later}`, status: "completed", at: "2026-11-17T20:04:00.000Z", outcome: "notified", sentAt: "2026-11-17T20:04:00.000Z" } },
+      woken: { th_a: { [`${later}|completed`]: { sentAt: "2026-11-17T20:04:00.000Z", resends: 0 } } },
+      foldedEnds: {
+        th_a: [
+          { key: `completed:${run("th_a", 1)}`, status: "completed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" },
+          { key: `failed:${run("th_a", 2)}`, status: "failed", runId: run("th_a", 2), at: "2026-11-17T20:02:00.000Z" },
+        ],
+      },
+    };
+    const s = setup({ state, now: "2026-11-17T20:06:00.000Z" });
+    await s.snapshot(completed("th_a", 3, "2026-11-17T20:03:00.000Z", "2026-11-17T20:04:00.000Z", { settledAt: "2026-11-17T20:05:30.000Z" }));
+    await s.show("2026-11-17T20:06:01.000Z");
+    assert.deepEqual(
+      s.posts.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => e.runId)]),
+      [["failed", true, [run("th_a", 1)]]],
+    );
+    assert.ok(s.settled.threads.th_a, "moved once they went out");
+    await s.show("2026-11-17T20:10:00.000Z");
+    assert.equal(s.posts.length, 1, "once");
+  });
+});
+
+describe("settled threads that stay quiet", () => {
+  it("one whose last end already went out", async () => {
+    const s = setup();
+    const t0 = "2026-11-17T20:00:00.000Z";
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T20:01:00.000Z", completed("th_a", 1, t0, "2026-11-17T20:01:00.000Z"));
+    await s.show("2026-11-17T20:02:00.000Z");
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", undefined]]);
+    await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, t0, "2026-11-17T20:01:00.000Z", { settledAt: "2026-11-17T20:05:00.000Z" }));
+    await s.show("2026-11-17T20:06:00.000Z");
+    assert.equal(s.posts.length, 1);
+    assert.deepEqual(s.events("final-wake-owed"), []);
+    assert.ok(s.settled.threads.th_a);
+  });
+
+  it("a user's own turn in a thread already in the Settled section, settled again", async () => {
+    const s = setup();
+    const t0 = "2026-11-17T20:00:00.000Z";
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T20:01:00.000Z", completed("th_a", 1, t0, "2026-11-17T20:01:00.000Z", { settledAt: "2026-11-17T20:01:00.030Z" }));
+    assert.equal(s.posts.length, 1, "the bot's last turn: its final wake");
+    assert.ok(s.settled.threads.th_a);
+    // The user types in it (T3 unsettles it), the turn runs and T3 settles it again: the bot hears nothing of it.
+    await s.show("2026-11-17T21:00:00.000Z", running("th_a", 2, "2026-11-17T21:00:00.000Z"));
+    await s.show("2026-11-17T21:05:00.000Z", completed("th_a", 2, "2026-11-17T21:00:00.000Z", "2026-11-17T21:05:00.000Z", { settledAt: "2026-11-17T21:05:00.020Z" }));
+    await s.show("2026-11-17T21:10:00.000Z");
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("one settled before the previous watcher last heard from T3 (it dealt with that settle)", async () => {
+    const state = { createdAt: "2026-11-17T18:00:00.000Z", lastSeenAt: "2026-11-17T20:30:00.000Z", threads: {} };
+    const s = setup({ state, now: "2026-11-17T21:00:00.000Z" });
+    await s.snapshot(completed("th_a", 1, "2026-11-17T20:00:00.000Z", "2026-11-17T20:01:00.000Z", { settledAt: "2026-11-17T20:01:00.030Z" }));
+    await s.show("2026-11-17T21:01:00.000Z");
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.settled.threads.th_a);
+  });
+});
