@@ -346,18 +346,26 @@ describe("keep-open: the watcher's edge cases", () => {
     assert.ok(s.settled.threads.th_a, "left settled");
   });
 
-  it("a settle again after that race that fails at first is tried again", async () => {
+  it("a settle again after that race that fails at first is tried again, a minute apart", async () => {
     const s = setup();
     s.env.onReopen = () => delete s.tracked[0].keepOpen;
     s.env.settleFailures = KEEP_OPEN_MAX_TRIES - 1;
     await s.start(completed("th_a", 1, START, END));
-    await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
+    let t = Date.parse("2026-11-17T20:05:00.000Z");
+    await s.show(new Date(t).toISOString(), completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
+    assert.equal(s.env.settles.length, 1, "not back to back");
+    for (let i = 1; i < KEEP_OPEN_MAX_TRIES; i++) {
+      t += KEEP_OPEN_RETRY_MS + 1000;
+      await s.show(new Date(t).toISOString());
+    }
     assert.equal(s.env.settles.length, KEEP_OPEN_MAX_TRIES);
+    assert.equal(s.events("keep-open-resettle-retry").length, KEEP_OPEN_MAX_TRIES - 1);
     assert.equal(s.events("keep-open-resettled").length, 1);
     assert.equal(s.events("keep-open-resettle-failed").length, 0);
   });
 
-  it("a thread brought back from the Settled section only for its final wake is left settled (leaveSettled)", () => {
+  /** The keep-open part on its own: `userHold` is what step-in says of the user, `reopens` what it unsettled. */
+  function part({ userHold = null } = {}) {
     const logs = [];
     const reopens = [];
     const ctx = {
@@ -366,13 +374,41 @@ describe("keep-open: the watcher's edge cases", () => {
       evaluate: () => {},
       log: (event, fields) => logs.push({ event, ...fields }),
       liveById: new Map(),
-      nowMs: () => 0,
+      nowMs: () => Date.parse("2026-11-17T21:00:00.000Z"),
       isSnoozed: () => false,
-      stepIn: { userHold: () => null },
+      stepIn: { userHold: () => userHold },
       canSend: () => true,
     };
-    const keepOpen = createKeepOpen(ctx);
-    const live = { id: "th_a", settledAt: "2026-11-17T20:05:00.000Z" };
+    return { keepOpen: createKeepOpen(ctx), logs, reopens };
+  }
+  const settledLive = { id: "th_a", settledAt: "2026-11-17T20:05:00.000Z" };
+  const marked = (o = {}) => ({ bot: "CoreBot", threadId: "th_a", keepOpen: true, ...o });
+
+  it("a settle from before the thread was marked is not undone: marking a settled thread doesn't reopen it", () => {
+    const p = part();
+    assert.equal(p.keepOpen.hold(marked({ keepOpenAt: "2026-11-17T20:06:00.000Z" }), settledLive), false);
+    assert.deepEqual(p.logs.map((l) => l.reason), ["settled-before-mark"]);
+    // Marked before the settle (or by launch, with no time): undone.
+    assert.equal(part().keepOpen.hold(marked({ keepOpenAt: "2026-11-17T20:04:00.000Z" }), settledLive), true);
+    assert.equal(part().keepOpen.hold(marked(), settledLive), true);
+  });
+
+  it("the user: one who has it, or a message of theirs that came with the settle, leaves it settled; one being classified waits", () => {
+    for (const [hold, kept, reason] of [
+      ["held", false, "user-has-it"],
+      ["unseen", false, "user-typed"],
+      ["pending", true, undefined],
+    ]) {
+      const p = part({ userHold: hold });
+      assert.equal(p.keepOpen.hold(marked(), settledLive), kept, hold);
+      assert.deepEqual(p.reopens, [], hold);
+      assert.equal(p.logs.find((l) => l.event === "keep-open-skipped")?.reason, reason, hold);
+    }
+  });
+
+  it("a thread brought back from the Settled section only for its final wake is left settled (leaveSettled)", () => {
+    const { keepOpen, reopens } = part();
+    const live = settledLive;
     keepOpen.leaveSettled("th_a", live);
     assert.equal(keepOpen.hold({ bot: "CoreBot", threadId: "th_a", keepOpen: true }, live), false);
     assert.deepEqual(reopens, []);
@@ -467,6 +503,7 @@ describe("keep-open: the mark in the thread store", () => {
       assert.deepEqual(await keepOpen({ values: { bot: BOT_ID, thread: "th_own" }, flags: {}, positional: ["keep-open"] }, "keep-open"), { ok: true, threadId: "th_own", keepOpen: true, changed: true });
       assert.equal(marked("th_own"), true);
       assert.equal(trackedThreads().find((t) => t.threadId === "th_own").keepOpen, true);
+      assert.ok(Number.isFinite(Date.parse(trackedThreads().find((t) => t.threadId === "th_own").keepOpenAt)), "when it was marked");
       assert.equal((await keepOpenThread({ bot: BOT_ID, thread: "th_own" })).changed, false, "already set");
       assert.deepEqual(await keepOpen({ values: { bot: BOT_ID, thread: "th_own" }, flags: { off: true }, positional: ["keep-open"] }, "keep-open"), { ok: true, threadId: "th_own", keepOpen: false, changed: true });
       assert.equal(marked("th_own"), false);
@@ -496,7 +533,7 @@ describe("keep-open: the mark in the thread store", () => {
     await withStore(
       async () => {
         await keepOpenThread({ bot: BOT_ID, thread: "th_own" });
-        await assert.rejects(organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle" }), /boom/);
+        await assert.rejects(organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle" }), (e) => /boom/.test(e.message) && e.keepOpenCleared === true && /keep-open mark was taken off/.test(e.message));
         assert.equal(marked("th_own"), false, "it may have landed: the bot asked for it to end");
       },
       { settleError: "boom" },
@@ -519,6 +556,7 @@ describe("keep-open: the mark in the thread store", () => {
         const out = await organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle", auto: true });
         assert.deepEqual([out.settled, out.alreadyArchived, out.keptOpen], [true, true, undefined]);
         assert.equal(getThread("th_own").state, "settled");
+        assert.equal(marked("th_own"), true, "kept for a later reopen");
       },
       { archived: true },
     );
