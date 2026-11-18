@@ -52,7 +52,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Usage limits**
 - A thread that stops on a usage limit is resumed by T3 when the limit resets (auto-resume, on by default, can be turned off per thread).
-- Optional graceful pause: below a usage threshold you set, the thread is asked once to wrap up at a safe point, then compacted and resumed after the reset. Nothing is force-stopped.
+- Optional graceful pause: when the usage left drops below a percent you set (`10` = under 10% left), a running thread is asked once to wrap up at a safe point, then compacted and resumed after the reset. Nothing is force-stopped, and a thread that finishes on its own first is reported as finished, as usual.
 
 **Attachments**
 - Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments, from a path on your computer or an `https://` link (downloaded first, size and type checked, and removed afterwards; never an address on your own machine or network). Files are checked first, so a bad file fails the command before any message goes out.

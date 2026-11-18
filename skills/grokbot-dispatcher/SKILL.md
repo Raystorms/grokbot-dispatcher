@@ -101,10 +101,10 @@ The user typing in a thread pauses it silently (`threads`, `read` show `takeover
 
 ## Usage limits and compacting
 
-- A thread that stops on the account's usage limit resumes at the reset on its own (**auto-resume**, on by default). Don't make routines or schedules to restart it. `auto-resume --bot <agent id> --thread <id> --off` opts a thread out; without `--off` it is back on.
-- Optional graceful pause: `launch --pause-at <percent>` (or `notify pause-at --bot <agent id> --percent <n>` as your default, `--off` to clear) asks the thread once, when its account's usage left drops below that percent, to wrap up, compact and resume after the reset. It never force-stops a thread. The user's choice; it suits long autonomous runs.
+- A thread that stops on the account's usage limit resumes at the reset on its own (**auto-resume**, on by default). Don't schedule its restart (no routines). `auto-resume --bot <agent id> --thread <id> --off` opts a thread out; without `--off` it is back on.
+- Optional pause: `launch --pause-at <percent>` (or `notify pause-at --bot <agent id> --percent <n>` as your default, `--off` clears) asks the thread once, when its account's usage left drops below that percent (`10`: under 10% left; above 50 only as `<n>left`), to wrap up, compact and resume after the reset. Never forced; a turn that ends first wakes you. The user's choice.
 - A wake's `usage` block, or `usage` on demand, shows percent left and reset times per account; how much to spend, and where, is the user's call. On `claude` none of this applies (`auto-resume` and `usage` fail with `unsupported-capability`).
-- `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns, for example before a long follow-up. It refuses while a run is active or an approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
+- `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns, e.g. before a long follow-up. It refuses while a run or an approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
 
 ## Handing off to a fresh thread on the same worktree
 

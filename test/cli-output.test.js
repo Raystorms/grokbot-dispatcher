@@ -80,6 +80,7 @@ describe("failure codes", () => {
       "no-reset-time",
       "not-installed",
       "not-limited",
+      "pause-at-ambiguous",
       "pr-not-found",
       "pr-not-open",
       "prompt-empty",
