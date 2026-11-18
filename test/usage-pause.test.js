@@ -113,12 +113,13 @@ function ended(runId, status = "completed", atMs = START, extra = {}) {
   return { ...running(runId), status, activeRunId: null, latestRunCompletedAt: new Date(atMs).toISOString(), ...extra };
 }
 
-/** Projection whose provider can steer the active run (Claude and Codex both can). */
+/** Projection whose provider can steer the active run (Claude and Codex both can). `runs`: runs a test lists itself. */
 function projectionFor(live, { steer = true, runs = [] } = {}) {
   const active = live.activeRunId;
+  const listed = runs.find((r) => r.id === active);
   return {
     thread: { id: "a" },
-    runs: [...runs, ...(active ? [{ id: active, status: "running", providerThreadId: "pt" }] : [])],
+    runs: [...runs.filter((r) => r !== listed), ...(active ? [{ ...listed, id: active, status: "running", providerThreadId: "pt" }] : [])],
     providerThreads: [{ id: "pt", providerSessionId: "ps" }],
     providerSessions: [{ id: "ps", capabilities: { turns: { supportsActiveSteering: steer, supportsQueuedMessages: true } } }],
     visibleTurnItems: [],
@@ -130,6 +131,8 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
 /**
  * A watcher core with one tracked thread, sending through T3's pause messages; `messages` replaces them
  * with another backend's ({ messageIds, deliveryFor, sendMessage }).
+ * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
+ * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
 function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
@@ -713,6 +716,37 @@ describe("low-usage pause: the watcher", () => {
     assert.ok(t.logs.some((l) => l.event === "pause-asked" && l.runId === "run_2"));
   });
 
+  it("asks nothing while a follow-up is queued behind the running turn, then asks the follow-up once it runs", async () => {
+    const t = setup();
+    // T3 shows the queued follow-up run_2 as the latest run while run_1 still runs.
+    await t.show({ ...running("run_2"), status: "queued", activeRunId: "run_1" });
+    t.advance(PAUSE_CHECK_MS * 2);
+    await t.show({ ...running("run_2"), status: "queued", activeRunId: "run_1" });
+    assert.deepEqual(t.dispatched, [], "not into run_1, with run_2 to run unasked after it");
+    t.advance(PAUSE_CHECK_MS * 2);
+    await t.show(running("run_2"));
+    assert.deepEqual(t.dispatched.map((c) => c.dispatchMode), [{ type: "steer_active", targetRunId: "run_2" }]);
+  });
+
+  it("a compaction sent before a restart is not taken for the thread going on when it is sent again", async () => {
+    const t = setup();
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    t.pastRuns.push({ id: "run_1", status: "completed", completedAt: new Date(endMs).toISOString() });
+    // The compaction's send is held up; meanwhile the shell shows its run (as after a restart that re-sends it).
+    let open;
+    t.setGate({ promise: new Promise((r) => (open = r)) });
+    await t.glance(ended("run_1", "completed", endMs));
+    const { compactMessageId } = t.state.pauses.a;
+    t.pastRuns.push({ id: "run_2", status: "running", userMessageId: compactMessageId });
+    await t.glance(running("run_2"));
+    t.setGate(null);
+    open();
+    await t.flush();
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "the thread read fine: its only later run is the compaction's");
+    assert.ok(!t.logs.some((l) => l.event === "pause-dropped"));
+  });
+
   it("takes back the sent-log entry of an ask the backend found the turn over for, and ends the pause", async () => {
     const forgotten = [];
     const t = setup({
@@ -780,6 +814,10 @@ describe("low-usage pause: the watcher", () => {
     assert.deepEqual(pauseDelivery(caps({ supportsQueuedMessages: true })), { mode: "none" });
     assert.deepEqual(pauseDelivery(caps({ supportsSteeringByInterruptRestart: true })), { mode: "none" });
     assert.deepEqual(pauseDelivery({ runs: [] }), { mode: "idle" });
+    // No provider session to read: a run still starting is looked at again; one running without it can't be asked.
+    const noSession = (status) => ({ runs: [{ id: "run_1", status, providerThreadId: "pt" }], providerThreads: [], providerSessions: [] });
+    assert.deepEqual(pauseDelivery(noSession("starting")), { mode: "held" });
+    assert.deepEqual(pauseDelivery(noSession("running")), { mode: "none" });
     // A pending question or approval: nothing goes in (a message would answer it), even to an idle thread.
     const asking = { ...caps({ supportsActiveSteering: true }), runtimeRequests: [{ id: "q1", status: "pending" }] };
     assert.deepEqual(pauseDelivery(asking), { mode: "held" });
