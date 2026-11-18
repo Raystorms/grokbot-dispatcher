@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
-import { KEEP_OPEN_MAX_TRIES, KEEP_OPEN_RETRY_MS } from "../lib/watcher/core/constants.js";
+import { KEEP_OPEN_MAX_REOPENS, KEEP_OPEN_MAX_TRIES, KEEP_OPEN_RETRY_MS } from "../lib/watcher/core/constants.js";
+import { createKeepOpen } from "../lib/watcher/core/keep-open.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
@@ -64,7 +65,7 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }
    * takeover.json holds; `projection`: what a projection read waits for (a user message being classified); `settles`:
    * the threads settled again.
    */
-  const env = { reopenError: null, onReopen: null, takeovers: {}, projection: null, settles: [] };
+  const env = { reopenError: null, onReopen: null, takeovers: {}, projection: null, settles: [], settleFailures: 0 };
   const core = createWatcherCore({
     pendingWork,
     state,
@@ -95,6 +96,10 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }
     isKeptOpen: (threadId) => tracked.find((t) => t.threadId === threadId)?.keepOpen === true,
     settleThread: async (threadId) => {
       env.settles.push(threadId);
+      if (env.settleFailures > 0) {
+        env.settleFailures -= 1;
+        throw new Error("T3 rejected thread.settle: busy");
+      }
     },
     ...(reopen
       ? {
@@ -322,6 +327,59 @@ describe("keep-open: the watcher's edge cases", () => {
     assert.deepEqual(s.reopens, []);
   });
 
+  it("settled again and again (something keeps settling it): unsettled at most KEEP_OPEN_MAX_REOPENS times an hour", async () => {
+    const s = setup();
+    await s.start(completed("th_a", 1, START, END));
+    let t = Date.parse("2026-11-17T20:05:00.000Z");
+    for (let i = 0; i < KEEP_OPEN_MAX_REOPENS + 2; i++) {
+      const at = new Date(t).toISOString();
+      await s.show(at, completed("th_a", 1, START, END, { settledAt: at }));
+      t += 1000;
+      if (!s.settled.threads.th_a) await s.show(new Date(t).toISOString(), completed("th_a", 1, START, END, { settledAt: null }));
+      t += 60_000;
+    }
+    assert.equal(s.reopens.length, KEEP_OPEN_MAX_REOPENS);
+    assert.deepEqual(
+      s.events("keep-open-skipped").map((l) => l.reason),
+      ["reopened-too-often"],
+    );
+    assert.ok(s.settled.threads.th_a, "left settled");
+  });
+
+  it("a settle again after that race that fails at first is tried again", async () => {
+    const s = setup();
+    s.env.onReopen = () => delete s.tracked[0].keepOpen;
+    s.env.settleFailures = KEEP_OPEN_MAX_TRIES - 1;
+    await s.start(completed("th_a", 1, START, END));
+    await s.show("2026-11-17T20:05:00.000Z", completed("th_a", 1, START, END, { settledAt: "2026-11-17T20:05:00.000Z" }));
+    assert.equal(s.env.settles.length, KEEP_OPEN_MAX_TRIES);
+    assert.equal(s.events("keep-open-resettled").length, 1);
+    assert.equal(s.events("keep-open-resettle-failed").length, 0);
+  });
+
+  it("a thread brought back from the Settled section only for its final wake is left settled (leaveSettled)", () => {
+    const logs = [];
+    const reopens = [];
+    const ctx = {
+      deps: { reopenThread: async (id) => reopens.push(id) },
+      scheduleAt: () => {},
+      evaluate: () => {},
+      log: (event, fields) => logs.push({ event, ...fields }),
+      liveById: new Map(),
+      nowMs: () => 0,
+      isSnoozed: () => false,
+      stepIn: { userHold: () => null },
+      canSend: () => true,
+    };
+    const keepOpen = createKeepOpen(ctx);
+    const live = { id: "th_a", settledAt: "2026-11-17T20:05:00.000Z" };
+    keepOpen.leaveSettled("th_a", live);
+    assert.equal(keepOpen.hold({ bot: "CoreBot", threadId: "th_a", keepOpen: true }, live), false);
+    assert.deepEqual(reopens, []);
+    // A later settle (the bot reopened it, another PR merged) is undone as usual.
+    assert.equal(keepOpen.hold({ bot: "CoreBot", threadId: "th_a", keepOpen: true }, { ...live, settledAt: "2026-11-18T09:00:00.000Z" }), true);
+  });
+
   it("the bot's settle lands while the unsettle is on its way: settled again", async () => {
     const s = setup();
     s.env.onReopen = () => delete s.tracked[0].keepOpen;
@@ -335,7 +393,7 @@ describe("keep-open: the watcher's edge cases", () => {
 });
 
 /** A backend with launch, send, read and organize, all faked; `calls` logs what it was asked. */
-function plainBackend({ settleError } = {}) {
+function plainBackend({ settleError, archived = false } = {}) {
   const calls = [];
   const backend = {
     name: "plain",
@@ -358,7 +416,7 @@ function plainBackend({ settleError } = {}) {
     },
     threads: {
       list: async () => [],
-      get: async () => null,
+      get: async (_s, id) => ({ id, archived }),
       snapshot: async () => ({}),
       resolveId: async (_s, raw) => raw,
       owns: () => false,
@@ -371,6 +429,7 @@ function plainBackend({ settleError } = {}) {
         m,
         async (_s, threadId) => {
           calls.push([m, threadId]);
+          if (m === "settle" && archived) throw Object.assign(new Error(`Thread ${threadId} is archived.`), { code: "thread-archived" });
           if (m === "settle" && settleError) throw new Error(settleError);
           return {};
         },
@@ -451,6 +510,18 @@ describe("keep-open: the mark in the thread store", () => {
       assert.deepEqual(calls, []);
       assert.equal(marked("th_own"), true);
     });
+  });
+
+  it("a settle on the bot's behalf of a marked thread its backend archived goes through, recorded as done", async () => {
+    await withStore(
+      async () => {
+        await keepOpenThread({ bot: BOT_ID, thread: "th_own" });
+        const out = await organizeThread({ bot: BOT_ID, thread: "th_own", action: "settle", auto: true });
+        assert.deepEqual([out.settled, out.alreadyArchived, out.keptOpen], [true, true, undefined]);
+        assert.equal(getThread("th_own").state, "settled");
+      },
+      { archived: true },
+    );
   });
 
   it("unsettle leaves the mark as it is", async () => {
