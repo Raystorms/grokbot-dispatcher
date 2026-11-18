@@ -3,7 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
-import { deriveNotifyState, isUnstartedEnd, planNotifications } from "../lib/watcher/core/planning.js";
+import { deriveNotifyState, isUnstartedEnd, messageAfter, planNotifications } from "../lib/watcher/core/planning.js";
 import { isBusy } from "../lib/wake/statuses.js";
 import { THREAD_ID } from "./fixtures.js";
 
@@ -113,6 +113,14 @@ describe("busy thread: the planner", () => {
     assert.equal(isBusy(shell()), false);
     for (const s of ["preparing", "starting", "running", "waiting"]) assert.equal(isBusy(shell({ activityRunStatus: s })), true, s);
     for (const s of ["completed", "failed", null]) assert.equal(isBusy(shell({ activityRunStatus: s })), false, String(s));
+  });
+
+  it("a run T3 started from a background wake is no message written after a wake (messageAfter)", () => {
+    const prev = { at: "2026-10-23T09:20:00.000Z" };
+    const bumped = { latestUserAuthoredMessageAt: "2026-10-23T09:00:00.000Z", latestUserMessageAt: "2026-10-23T09:25:00.000Z" };
+    assert.equal(messageAfter(bumped, prev), false);
+    assert.equal(messageAfter({ ...bumped, latestUserAuthoredMessageAt: "2026-10-23T09:24:00.000Z" }, prev), true);
+    assert.equal(messageAfter({ latestUserMessageAt: "2026-10-23T09:25:00.000Z" }, prev), true, "a shell without the field: as before");
   });
 
   it("the busy shape plans nothing", () => {

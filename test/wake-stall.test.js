@@ -141,7 +141,7 @@ describe("watcher: stalled wake", () => {
   });
 
   it("after a stalled wake: the task ending with the thread still completed sends nothing more for that run (late duplicate); a resumed thread's next end wakes", async () => {
-    const { core, posts, tick, logs } = setup({ stallMs: 5 * MIN });
+    const { core, posts, tick, logs, state } = setup({ stallMs: 5 * MIN });
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell()] });
     await core.evaluate();
     await tick(5 * MIN);
@@ -151,6 +151,8 @@ describe("watcher: stalled wake", () => {
     // The completion is from before the stall the bot already has: older news, dropped.
     assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
     assert.ok(logs.some((l) => l.event === "skip-stale" && l.status === "completed"));
+    // The stall's record stands for it: kept as it went out (its payload, its re-send clock), covering the completion.
+    assert.deepEqual([state.threads.a.key, state.threads.a.covers, Boolean(state.threads.a.payload)], [`stalled:${RUN}`, `completed:${RUN}`, true]);
     await tick(60 * MIN);
     assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["stalled"], "and never sent later either");
     const next = "run:thread:a:ordinal:4";

@@ -127,6 +127,9 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       assert.ok(Number.isFinite(Date.parse(mark ?? "")), "the watcher's list carries it (finals.js: no final wake for an end the bot had)");
       await runSettle(parsed(BOT_ID, "org_1"), "unsettle");
       assert.equal(getThread("org_1").botSettledAt, undefined);
+      // Marked before the settle goes out (a watcher may see the settle first); a settle that fails leaves no mark.
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"));
+      assert.equal(getThread("org_down").botSettledAt, undefined);
       // The user's Settle on the setup page is not the bot's word: its final wake still goes out.
       const actions = createSetupActions({}, { ensureWatcher: () => {}, readLiveThreads: async () => new Map() });
       await actions.threadAction({ action: "settle", threadIds: ["org_2"] });

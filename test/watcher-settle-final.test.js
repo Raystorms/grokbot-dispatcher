@@ -527,6 +527,20 @@ describe("no idle reminder after a notice folded on purpose", () => {
     await quiet.snapshot(idle);
     await quiet.show("2026-11-18T21:00:00.000Z", idle);
     assert.ok(quiet.posts.some((p) => p.status === "idle-unsettled"));
+    // An end still folded for the next wake that has something to read (run 1's, held and folded): that reminder is
+    // the bot's only news of it, so it still goes out, carrying it.
+    const run1 = { key: `completed:${run("th_a", 1)}`, status: "completed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" };
+    const fresh = {
+      createdAt: "2026-11-17T18:00:00.000Z",
+      lastSeenAt: "2026-11-17T20:05:00.000Z",
+      threads: { th_a: { bot: "CoreBot", key: `completed:${compactRun}`, status: "completed", at: "2026-11-17T20:03:00.000Z", outcome: "folded" } },
+      foldedEnds: { th_a: [run1] },
+    };
+    const owed = setup({ state: fresh, now: "2026-11-17T20:06:00.000Z" });
+    await owed.snapshot(idle);
+    await owed.show("2026-11-18T21:00:00.000Z", idle);
+    const reminder = owed.posts.find((p) => p.status === "idle-unsettled");
+    assert.deepEqual(reminder?.foldedEnds?.map((e) => e.runId), [run("th_a", 1)]);
   });
 });
 

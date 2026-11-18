@@ -103,9 +103,12 @@ describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
       { id: "b", kind: "task", awaited: true },
       { id: "n", kind: "task", awaited: true },
     ]);
-    // On a run a monitor's line started (T3's latestRunBackgroundWake), every monitor reports into the turn.
-    assert.deepEqual(pendingWork({ latestRunBackgroundWake: true, pendingBackgroundTasks: [PR_WATCH] }), [
-      { id: PR_WATCH.taskId, kind: "monitor", awaited: true, progress: true, description: "Watching pull request #7" },
+    // On a run a monitor's line started (T3's latestRunBackgroundWake), a monitor the agent waits on reports into the turn;
+    // a pull-request watch never does (it can last for days: still capped as a watch).
+    const TAIL = { taskId: "tail", kind: "monitor", awaited: true };
+    assert.deepEqual(pendingWork({ latestRunBackgroundWake: true, pendingBackgroundTasks: [PR_WATCH, TAIL] }), [
+      { id: PR_WATCH.taskId, kind: "monitor", awaited: true, description: "Watching pull request #7" },
+      { id: "tail", kind: "monitor", awaited: true, progress: true },
     ]);
     for (const thread of [{}, null, { pendingBackgroundTasks: null }, { pendingBackgroundTasks: "x" }]) assert.deepEqual(pendingWork(thread), []);
   });
