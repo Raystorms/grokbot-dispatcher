@@ -46,7 +46,7 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given,
   const state = given ?? { createdAt: "2026-11-17T18:00:00.000Z", threads: {} };
   const settled = givenSettled ?? { threads: {} };
   /** `readAt`: when the bot last ran `read` on a thread; `refuse`: the bot's end refuses every POST (a 403). */
-  const env = { readAt: null, refuse: false };
+  const env = { readAt: null, refuse: false, seen: new Map() };
   const core = createWatcherCore({
     pendingWork,
     state,
@@ -63,6 +63,8 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given,
       return { ok: true, status: 200, attempts: 1 };
     },
     lastReadAt: () => env.readAt,
+    // The bot's sent log: `seen`, the ends a `--wait` of its returned (by lower-case bot name).
+    readSent: () => ({ messages: new Map(), requests: new Map(), seen: env.seen }),
     log: (event, fields) => logs.push({ event, at: new Date(clock.now).toISOString(), ...fields }),
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
@@ -147,6 +149,7 @@ describe("settled at the end of the last turn (the 2026-11-17 replays)", () => {
     const first = setup();
     await first.start(running("th_a", 1, "2026-11-17T19:50:00.000Z"));
     await first.show("2026-11-17T20:03:30.805Z", completed("th_a", 1, "2026-11-17T19:50:00.000Z", "2026-11-17T20:03:30.608Z"));
+    // A direct state read: that the held end is kept in the state file is what a restart relies on, and shows nowhere else.
     assert.ok(first.state.settling?.th_a, "kept while it waits");
     // The watcher restarts; T3 settled the thread meanwhile.
     const second = setup({ state: first.state, now: "2026-11-17T20:03:40.000Z" });
@@ -456,5 +459,49 @@ describe("review round 2", () => {
       a.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => e.runId)]),
       [["completed", true, [run("th_a", 1)]]],
     );
+  });
+});
+
+describe("review round 3", () => {
+  const restartState = (rec, extra = {}) => ({
+    createdAt: "2026-11-17T18:00:00.000Z",
+    lastSeenAt: "2026-11-17T20:05:00.000Z",
+    threads: { th_a: { bot: "CoreBot", key: `completed:${run("th_a", 3)}`, status: "completed", at: "2026-11-17T20:04:00.000Z", ...rec } },
+    ...extra,
+  });
+  const settledRun3 = () => completed("th_a", 3, "2026-11-17T20:03:00.000Z", "2026-11-17T20:04:00.000Z", { settledAt: "2026-11-17T20:05:30.000Z" });
+
+  it("an earlier end's final wake the bot already saw in a --wait is decided once, not planned on every pass", async () => {
+    const r1 = `failed:${run("th_a", 1)}`;
+    const fold = { key: r1, status: "failed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" };
+    // A restart's state (this file's layout is the point): run 3's end and run 1's folded end both reached the bot's --wait.
+    const s = setup({ state: restartState({ outcome: "seen-by-bot" }, { foldedEnds: { th_a: [fold] } }), now: "2026-11-17T20:06:00.000Z" });
+    s.env.seen = new Map([["corebot", new Set([r1])]]);
+    await s.snapshot(settledRun3());
+    for (const t of ["20:07", "20:08", "20:09"]) await s.show(`2026-11-17T${t}:00.000Z`);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.events("skip-seen-by-bot").length, 1);
+    assert.ok(s.settled.threads.th_a, "decided, so it moved");
+  });
+
+  it("a turn the low-usage pause took over, whose pause wake went out, stays quiet when T3 settles the thread", async () => {
+    const r3 = run("th_a", 3);
+    // A restart's state: the pause wake (about run 3) went out and stands for run 3's end, recorded pause-pending.
+    const s = setup({ state: restartState({ outcome: "pause-pending" }, { woken: { th_a: { [`${r3}|paused-low-usage`]: { sentAt: "2026-11-17T20:04:30.000Z", resends: 0 } } } }), now: "2026-11-17T20:06:00.000Z" });
+    await s.snapshot(settledRun3());
+    await s.show("2026-11-17T20:07:00.000Z");
+    assert.deepEqual(s.posts, []);
+  });
+
+  it("a latest end folded as a notice that the bot read is not sent as an earlier end", async () => {
+    const r3 = `completed:${run("th_a", 3)}`;
+    const fold = { key: r3, status: "completed", runId: run("th_a", 3), at: "2026-11-17T20:04:00.000Z", compaction: true };
+    // A restart's state: run 3 (a compaction) folded as a notice.
+    const s = setup({ state: restartState({ outcome: "folded" }, { foldedEnds: { th_a: [fold] } }), now: "2026-11-17T20:06:00.000Z" });
+    s.env.readAt = "2026-11-17T20:04:30.000Z";
+    await s.snapshot(settledRun3());
+    await s.show("2026-11-17T20:07:00.000Z");
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.settled.threads.th_a);
   });
 });
