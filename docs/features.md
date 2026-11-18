@@ -62,6 +62,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - `doctor` says whether T3 Code, Claude Code and Codex are each ready, not installed, signed out or unreachable, with how to fix it. It reads each CLI's own login status, never a token, and starts no model.
 - Every thread a bot started is kept in one thread store, Active or Settled (done; kept for good so a bot can reuse it, and never polled). `store --search <text>` finds one by title, id, branch, PR or bot, and `store --check` counts them per bot and backend. The first command after an update moves the threads older versions kept into it, with a backup (see [the thread store](reference.md#the-thread-store-store---check)).
 - A T3 thread can be put on hold with `snooze`, using T3's own snooze with no wake time: it sits in T3's Snoozed list, the bot gets no wakes for it and nothing auto-resumes it, until `unsnooze` or a message sent into it brings it back (see [snooze](reference.md#snooze--unsnooze---bot-id---thread-id---any-thread)).
+- A thread the bot keeps working in after its PR merges can be kept open (`keep-open`, or `--keep-open` on `launch` and `send`): when T3 settles it on the merge, the bot still gets the final wake, and the watcher then unsettles it, so it keeps auto-compacting instead of growing without bound. The bot's own `settle` ends it (see [keep-open](reference.md#keep-open---bot-id---thread-id---off)).
 - See [Backends](backends.md) for how to watch, read and take over a session on each one.
 
 **Safety**

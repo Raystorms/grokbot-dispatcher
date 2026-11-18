@@ -13,7 +13,7 @@ import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-h
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { BLOCKED_GRACE_MS, MAX_WAKE_TRIES, readPendingMerges } from "../lib/repo/merge-queue.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";
-import { upsertThread } from "../lib/state/thread-store.js";
+import { getThread, setKeepOpen, upsertThread } from "../lib/state/thread-store.js";
 import { wakeHints } from "../lib/wake/hints.js";
 
 guardChildProcesses();
@@ -45,7 +45,9 @@ function world({ ci = {}, home } = {}) {
     cwd: dir,
     now: () => now,
     readSettings: () => ({}),
-    organizeThread: async ({ thread }) => {
+    // A settle on the bot's behalf leaves a thread it keeps open as it is (lib/sessions/thread-actions.js organizeThread `auto`).
+    organizeThread: async ({ thread, auto }) => {
+      if (auto && getThread(thread)?.keepOpen) return { threadId: thread, action: "settle", settled: false, keptOpen: true };
       settled.push(thread);
       return { threadId: thread, action: "settle" };
     },
@@ -125,6 +127,22 @@ describe("merge-when-green", () => {
       assert.equal(w.wakes.length, 1, "one wake, never again");
       assert.equal(w.gh.count("pr", "merge"), 1);
       assert.deepEqual(readPendingMerges(), {});
+    });
+  });
+
+  it("a thread the bot keeps open (keep-open) is left unsettled: keptOpen in the merge-result wake", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "feature", prUrls: [pr().url] });
+      setKeepOpen(THREAD_ID, true);
+      const out = await w.queue();
+      assert.deepEqual(out.pending.threads, [THREAD_ID]);
+      await w.watcher().pass();
+      assert.equal(w.gh.count("pr", "merge"), 1);
+      assert.deepEqual(w.settled, [], "not settled");
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.outcome, w.wakes[0].merge.settled, w.wakes[0].merge.keptOpen], ["merged", [], [THREAD_ID]]);
+      assert.equal(getThread(THREAD_ID).keepOpen, true);
     });
   });
 
