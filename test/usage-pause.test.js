@@ -640,13 +640,17 @@ describe("low-usage pause: the watcher", () => {
     await t.show({ ...running("run_2"), status: "queued", activeRunId: "run_1" });
     assert.equal(t.state.pauses.a?.phase, "asked", "the asked run still runs ahead of the queued one");
     t.pastRuns.push({ id: "run_1", status: "completed", completedAt: new Date(START + 5_000).toISOString() });
+    // run_2 is the ask itself (the queued message's own turn).
+    t.pastRuns.push({ id: "run_2", status: "running", userMessageId: "msg-ask" });
     await t.show(running("run_2"));
     assert.equal(t.state.pauses.a, undefined);
     assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["moved-on"]);
-    // run_2 is the ask itself: never asked in its turn.
-    t.advance(PAUSE_CHECK_MS * 2);
-    await t.show(running("run_2"));
-    assert.ok(!t.logs.some((l) => l.event === "pause-not-asked" || l.event === "pause-low-usage"), "not even looked at");
+    // Never asked in its turn, however long it runs.
+    for (let i = 0; i < 2; i++) {
+      t.advance(PAUSE_CHECK_MS * 2);
+      await t.show(running("run_2"));
+    }
+    assert.ok(!t.logs.some((l) => l.event === "pause-not-asked" || l.event === "pause-low-usage"), "never asked");
     await t.show(ended("run_2", "completed", START + 20_000));
     assert.deepEqual(t.posts.map((p) => [p.status, p.runId ?? p.result?.runId]), [["completed", "run_1"], ["completed", "run_2"]], "run_1's end wakes the bot");
     assert.ok(!t.logs.some((l) => l.event === "wake-folded" || l.event === "pause-compacting"));
@@ -697,6 +701,26 @@ describe("low-usage pause: the watcher", () => {
     assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "no /compact into the follow-up");
     assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["moved-on"]);
     assert.deepEqual(t.posts.map((p) => [p.status, p.runId ?? p.result?.runId]), [["completed", "run_1"]], "run_1's end goes out");
+    // The follow-up is a task of its own, with usage still low: asked in its own right.
+    t.advance(PAUSE_CHECK_MS * 2);
+    await t.show(running("run_2"));
+    assert.deepEqual(t.dispatched.map((c) => c.dispatchMode), [
+      { type: "steer_active", targetRunId: "run_1" },
+      { type: "steer_active", targetRunId: "run_2" },
+    ]);
+  });
+
+  it("a retry finds a follow-up queued behind the run: the pause ends, nothing goes into the run, and the follow-up is asked once it runs", async () => {
+    const t = setup({ failAsks: 1 });
+    await t.show(running("run_1"));
+    assert.equal(t.dispatched.length, 0, "the first attempt failed");
+    t.advance(60_000);
+    await t.show({ ...running("run_2"), status: "queued", activeRunId: "run_1" });
+    assert.deepEqual(t.dispatched, [], "not into run_1 with run_2 queued behind it");
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["follow-up-queued"]);
+    t.advance(PAUSE_CHECK_MS * 2);
+    await t.show(running("run_2"));
+    assert.deepEqual(t.dispatched.map((c) => c.dispatchMode), [{ type: "steer_active", targetRunId: "run_2" }]);
   });
 
   it("never steers the ask into a later run: a retry after the asked run ended ends the pause instead", async () => {
@@ -774,6 +798,8 @@ describe("low-usage pause: the watcher", () => {
     assert.deepEqual([3, 4, 5].map(covers), [false, true, false], "before the compaction is asked for, nothing after the paused run is its");
     pause.compactRequestedAt = T0;
     assert.deepEqual([4, 5, 6].map(covers), [true, true, false], "the compaction's run, not a follow-up after it");
+    pause.compactError = "This provider does not support context compaction.";
+    assert.deepEqual([4, 5].map(covers), [true, false], "a refused compaction started no run: the next one is a follow-up");
     assert.equal(ctl.coversHiddenEnd("a", "run:x:ordinal:5", "failed"), false);
   });
 
@@ -814,10 +840,12 @@ describe("low-usage pause: the watcher", () => {
     assert.deepEqual(pauseDelivery(caps({ supportsQueuedMessages: true })), { mode: "none" });
     assert.deepEqual(pauseDelivery(caps({ supportsSteeringByInterruptRestart: true })), { mode: "none" });
     assert.deepEqual(pauseDelivery({ runs: [] }), { mode: "idle" });
-    // No provider session to read: a run still starting is looked at again; one running without it can't be asked.
+    // No provider session for the run in the projection yet: looked at again. A session that says nothing of its
+    // turns can't be asked.
     const noSession = (status) => ({ runs: [{ id: "run_1", status, providerThreadId: "pt" }], providerThreads: [], providerSessions: [] });
     assert.deepEqual(pauseDelivery(noSession("starting")), { mode: "held" });
-    assert.deepEqual(pauseDelivery(noSession("running")), { mode: "none" });
+    assert.deepEqual(pauseDelivery(noSession("running")), { mode: "held" });
+    assert.deepEqual(pauseDelivery({ ...projectionFor(live), providerSessions: [{ id: "ps", capabilities: {} }] }), { mode: "none" });
     // A pending question or approval: nothing goes in (a message would answer it), even to an idle thread.
     const asking = { ...caps({ supportsActiveSteering: true }), runtimeRequests: [{ id: "q1", status: "pending" }] };
     assert.deepEqual(pauseDelivery(asking), { mode: "held" });
