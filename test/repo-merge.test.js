@@ -14,7 +14,7 @@ import { setMergeMethod } from "../lib/state/settings.js";
 import { assertNotInThread, insideThread } from "../lib/repo/thread-guard.js";
 import { markSession, recordSession } from "../lib/state/session-registry.js";
 import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
-import { ARCHIVED_NOTE, getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
+import { ARCHIVED_NOTE, getThread, setKeepOpen, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
@@ -93,6 +93,29 @@ describe("merge", () => {
       assert.equal(out.mergeCommit, "c".repeat(40));
       assert.match(out.summary, /^Merged PR #7 \(merge\)/);
       assert.deepEqual([out.method, out.methodSource], ["merge", "default"]);
+    });
+  });
+
+  it("a thread the bot keeps open (keep-open) is left unsettled and listed in keptOpen", async () => {
+    const r = makeRepos();
+    const merged = prFields(r.head, { state: "MERGED", mergeCommit: { oid: "c".repeat(40) }, mergedAt: "2026-10-30T10:00:00Z" });
+    let mergedYet = false;
+    const { run } = fakeGh(() => (mergedYet ? merged : prFields(r.head)), {
+      onMerge: () => {
+        mergedYet = true;
+        return { code: 0 };
+      },
+    });
+    const threads = fakeThreads({ [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false } });
+    await withHome(r.home, async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: r.wt, branch: "feature" });
+      setKeepOpen(THREAD_ID, true);
+      const out = await runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run, env: {}, cwd: r.root, ...threads });
+      assert.equal(out.merged, true);
+      assert.deepEqual(threads.settled, [], "not settled");
+      assert.deepEqual(out.settled, []);
+      assert.deepEqual(out.keptOpen, [THREAD_ID]);
+      assert.equal(getThread(THREAD_ID).keepOpen, true, "the mark stays");
     });
   });
 
