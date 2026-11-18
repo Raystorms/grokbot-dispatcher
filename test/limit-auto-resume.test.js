@@ -769,7 +769,8 @@ describe("a limit stop found by the hidden-run lookup", () => {
     await core.evaluate();
     env.runs = [{ id: "r7", status: "failed", completedAt: "2026-10-27T08:00:10.000Z" }];
     env.projection = { thread: { limitRecovery: { runId: "r7", resetAt: RESET, autoResume: true } }, turnItems: [{ type: "error", runId: "r7", failure }] };
-    core.applyHttpSnapshot({ snapshotSequence: 9, threads: [shell({ status: "running", latestRunId: "r8", activeRunId: "r8", latestRunCompletedAt: null })] });
+    // The run after it only queued: the thread hasn't resumed yet (one that started would fold this stop into its own wake).
+    core.applyHttpSnapshot({ snapshotSequence: 9, threads: [shell({ status: "queued", latestRunId: "r8", activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: null })] });
     await core.evaluate();
     await flush();
     assert.deepEqual(posts.map((p) => [p.status, p.autoResume, p.resumeAt]), [["limit", true, RESET]]);

@@ -92,7 +92,14 @@ describe("wake hints: readNeeded and next", () => {
     assert.equal(reason({ status: "completed", result: result({ lastMessage: null }) }), READ_REASONS.noMessage);
     assert.equal(reason({ status: "interrupted", result: result({ lastMessage: null }) }), READ_REASONS.noMessage);
     assert.equal(reason({ status: "completed", awaiting: "plan-ready", result: result() }), READ_REASONS.plan);
-    assert.equal(reason({ status: "stalled", result: result() }), READ_REASONS.stalled);
+    assert.equal(reason({ status: "completed", awaiting: "plan-ready", result: result({ plan: { text: "1. do it", truncated: true } }) }), READ_REASONS.plan);
+    // The plan in the result, whole: approve or revise it from the wake.
+    assert.equal(reason({ status: "completed", awaiting: "plan-ready", result: result({ plan: { text: "1. do it", truncated: false } }) }), undefined);
+    // A stall says what it waits on (`pendingTasks`); with the last message whole there is nothing to read.
+    assert.equal(reason({ status: "stalled", result: result(), pendingTasks: [{ kind: "command", description: "npm test" }] }), undefined);
+    assert.equal(reason({ status: "stalled", result: result({ lastMessage: { text: "x", truncated: true, chars: 9000 } }) }), READ_REASONS.stalled);
+    assert.equal(reason({ status: "stalled", result: result({ partial: true }) }), READ_REASONS.stalled);
+    assert.equal(reason({ status: "stalled" }), READ_REASONS.stalled);
     assert.equal(reason({ status: "idle-unsettled" }), READ_REASONS.idle);
     assert.equal(reason({ status: "question-pending" }), READ_REASONS.question, "no question block");
     assert.equal(reason({ status: "approval-pending", approval: { kind: "command", partial: true } }), READ_REASONS.approval);

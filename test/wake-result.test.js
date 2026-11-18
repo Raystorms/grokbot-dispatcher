@@ -155,6 +155,20 @@ describe("buildWakeResult", () => {
     assert.equal(buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: "run:none" }).lastMessage, null);
   });
 
+  it("a completed turn that proposes a plan carries it, redacted and cut like the message; only the active one, only on completed", () => {
+    const plans = [
+      { kind: "proposed_plan", status: "superseded", markdown: "old plan" },
+      { kind: "proposed_plan", status: "active", markdown: "1. Add the test\n2. Ship it with token=hunter2hunter2" },
+    ];
+    const p = projection({ plans });
+    const r = buildWakeResult({ status: "completed", shellThread: shell({ hasActionableProposedPlan: true }), projection: p, runId: RUN });
+    assert.deepEqual(r.plan, { text: "1. Add the test\n2. Ship it with token=[redacted]", truncated: false });
+    const long = buildWakeResult({ status: "completed", shellThread: shell(), projection: projection({ plans: [{ kind: "proposed_plan", status: "active", markdown: "x".repeat(RESULT_TEXT_MAX + 10) }] }), runId: RUN });
+    assert.equal(long.plan.truncated, true);
+    assert.equal(buildWakeResult({ status: "stalled", shellThread: shell(), projection: p, runId: RUN }).plan, undefined);
+    assert.equal(buildWakeResult({ status: "completed", shellThread: shell(), projection: projection({ plans: [plans[0]] }), runId: RUN }).plan, undefined);
+  });
+
   it("finds PR links from the shell and the message, deduped", () => {
     const t = shell({ pullRequests: [{ url: "https://github.com/O/R/pull/3" }], branchPullRequest: { url: "https://github.com/o/r/pull/3" } });
     assert.deepEqual(pullRequestUrls(t, "see https://github.com/o/r/pull/3 and https://github.com/o/r/pull/4."), [

@@ -1,3 +1,4 @@
+// Over 400 lines: one fake core and clock for every way a group holds, carries and lets go of its members.
 // Wake groups (lib/watcher/core/groups.js): a member's `completed` is held while another member of its group still
 // works, and the next wake for any member carries every held one in its `group` block. Only `completed` is held;
 // one held past the cap, or whose group has nobody left working, goes out by itself.
@@ -44,7 +45,7 @@ const completed = (id, n, doneMin, o = {}) => shell(id, { latestRunId: run(id, n
 const asking = (id, n = 1) => running(id, n, { pendingRuntimeRequest: { id: "req_1", kind: "user_input" } });
 
 /** Two threads of CoreBot in group `ship` (and any `extra` tracked records), on a fake clock; no settle window. */
-function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = false, gate = null } = {}) {
+function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = false, gate = null, takeovers = null } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -68,6 +69,15 @@ function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = f
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     dryRun,
+    // Takeover on (as in a lane) when the test brings takeover.json's entries.
+    ...(takeovers
+      ? {
+          fetchProjection: async () => ({ visibleTurnItems: [] }),
+          readSent: () => ({ messages: new Map(), requests: new Map() }),
+          readTakeovers: () => ({ threads: takeovers }),
+          updateTakeover: () => null,
+        }
+      : {}),
     fetchResultProjection: async (threadId) => (await gate?.(threadId), {
       runs: [],
       visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: iso(1) } }],
@@ -219,6 +229,39 @@ describe("wake groups: holding and carrying", () => {
     await s.show(9, completed("th_a", 1, 1), completed("th_b", 1, 9));
     assert.deepEqual(s.posts.map((p) => p.threadId), ["th_a", "th_b"], "B's wake, A not listed");
     assert.equal(s.posts[1].group, undefined);
+  });
+
+  it("a member the user has (the bot ran takeover) holds nobody, and its held end is never carried in another member's wake", async () => {
+    const takeovers = {};
+    const s = setup({ takeovers });
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    assert.deepEqual(s.posts, [], "A is held while B works");
+    // The user tells the bot they have B: it runs takeover. A's held end goes out now, by itself (nobody left working).
+    takeovers.th_b = { bot: "CoreBot", state: "taken-over", at: iso(2) };
+    await s.show(2, completed("th_a", 1, 1), running("th_b"));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status]), [["th_a", "completed"]]);
+    assert.deepEqual(s.posts[0].group.members, [], "B is not listed as working: the user has it");
+    // B's own end, while the user has it: nothing.
+    await s.show(9, completed("th_a", 1, 1), completed("th_b", 1, 9));
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("a held member the user takes over is not carried in the next member's wake", async () => {
+    const takeovers = {};
+    const s = setup({ takeovers, tracked: [
+      { bot: "CoreBot", threadId: "th_a", group: "ship" },
+      { bot: "CoreBot", threadId: "th_b", group: "ship" },
+      { bot: "CoreBot", threadId: "th_c", group: "ship" },
+    ] });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(1, completed("th_a", 1, 1));
+    assert.deepEqual(s.posts, []);
+    takeovers.th_a = { bot: "CoreBot", state: "taken-over", at: iso(2) };
+    await s.show(3, completed("th_b", 1, 3));
+    await s.show(9, completed("th_c", 1, 9));
+    assert.deepEqual(s.posts.map((p) => p.threadId), ["th_c"], "B was held for C, C's wake carries B");
+    assert.deepEqual(s.posts[0].group.members.map((m) => m.threadId), ["th_b"], "and not A, which the user has");
   });
 
   it("a plan waiting for approval is never held", async () => {

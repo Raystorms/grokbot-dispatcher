@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { deriveNotifyState, isUnstartedEnd, planNotifications } from "../lib/watcher/core/planning.js";
+import { isBusy } from "../lib/wake/statuses.js";
 import { THREAD_ID } from "./fixtures.js";
 
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
@@ -107,6 +108,12 @@ describe("busy thread: the planner", () => {
     });
   const idleCancel = shell({ status: "cancelled", latestRunId: run(3), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:29:00.000Z" });
   const woken = { bot: "CoreBot", key: `completed:${run(2)}`, status: "completed", at: "2026-10-23T09:20:00.000Z", outcome: "notified" };
+
+  it("a run still working behind the latest one (T3's activityRunStatus) is busy, though the latest ended", () => {
+    assert.equal(isBusy(shell()), false);
+    for (const s of ["preparing", "starting", "running", "waiting"]) assert.equal(isBusy(shell({ activityRunStatus: s })), true, s);
+    for (const s of ["completed", "failed", null]) assert.equal(isBusy(shell({ activityRunStatus: s })), false, String(s));
+  });
 
   it("the busy shape plans nothing", () => {
     const { send, record } = plan(busyCancel, null);

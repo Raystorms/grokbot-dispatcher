@@ -505,3 +505,61 @@ describe("review round 3", () => {
     assert.ok(s.settled.threads.th_a);
   });
 });
+
+describe("no idle reminder after a notice folded on purpose", () => {
+  it("a compaction's end folded as a notice, then a day of quiet (across a restart): no idle-unsettled wake", async () => {
+    const compactRun = run("th_a", 2);
+    // After a restart: the thread's latest run only compacted it, and that end was folded as a notice (notices.js).
+    // A direct state write: the fold as notices.js records it, without driving a compaction result through the core.
+    const state = {
+      createdAt: "2026-11-17T18:00:00.000Z",
+      lastSeenAt: "2026-11-17T20:05:00.000Z",
+      threads: { th_a: { bot: "CoreBot", key: `completed:${compactRun}`, status: "completed", at: "2026-11-17T20:03:00.000Z", outcome: "folded" } },
+    };
+    const s = setup({ state, now: "2026-11-17T20:06:00.000Z" });
+    const idle = completed("th_a", 2, "2026-11-17T20:02:30.000Z", "2026-11-17T20:03:00.000Z");
+    await s.snapshot(idle);
+    await s.show("2026-11-18T21:00:00.000Z", idle);
+    await s.show("2026-11-19T22:00:00.000Z", idle);
+    assert.deepEqual(s.posts, [], "the bot asked for the compaction; nothing in it to act on");
+    // A turn the bot was never told of (its wake given up on) still gets its reminder.
+    const quiet = setup({ state: { ...state, threads: { th_a: { ...state.threads.th_a, outcome: "failed" } } }, now: "2026-11-17T20:06:00.000Z" });
+    await quiet.snapshot(idle);
+    await quiet.show("2026-11-18T21:00:00.000Z", idle);
+    assert.ok(quiet.posts.some((p) => p.status === "idle-unsettled"));
+  });
+});
+
+describe("the bot's own settle", () => {
+  const t0 = "2026-11-17T19:50:00.000Z";
+  const END = "2026-11-17T20:03:30.000Z";
+
+  it("settled by the bot (`settle`) once its last run ended, while that end waits out its window: no final wake", async () => {
+    // The thread store's mark, as organizeThread writes it on the bot's `settle`.
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:40.000Z" }] });
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
+    assert.deepEqual(s.posts, [], "waiting out its settle window");
+    await s.show("2026-11-17T20:03:41.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:03:40.100Z" }));
+    await s.show("2026-11-17T20:10:00.000Z");
+    assert.deepEqual(s.posts, [], "the bot said it is done with that end in view");
+    assert.ok(s.settled.threads.th_a, "and it moves to the Settled section as usual");
+  });
+
+  it("a settle the thread shows later than the bot's (T3's on a merge after the bot reopened it) still owes the final wake", async () => {
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:40.000Z" }] });
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
+    await s.show("2026-11-17T20:09:00.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:09:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+
+  it("a run still going when the bot settled ends in a final wake", async () => {
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:00.000Z" }] });
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T20:03:00.500Z", running("th_a", 1, t0, { settledAt: "2026-11-17T20:03:00.100Z" }));
+    await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:03:00.100Z" }));
+    await s.show("2026-11-17T20:05:00.000Z");
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+});

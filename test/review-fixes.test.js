@@ -145,6 +145,8 @@ describe("watcher review fixes", () => {
     // The stream's own evaluate started the delivery; it reads the question block first.
     await flush();
     assert.deepEqual(posts.map((p) => p.status), ["question-pending"]);
+    // The bot needn't read the thread to know a run is still going and a follow-up waits behind it.
+    assert.deepEqual([posts[0].running, posts[0].queued], [true, true]);
   });
 
   it("a long run that keeps going behind a follow-up cancelled unstarted wakes once, for its completion", async () => {

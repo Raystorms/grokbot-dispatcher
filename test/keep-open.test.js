@@ -18,6 +18,7 @@ import { run as read } from "../lib/cli/commands/read.js";
 import { keepOpenThread, organizeThread } from "../lib/sessions/thread-actions.js";
 import { setBotName } from "../lib/state/bots.js";
 import { getThread, trackedThreads, upsertThread } from "../lib/state/thread-store.js";
+import { updateTakeover } from "../lib/state/takeover-store.js";
 import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
@@ -614,6 +615,15 @@ describe("keep-open: the mark in the thread store", () => {
       const settled = await read({ positional: ["read"], values: { bot: BOT_ID, thread: "th_own" }, flags: { settle: true } });
       assert.equal(settled.settle.keepOpenCleared, true);
       assert.equal(Object.hasOwn(settled, "keepOpen"), false);
+      assert.ok(getThread("th_own").botSettledAt, "read --settle is the bot's own settle: no final wake for the end it just read");
+    });
+  });
+
+  it("read says the user has the thread, and what they typed (the pause sends no wake)", async () => {
+    await withStore(async () => {
+      updateTakeover("th_own", () => ({ bot: BOT_ID, state: "paused", since: "2026-10-21T08:03:00.000Z", at: "2026-10-21T08:03:01.000Z", message: "I'll finish this one" }));
+      const out = await read({ positional: ["read"], values: { bot: BOT_ID, thread: "th_own" }, flags: {} });
+      assert.deepEqual(out.takeover, { state: "paused", since: "2026-10-21T08:03:00.000Z", message: "I'll finish this one" });
     });
   });
 });

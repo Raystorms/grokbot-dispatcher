@@ -263,7 +263,10 @@ describe("wake pool", () => {
     await s.show(66, queued);
     await s.show(76, queued);
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => [x.threadId, x.status])]), [["th_b", [["th_c", "stalled"]]]]);
-    assert.equal(withHints(s.posts[0]).pooled[0].readReason, "pending-work");
+    // What it waits on is in the entry; with the thread's last message whole, no read is needed for it.
+    const entry = withHints(s.posts[0]).pooled[0];
+    assert.deepEqual(entry.pendingTasks, [{ kind: "subagent", description: "review" }]);
+    assert.equal(entry.readNeeded, !(entry.result?.lastMessage && !entry.result.lastMessage.truncated && !entry.result.partial));
   });
 
   it("a question recorded over a pause, answered while held, is dropped though its thread shows the end the pause covers (Codex review)", async () => {
