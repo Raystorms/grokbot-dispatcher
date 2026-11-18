@@ -301,6 +301,19 @@ describe("wake pool", () => {
     assert.equal(s.posts.length, 1, "answered: nothing re-sent");
   });
 
+  it("no wake waits in the pool for the end of a thread the user has stepped into", async () => {
+    const takeovers = {};
+    const s = setup({ takeovers });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    // The user takes B while its end waits out its settle window: that end won't go out while they have it.
+    takeovers.th_b = { bot: "CoreBot", state: "taken-over", at: at(40) };
+    await s.show(40);
+    await s.show(56);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_a", undefined]]);
+  });
+
   it("a held end released behind a later wake that already told the bot of it is let go: recorded superseded, never carried", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));

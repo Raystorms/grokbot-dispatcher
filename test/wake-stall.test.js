@@ -222,6 +222,23 @@ describe("watcher: stalled wake", () => {
     assert.deepEqual(old.posts.map((p) => p.status), ["completed"]);
   });
 
+  it("an earlier run that ended after a newer run went quiet is news, though that run's stall came due later", async () => {
+    const RUN4 = "run:thread:a:ordinal:4";
+    // Run 4 went quiet at 08:10 and its stall came due at 08:30; run 3 (this shell) ended at 08:20.
+    const woken = (since) => ({ a: { [`${RUN4}|stalled`]: { sentAt: at(31 * MIN), resends: 0, at: at(30 * MIN), ...since } } });
+    const send = async (since) => {
+      const s = setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: woken(since) } });
+      s.clock.now = Date.parse(at(32 * MIN));
+      s.core.applyHttpSnapshot({ threads: [shell({ latestRunCompletedAt: at(20 * MIN), pendingBackgroundTasks: [] })] });
+      await s.core.evaluate();
+      await flush();
+      return s.posts.map((p) => [p.status, p.at]);
+    };
+    assert.deepEqual(await send({ since: at(10 * MIN) }), [["completed", at(20 * MIN)]]);
+    // A stall an older watcher kept without when its run went quiet: its moment is when it came due, as before.
+    assert.deepEqual(await send({}), []);
+  });
+
   it("a question while a task is pending wakes at once, without waiting for the window", async () => {
     const { core, posts } = setup();
     core.applyHttpSnapshot({ threads: [shell({ pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: at(30_000) } })] });
