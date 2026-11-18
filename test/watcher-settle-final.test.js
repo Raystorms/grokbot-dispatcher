@@ -548,16 +548,35 @@ describe("the bot's own settle", () => {
   const t0 = "2026-11-17T19:50:00.000Z";
   const END = "2026-11-17T20:03:30.000Z";
 
-  it("settled by the bot (`settle`) once its last run ended, while that end waits out its window: no final wake", async () => {
-    // The thread store's mark, as organizeThread writes it on the bot's `settle`.
+  it("settled by the bot before its last end reached it: that end still goes out as the final wake (it may be a failure)", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:40.000Z" }] });
     await s.start(running("th_a", 1, t0));
     await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
     assert.deepEqual(s.posts, [], "waiting out its settle window");
     await s.show("2026-11-17T20:03:41.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:03:40.100Z" }));
-    await s.show("2026-11-17T20:10:00.000Z");
-    assert.deepEqual(s.posts, [], "the bot said it is done with that end in view");
-    assert.ok(s.settled.threads.th_a, "and it moves to the Settled section as usual");
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+
+  it("settled by the bot once it had its last turn: the ends folded behind it get no final wake of their own", async () => {
+    // After a restart: run 2's wake reached the bot; run 1's end was folded for a next wake that never came.
+    const run1 = { key: `completed:${run("th_a", 1)}`, status: "completed", runId: run("th_a", 1), at: "2026-11-17T20:01:00.000Z" };
+    const told = () => ({
+      createdAt: "2026-11-17T18:00:00.000Z",
+      lastSeenAt: "2026-11-17T20:05:00.000Z",
+      threads: { th_a: { bot: "CoreBot", key: `completed:${run("th_a", 2)}`, status: "completed", at: "2026-11-17T20:04:00.000Z", outcome: "notified", sentAt: "2026-11-17T20:04:00.000Z" } },
+      woken: { th_a: { [`completed:${run("th_a", 2)}|completed`]: { sentAt: "2026-11-17T20:04:00.000Z", resends: 0, at: END } } },
+      foldedEnds: { th_a: [run1] },
+    });
+    const shown = completed("th_a", 2, "2026-11-17T20:02:00.000Z", END, { settledAt: "2026-11-17T20:05:30.000Z" });
+    const bot = setup({ state: told(), tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:05:20.000Z" }], now: "2026-11-17T20:06:00.000Z" });
+    await bot.snapshot(shown);
+    await bot.show("2026-11-17T20:07:00.000Z");
+    assert.deepEqual(bot.posts, [], "the bot said it is done with that turn in view");
+    // Settled by T3 instead: run 1's end goes out as the final wake (earlierEnd).
+    const t3 = setup({ state: told(), now: "2026-11-17T20:06:00.000Z" });
+    await t3.snapshot(shown);
+    await t3.show("2026-11-17T20:07:00.000Z");
+    assert.deepEqual(t3.posts.map((p) => [p.final, p.earlierEnd]), [[true, true]]);
   });
 
   it("a settle the thread shows later than the bot's (T3's on a merge after the bot reopened it) still owes the final wake", async () => {

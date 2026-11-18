@@ -369,3 +369,20 @@ describe("busy work puts a wake off only so long", () => {
     assert.deepEqual(posts.map((p) => [p.status, p.capWake]), [["job-running", 1]]);
   });
 });
+
+describe("a dry run holds a busy stall as the live watcher would", () => {
+  it("logs no stall while the work's processes are busy, then one once they sit idle", async () => {
+    let cpu = 5000;
+    let busy = true;
+    const { core, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: busy ? (cpu += 3000) : cpu } }), stallMs: 20 * MIN, deps: { dryRun: true } });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [{ taskId: "t1", kind: "command", description: "npm test" }] })] });
+    await core.evaluate();
+    await flush();
+    await tick(23 * MIN);
+    const dry = () => logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload.status);
+    assert.deepEqual(dry(), [], "busy: the live watcher would hold it");
+    busy = false;
+    await tick(25 * MIN);
+    assert.deepEqual(dry(), ["stalled"]);
+  });
+});
