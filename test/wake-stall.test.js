@@ -181,6 +181,13 @@ describe("watcher: stalled wake", () => {
     await news.core.evaluate();
     await flush();
     assert.deepEqual(news.posts.map((p) => [p.status, p.at]), [["completed", at(40 * MIN)]]);
+    // A newer run's wake an older watcher kept without its moment: not known to be later, so run 3's end goes out.
+    const unknown = { a: { [`completed:${RUN4}|completed`]: { sentAt: at(31 * MIN), resends: 0 } } };
+    const old = setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: unknown } });
+    old.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await old.core.evaluate();
+    await flush();
+    assert.deepEqual(old.posts.map((p) => p.status), ["completed"]);
   });
 
   it("a question while a task is pending wakes at once, without waiting for the window", async () => {

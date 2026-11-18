@@ -626,7 +626,7 @@ describe("keep-open: the mark in the thread store", () => {
       assert.deepEqual(out.takeover, { state: "paused", since: "2026-10-21T08:03:00.000Z", message: "I'll finish this one" });
       // A send into the T3 thread goes out, and says so too: its wakes stay held until handback.
       const sent = await send({ values: { bot: BOT_ID, thread: "th_own", prompt: "Go on." }, flags: {}, lists: {} });
-      assert.deepEqual(sent.takeover, { state: "paused", since: "2026-10-21T08:03:00.000Z" });
+      assert.deepEqual(sent.takeover, out.takeover, "the same block as read's");
     });
   });
 });

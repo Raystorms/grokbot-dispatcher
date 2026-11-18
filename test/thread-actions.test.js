@@ -18,7 +18,7 @@ import { createSetupActions } from "../lib/setup-ui/actions.js";
 import { liveFields } from "../lib/sessions/overview.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
-import { ARCHIVED_NOTE, clearSettledTakeovers, DELETED_NOTE, ensureThreadStore, getThread, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, trackedThreads, unsettleThreads, upsertThread } from "../lib/state/thread-store.js";
+import { ARCHIVED_NOTE, clearSettledTakeovers, DELETED_NOTE, ensureThreadStore, getThread, markSettledByBot, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, trackedThreads, unsettleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { organizeThread } from "../lib/sessions/thread-actions.js";
 import { settledWriter } from "../lib/watcher/lane.js";
 import { takeoverStatePath } from "../lib/paths.js";
@@ -130,6 +130,13 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       // Marked before the settle goes out (a watcher may see the settle first); a settle that fails leaves no mark.
       await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"));
       assert.equal(getThread("org_down").botSettledAt, undefined);
+      // A failed settle takes back only its own mark: one an earlier settle left stays.
+      markSettledByBot("org_down", {}, "2026-10-20T09:00:00.000Z");
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"));
+      assert.equal(getThread("org_down").botSettledAt, "2026-10-20T09:00:00.000Z");
+      // Another bot's settle (--any-thread) is no word from the thread's own bot.
+      await runSettle(parsed(OTHER_BOT_ID, "org_2", { "any-thread": true }), "settle");
+      assert.equal(getThread("org_2").botSettledAt, undefined);
       // The user's Settle on the setup page is not the bot's word: its final wake still goes out.
       const actions = createSetupActions({}, { ensureWatcher: () => {}, readLiveThreads: async () => new Map() });
       await actions.threadAction({ action: "settle", threadIds: ["org_2"] });
