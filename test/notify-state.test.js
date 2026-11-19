@@ -34,15 +34,19 @@ const yes = () => true;
 const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
 
 describe("deriveNotifyState", () => {
-  it("holds a completed run while awaited work is pending (a subagent, or work the agent waits on), and only that", () => {
+  it("holds a completed run while background work is pending (a subagent, a command, a monitor reporting into the turn), and only then", () => {
     const done = { status: "completed", latestRunCompletedAt: "2026-10-21T07:00:00.000Z" };
     const soon = Date.parse(done.latestRunCompletedAt) + 60_000; // inside the stall window
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [SUBAGENT] }), soon), null);
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }, SUBAGENT] }), soon), null);
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c", awaited: true }] }), soon), null);
     assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "background_task", taskId: "b" }] }), soon), null);
-    // Released when the work is gone, and never held for work the agent doesn't wait on (a dev server left running).
-    for (const pendingBackgroundTasks of [[], undefined, null, [{ kind: "command", taskId: "c" }], [{ kind: "monitor", taskId: "pull-request-watch:1" }]]) {
+    // A command the agent didn't say it waits on ends in a new run of the thread (its end wakes the agent), and so does each line of a
+    // monitor it started: the turn carries on by itself, so its "tests running" end is no result.
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "command", taskId: "c" }] }), soon), null);
+    assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks: [{ kind: "monitor", taskId: "m" }] }), soon), null);
+    // Released when the work is gone.
+    for (const pendingBackgroundTasks of [[], undefined, null]) {
       assert.equal(deriveNotifyState(shellThread({ ...done, pendingBackgroundTasks }), soon)?.key, "completed:run_1");
     }
     // Only a completed run waits: a failure or an interrupt of a run that started is not followed by the work's end.

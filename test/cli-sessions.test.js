@@ -465,7 +465,7 @@ describe("a CLI session in the watcher", () => {
     });
   });
 
-  it("a prompt the bot didn't send is the user stepping in; while the user has it the bot sends nothing; handback sends nothing", async () => {
+  it("a prompt the bot didn't send is the user stepping in: paused silently; while the user has it the bot sends nothing; handback sends nothing", async () => {
     await withHome(newHome(), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
@@ -478,11 +478,8 @@ describe("a CLI session in the watcher", () => {
       // The user attached to the session and typed.
       cli.prompt("actually, use the other approach", "2026-10-29T07:05:00.000Z");
       await poll();
-      await until(() => hook.posts.length === 2, "the step-in wake");
-      const stepped = hook.posts[1];
-      assert.equal(stepped.status, "user-stepped-in");
-      assert.equal(stepped.threadId, THREAD);
-      assert.equal(readTakeovers().threads[THREAD].state, "paused");
+      await until(() => readTakeovers().threads[THREAD]?.state === "paused", "paused");
+      assert.equal(hook.posts.length, 1, "silently: no wake says so");
 
       // Paused or taken over: nothing goes into the session.
       const refused = (e) => e.code === "session-taken-over";
@@ -497,13 +494,13 @@ describe("a CLI session in the watcher", () => {
       // The user's own turn ends while they have it: held, not sent.
       cli.turnEnded("Switched approach.", "2026-10-29T07:08:00.000Z");
       await poll();
-      assert.equal(hook.posts.length, 2);
+      assert.equal(hook.posts.length, 1);
 
       const handed = await runTakeover({ values: { bot: BOT, thread: THREAD }, flags: {}, positional: ["handback"] }, "handback");
       assert.equal(handed.takeover.state, "handed-back");
       await poll();
       assert.equal(readTakeovers().threads[THREAD], undefined, "released");
-      assert.equal(hook.posts.length, 2, "handback replays nothing");
+      assert.equal(hook.posts.length, 1, "handback replays nothing");
       assert.deepEqual(fake.sends, [], "and sends nothing");
 
       // The bot has it again.
@@ -512,8 +509,8 @@ describe("a CLI session in the watcher", () => {
       await poll();
       cli.turnEnded("Added.", "2026-10-29T07:10:00.000Z");
       await poll();
-      await until(() => hook.posts.length === 3, "the bot's next turn wakes it");
-      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "user-stepped-in", "completed"]);
+      await until(() => hook.posts.length === 2, "the bot's next turn wakes it");
+      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "completed"]);
     });
   });
 
@@ -547,7 +544,7 @@ describe("a CLI session in the watcher", () => {
       await until(() => hook.posts.length === 1, "the first turn's end");
       cli.prompt("let me try something");
       await poll();
-      await until(() => hook.posts.length === 2, "the step-in wake");
+      await until(() => readTakeovers().threads[THREAD]?.state === "paused", "paused");
       // Two turns of the user's land in one drain while they have it.
       cli.turnEnded("Tried.");
       cli.prompt("and one more thing");
@@ -558,7 +555,7 @@ describe("a CLI session in the watcher", () => {
       await poll();
       await poll();
       assert.equal(readTakeovers().threads[THREAD], undefined, "not paused again");
-      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "user-stepped-in"]);
+      assert.deepEqual(hook.posts.map((p) => p.status), ["completed"]);
     });
   });
 
@@ -622,8 +619,8 @@ describe("a CLI session in the watcher", () => {
       assert.equal(readTakeovers().threads[THREAD], undefined);
       cli.prompt("continue");
       await poll();
-      await until(() => hook.posts.length === 3, "the step-in wake");
-      assert.equal(hook.posts[2].status, "user-stepped-in");
+      await until(() => readTakeovers().threads[THREAD]?.state === "paused", "paused");
+      assert.equal(hook.posts.length, 2, "silently");
       // The user's turn ends while they have it (held); handed back, the bot saying it a third time is the bot's.
       cli.turnEnded("Continued again.");
       await poll();
@@ -633,8 +630,8 @@ describe("a CLI session in the watcher", () => {
       await runSend({ values: { bot: BOT, thread: THREAD, prompt: "continue" }, flags: {}, lists: {} });
       cli.turnEnded("And again.");
       await poll();
-      await until(() => hook.posts.length === 4, "the bot's next turn");
-      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "completed", "user-stepped-in", "completed"]);
+      await until(() => hook.posts.length === 3, "the bot's next turn");
+      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "completed", "completed"]);
       assert.equal(readTakeovers().threads[THREAD], undefined, "not taken for the user");
     });
   });

@@ -77,7 +77,7 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 ## Reading
 
-`read <id> --bot <agent id>` returns the messages since your last read, plus `state` and what is waiting; `--last <n>`, `--all` or `--steps` only when needed. `--role assistant` (or `--assistant-only`) returns only the agent's replies and makes `--last <n>` count them (`--last 1 --assistant-only` is its latest reply); what a role hides still counts as read. `--settle` settles the thread right after the read (`settle.ok: false`: refused, the read stands): use it on a finished thread with no PR. It works on any thread and changes nothing. Avoid `thread <id>` (about 170 KB). `threads --bot <agent id>` lists your threads (`snoozed`, `progress` if busy) instead of a `read` each. `store --search <text>` finds a thread, Active or Settled (filters `--state active|settled`, `--branch`, `--pr <number>`, `--id <prefix>`, `--title`); `notify wake --bot <agent id> --policy all` wakes you for every turn end (`--settle`, `--pool`, `--resend`, `--reset` adjust it; the default, `act`, sends your wakes within 30 s, or `settings.json`'s `wakePoolSeconds`, as one).
+`read <id> --bot <agent id>` returns the messages since your last read, plus `state` and what is waiting; `--last <n>`, `--all` or `--steps` only when needed. `--role assistant` (or `--assistant-only`) returns only the agent's replies and makes `--last <n>` count them; what a role hides still counts as read. `--settle` settles the thread right after the read (`settle.ok: false`: refused, the read stands): use it on a finished thread with no PR. It works on any thread and changes nothing. Avoid `thread <id>` (about 170 KB). `threads --bot <agent id>` lists your threads (`snoozed`, `progress` if busy) instead of a `read` each. `store --search <text>` finds a thread, Active or Settled (filters `--state active|settled`, `--branch`, `--pr <number>`, `--id <prefix>`, `--title`); `notify wake --bot <agent id> --policy all` wakes you for every turn end (`--settle`, `--pool`, `--resend`, `--reset` adjust it; the default, `act`, sends your wakes within 30 s, or `settings.json`'s `wakePoolSeconds`, as one).
 
 ## Follow-ups
 
@@ -89,7 +89,7 @@ Others: `interrupt` (cancels the run, keeps the session), `stop` (ends the provi
 
 ## Taking over and handing back
 
-A `user-stepped-in` wake is handled in the wake skill. `takeover --bot <agent id> --thread <id>` pauses wakes until `handback --bot <agent id> --thread <id>` (nothing in between is replayed); settling also ends it, and the user can do both on the setup page. On `claude` and `codex`, while the user has the session, `send`, `compact`, `interrupt`, `stop`, `answer` and `approve` fail with `session-taken-over`. On `codex`, give them `release.appLink` to continue in the ChatGPT app; `session-in-use` means they have it open there: wait or ask.
+The user typing in a thread pauses it silently (`threads`, `read` show `takeover`; `read` has what they typed). When they say they have a thread, `takeover --bot <agent id> --thread <id>` at once (holds every wake); `handback --bot <agent id> --thread <id>` when they give it back (nothing in between is replayed); settling also ends it. On `claude` and `codex`, while the user has it, `send`, `answer`, `approve` and the rest fail with `session-taken-over`. On `codex`, give them `release.appLink` to continue in the ChatGPT app; `session-in-use` means they have it open there: wait or ask.
 
 ## Settling and reactivating
 

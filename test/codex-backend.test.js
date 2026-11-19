@@ -27,7 +27,7 @@ import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
 import { findSession, markSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents, sessionShellThread } from "../lib/sessions/session-feed.js";
-import { updateTakeover } from "../lib/state/takeover-store.js";
+import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { withHome } from "./cli-env.js";
 import { codexUuid } from "./fixtures.js";
@@ -378,7 +378,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
     daemon.handlers["thread/read"] = () => ({ thread: { status: { type, activeFlags }, updatedAt: 1 } });
   };
 
-  it("the bot's turn, an approval (asked again on a rejoin), the user typing in the TUI: one wake each, as for a T3 thread", async () => {
+  it("the bot's turn, an approval (asked again on a rejoin): one wake each; the user typing in the TUI pauses it silently, as for a T3 thread", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {
         const turn = codexFixture("turn-commit");
@@ -463,9 +463,9 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
           daemon.notify(m.notification.method, p);
           for (let i = 0; i < 3; i++) await step1();
         }
-        await until(() => hook.posts.some((p) => p.status === "user-stepped-in"), "the user stepping in", step1);
+        await until(() => readTakeovers().threads[threadId]?.state === "paused", "the user stepping in", step1);
         for (let i = 0; i < 4; i++) await step1();
-        assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "approval-pending", "interrupted", "user-stepped-in"], "the user's turn wakes nobody once they stepped in");
+        assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "approval-pending", "interrupted"], "no wake says so, and the user's turn wakes nobody once they stepped in");
         assert.equal(hook.posts.filter((p) => p.threadId !== threadId).length, 0, "Codex's title thread wakes nobody");
         stream.stop();
         assert.ok(!logs.some((l) => l.event === "codex-feed-failed"), JSON.stringify(logs));
@@ -539,9 +539,9 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         for (let i = 0; i < 3; i++) await step();
         turns = [turns[0], appTurn];
         updatedAt = 1_793_268_105;
-        await until(() => hook.posts.some((p) => p.status === "user-stepped-in"), "the user stepping in", step);
+        await until(() => readTakeovers().threads[threadId]?.state === "paused", "the user stepping in", step);
         for (let i = 0; i < 6; i++) await step();
-        assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "user-stepped-in"]);
+        assert.deepEqual(hook.posts.map((p) => p.status), ["completed"], "silently");
         assert.deepEqual(daemon.callsOf("thread/resume"), [], "the thread was never loaded in the daemon (the app has it)");
         stream.stop();
       }),

@@ -94,12 +94,21 @@ describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
     });
     assert.deepEqual(listed, [
       { id: SUBAGENT.taskId, kind: "subagent", awaited: true, description: "Codex review" },
-      { id: COMMAND.taskId, kind: "command", awaited: false, description: "Run full test suite" },
+      // A command's end wakes the agent whether or not it said it waits on it: its turn carries on.
       { id: COMMAND.taskId, kind: "command", awaited: true, description: "Run full test suite" },
+      { id: COMMAND.taskId, kind: "command", awaited: true, description: "Run full test suite" },
+      // A pull-request watch on the agent's own turn is a watch (capped); a monitor of its own reports into its turn.
       { id: PR_WATCH.taskId, kind: "monitor", awaited: true, description: "Watching pull request #7" },
-      { id: "m", kind: "monitor", awaited: false },
+      { id: "m", kind: "monitor", awaited: true, progress: true },
       { id: "b", kind: "task", awaited: true },
       { id: "n", kind: "task", awaited: true },
+    ]);
+    // On a run a monitor's line started (T3's latestRunBackgroundWake), a monitor the agent waits on reports into the turn;
+    // a pull-request watch never does (it can last for days: still capped as a watch).
+    const TAIL = { taskId: "tail", kind: "monitor", awaited: true };
+    assert.deepEqual(pendingWork({ latestRunBackgroundWake: true, pendingBackgroundTasks: [PR_WATCH, TAIL] }), [
+      { id: PR_WATCH.taskId, kind: "monitor", awaited: true, description: "Watching pull request #7" },
+      { id: "tail", kind: "monitor", awaited: true, progress: true },
     ]);
     for (const thread of [{}, null, { pendingBackgroundTasks: null }, { pendingBackgroundTasks: "x" }]) assert.deepEqual(pendingWork(thread), []);
   });
@@ -130,10 +139,46 @@ describe("watcher: completed wake held for background work", () => {
     assert.ok(logs.some((l) => l.event === "release-pending-work" && l.runId === "r1" && !l.capped));
   });
 
-  it("never holds for a background command the agent didn't say it waits on (a dev server left running)", async () => {
-    const { posts, start, show } = setup();
+  it("holds for a background command the agent didn't say it waits on: its end wakes the turn; left running (a dev server), one stall", async () => {
+    const { posts, start, show, tick } = setup();
     await start(running("r1"));
     await show(shell({ pendingBackgroundTasks: [COMMAND] }));
+    assert.deepEqual(posts, [], "no completed wake while the command it started runs");
+    // The command ends: T3 starts the next run, whose end is the wake.
+    await show(running("r2"));
+    await show(shell({ latestRunId: "r2", latestRunCompletedAt: at(2 * MIN), pendingBackgroundTasks: [] }));
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    // A dev server left running: nothing for the stall window, then one stalled wake naming it, never a completed after it.
+    const dev = setup();
+    await dev.start(running("r1"));
+    await dev.show(shell({ pendingBackgroundTasks: [{ taskId: "dev", kind: "command", description: "npm run dev" }] }));
+    await dev.tick(19 * MIN);
+    assert.deepEqual(dev.posts, []);
+    await dev.tick(2 * MIN);
+    assert.deepEqual(dev.posts.map((p) => p.status), ["stalled"]);
+    assert.deepEqual(dev.posts[0].pendingTasks, [{ kind: "command", description: "npm run dev" }]);
+    await dev.tick(60 * MIN);
+    assert.equal(dev.posts.filter((p) => !p.resend).length, 1);
+  });
+
+  it("a monitor reporting into the turn (tests running): no completed wake per line, only the turn's real end", async () => {
+    const MON = { taskId: "mon_1", kind: "monitor", description: "tail test output" };
+    const { posts, start, show, tick } = setup({ wakePolicy: "act" });
+    await start(running("r1"));
+    // The agent starts the suite and a monitor on its output, says "tests running" and ends its turn.
+    await show(shell({ latestRunId: "r1", pendingBackgroundTasks: [MON] }));
+    await tick(MIN);
+    // Each line the monitor reports starts a short run (T3: latestRunBackgroundWake) that ends with the monitor still on.
+    for (let n = 2; n <= 6; n++) {
+      await show(running(`r${n}`));
+      await show(shell({ latestRunId: `r${n}`, latestRunBackgroundWake: true, latestRunCompletedAt: at(n * MIN), pendingBackgroundTasks: [MON] }));
+      await tick(MIN);
+    }
+    assert.deepEqual(posts, [], "nothing while the monitor still reports");
+    // The suite ends: the monitor goes, the last run's end is the result.
+    await show(running("r7"));
+    await show(shell({ latestRunId: "r7", latestRunCompletedAt: at(8 * MIN), pendingBackgroundTasks: [] }));
+    await tick(MIN);
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
   });
 

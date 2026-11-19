@@ -191,17 +191,18 @@ describe("watcher core: completed wake held for a delegated task", () => {
     assert.equal(second.posts.length, 1);
   });
 
-  it("does not hold for a command or a pull-request watch, or a failed run", async () => {
+  it("holds for a background command and a monitor reporting into the turn, never for a failed run", async () => {
     const { core, posts } = setup({ tracked: ["a", "b", "c"] });
     core.applyHttpSnapshot({
       threads: [
         thread("a", { pendingBackgroundTasks: [{ taskId: "c1", kind: "command" }] }),
-        thread("b", { pendingBackgroundTasks: [{ taskId: "pull-request-watch:1", kind: "monitor" }] }),
+        thread("b", { pendingBackgroundTasks: [{ taskId: "mon_1", kind: "monitor" }] }),
         thread("c", { status: "failed", pendingBackgroundTasks: [SUBAGENT] }),
       ],
     });
     await core.evaluate();
-    assert.deepEqual(posts.map((p) => p.threadId).sort(), ["a", "b", "c"]);
+    // The command's end and the monitor's next line each start the thread's next run: that run's end is the wake.
+    assert.deepEqual(posts.map((p) => p.threadId).sort(), ["c"]);
   });
 
   it("a task that never ends is covered by the idle reminder", async () => {
@@ -415,7 +416,7 @@ describe("watcher core: dry run", () => {
     assert.equal(posts.length, 0);
     const dry = logs.filter((l) => l.event === "notify-dry-run");
     assert.equal(dry.length, 1);
-    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "next", "projectId", "readNeeded", "readReason", "reason", "status", "threadId", "title"]);
+    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "next", "projectId", "queued", "readNeeded", "readReason", "reason", "running", "status", "threadId", "title"]);
     assert.equal(state.threads.a.outcome, "dry-run");
   });
 });

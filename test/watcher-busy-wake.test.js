@@ -3,7 +3,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
-import { deriveNotifyState, isUnstartedEnd, planNotifications } from "../lib/watcher/core/planning.js";
+import { deriveNotifyState, isUnstartedEnd, messageAfter, planNotifications } from "../lib/watcher/core/planning.js";
+import { isBusy } from "../lib/wake/statuses.js";
 import { THREAD_ID } from "./fixtures.js";
 
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
@@ -107,6 +108,24 @@ describe("busy thread: the planner", () => {
     });
   const idleCancel = shell({ status: "cancelled", latestRunId: run(3), latestRunStartedAt: null, latestRunCompletedAt: "2026-10-23T09:29:00.000Z" });
   const woken = { bot: "CoreBot", key: `completed:${run(2)}`, status: "completed", at: "2026-10-23T09:20:00.000Z", outcome: "notified" };
+
+  it("a run still working behind the latest one (T3's activityRunStatus) is busy, though the latest ended", () => {
+    assert.equal(isBusy(shell()), false);
+    for (const s of ["preparing", "starting", "running", "waiting"]) assert.equal(isBusy(shell({ activityRunStatus: s })), true, s);
+    for (const s of ["completed", "failed", null]) assert.equal(isBusy(shell({ activityRunStatus: s })), false, String(s));
+    // The planner agrees: no wake for the latest end while that run goes on (it isn't planned and dropped on every pass).
+    const now = Date.parse("2026-10-23T09:30:00.000Z");
+    assert.equal(deriveNotifyState(shell({ activityRunStatus: "running" }), now), null);
+    assert.equal(deriveNotifyState(shell(), now)?.status, "completed");
+  });
+
+  it("a run T3 started from a background wake is no message written after a wake (messageAfter)", () => {
+    const prev = { at: "2026-10-23T09:20:00.000Z" };
+    const bumped = { latestUserAuthoredMessageAt: "2026-10-23T09:00:00.000Z", latestUserMessageAt: "2026-10-23T09:25:00.000Z" };
+    assert.equal(messageAfter(bumped, prev), false);
+    assert.equal(messageAfter({ ...bumped, latestUserAuthoredMessageAt: "2026-10-23T09:24:00.000Z" }, prev), true);
+    assert.equal(messageAfter({ latestUserMessageAt: "2026-10-23T09:25:00.000Z" }, prev), true, "a shell without the field: as before");
+  });
 
   it("the busy shape plans nothing", () => {
     const { send, record } = plan(busyCancel, null);

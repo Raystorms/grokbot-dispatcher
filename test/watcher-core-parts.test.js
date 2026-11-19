@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore, MAX_DELIVERY_ROUNDS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
+import { threadFlags } from "../lib/watcher/core/wake-blocks.js";
 
 // Paths where one part of the watcher core hands a decision to another (a final or stepped-in wake that is
 // recorded instead of sent, a user-message check that fails), seen through createWatcherCore only.
@@ -113,35 +114,21 @@ describe("watcher core parts: decisions handed between parts", () => {
     assert.equal(state.finalWatch, undefined);
   });
 
-  it("a stepped-in wake in a dry run is logged and marked sent, never posted", async () => {
-    const { core, posts, logs, store } = setup({
-      dryRun: true,
-      state: { createdAt: T0, threads: {}, userSeen: { a: at(-2 * MIN) } },
-      fetchProjection: async () => ({ visibleTurnItems: [], runtimeRequests: [] }),
-      takeovers: { a: { bot: "CoreBot", state: "paused", since: at(-MIN), messageId: "m1", at: at(-MIN), notified: false } },
-    });
-    core.applyHttpSnapshot({ threads: [shell({ status: "running", activeRunId: "run_1", latestRunCompletedAt: null })] });
-    await core.evaluate();
-    assert.deepEqual(posts, []);
-    const dry = logs.filter((l) => l.event === "notify-dry-run").map((l) => [l.payload.status, l.payload.text]);
-    assert.deepEqual(dry, [["user-stepped-in", "Alex stepped in"]]);
-    assert.equal(store.threads.a.notified, true);
-    assert.equal(core.stats.notified, 1);
-  });
-
-  it("a stepped-in wake for a bot with no webhook is marked no-config, not retried", async () => {
-    const { core, posts, logs, store } = setup({
-      bots: {},
-      state: { createdAt: T0, threads: {}, userSeen: { a: at(-2 * MIN) } },
-      fetchProjection: async () => ({ visibleTurnItems: [], runtimeRequests: [] }),
-      takeovers: { a: { bot: "CoreBot", state: "paused", since: at(-MIN), messageId: "m1", at: at(-MIN), notified: false } },
-    });
-    core.applyHttpSnapshot({ threads: [shell({ status: "running", activeRunId: "run_1", latestRunCompletedAt: null })] });
-    await core.evaluate();
-    await core.evaluate();
-    assert.deepEqual(posts, []);
-    assert.equal(store.threads.a.notified, "no-config");
-    assert.deepEqual(logs.filter((l) => l.event === "skip-no-config").map((l) => l.status), ["user-stepped-in"]);
+  it("a stepped-in entry left unsent by an older watcher (notified: false) is never sent: in a dry run, or with no webhook", async () => {
+    for (const opts of [{ dryRun: true }, { bots: {} }]) {
+      const { core, posts, logs } = setup({
+        ...opts,
+        state: { createdAt: T0, threads: {}, userSeen: { a: at(-2 * MIN) } },
+        fetchProjection: async () => ({ visibleTurnItems: [], runtimeRequests: [] }),
+        takeovers: { a: { bot: "CoreBot", state: "paused", since: at(-MIN), messageId: "m1", at: at(-MIN), notified: false } },
+      });
+      core.applyHttpSnapshot({ threads: [shell({ status: "running", activeRunId: "run_1", latestRunCompletedAt: null })] });
+      await core.evaluate();
+      await core.evaluate();
+      assert.deepEqual(posts, []);
+      assert.deepEqual(logs.filter((l) => l.event === "notify-dry-run" || l.event === "skip-no-config"), []);
+      assert.equal(core.stats.notified, 0);
+    }
   });
 
   it("a user-message check whose projection read keeps failing is given up on, and the held wake then goes out", async () => {
@@ -195,25 +182,17 @@ describe("watcher core parts: what is kept per thread goes with the thread", () 
     assert.deepEqual(s.logs.filter((l) => l.event === "notify-gave-up"), [], "not given up after one more round");
     assert.equal(s.state.threads.a, undefined, "still unrecorded: retried on the next pass");
   });
+});
 
-  it("a stepped-in wake's failed rounds are dropped with its thread too", async () => {
-    const tracked = ["a"];
-    const s = setup({
-      tracked,
-      fail: () => true,
-      state: { createdAt: T0, threads: {}, userSeen: { a: at(-2 * MIN) } },
-      fetchProjection: async () => ({ visibleTurnItems: [], runtimeRequests: [] }),
-      takeovers: { a: { bot: "CoreBot", state: "paused", since: at(-MIN), messageId: "m1", at: at(-MIN), notified: false } },
-    });
-    const thread = shell({ status: "running", activeRunId: "run_1", latestRunCompletedAt: null });
-    s.core.applyHttpSnapshot({ threads: [thread] });
-    for (let i = 0; i < MAX_DELIVERY_ROUNDS - 1; i++) {
-      await s.core.evaluate();
-      await s.flush();
-    }
-    assert.equal(s.posts.filter((p) => p.status === "user-stepped-in").length, MAX_DELIVERY_ROUNDS - 1);
-    await goneAndBack(s, tracked, thread);
-    assert.equal(s.posts.filter((p) => p.status === "user-stepped-in").length, MAX_DELIVERY_ROUNDS);
-    assert.deepEqual(s.logs.filter((l) => l.event === "notify-backoff"), [], "no back-off after one more round");
+describe("watcher core parts: the thread's flags on a wake", () => {
+  it("running: any run going (the latest, one behind it, or one still starting or waiting); queued: a follow-up waits", () => {
+    assert.deepEqual(threadFlags(shell()), { running: false, queued: false });
+    assert.deepEqual(threadFlags(shell({ status: "running", activeRunId: "run_1" })), { running: true, queued: false });
+    // The latest run ended, but one behind it still goes (T3's activityRunStatus).
+    assert.deepEqual(threadFlags(shell({ activityRunStatus: "waiting" })), { running: true, queued: false });
+    assert.deepEqual(threadFlags(shell({ activityRunStatus: "queued" })), { running: false, queued: true }, "as isBusy counts it");
+    assert.deepEqual(threadFlags(shell({ status: "queued", activeRunId: "run_1", latestRunId: "run_2" })), { running: true, queued: true });
+    assert.deepEqual(threadFlags(shell({ status: "queued" })), { running: false, queued: true });
+    assert.deepEqual(threadFlags(undefined), {}, "a thread not seen: nothing claimed");
   });
 });

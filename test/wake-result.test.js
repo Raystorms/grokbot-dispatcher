@@ -34,6 +34,21 @@ describe("watcher: result block in the wake", () => {
     });
   });
 
+  it("a completed wake carries the thread's active plan only when it awaits it (plan-ready)", async () => {
+    const plans = [{ kind: "proposed_plan", status: "active", markdown: "1. Add the test\n2. Ship it" }];
+    const send = async (o) => {
+      const { core, posts } = setup({ fetchResultProjection: async () => projection({ plans }) });
+      core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [], ...o })] });
+      await core.evaluate();
+      await flush();
+      return posts[0];
+    };
+    const awaiting = await send({ hasActionableProposedPlan: true });
+    assert.deepEqual([awaiting.awaiting, awaiting.result.plan], ["plan-ready", { text: "1. Add the test\n2. Ship it", truncated: false }]);
+    const other = await send({});
+    assert.deepEqual([other.awaiting, other.result.plan], [undefined, undefined]);
+  });
+
   it("an error wake carries the redacted error; a lookup that fails still sends a partial block", async () => {
     const { core, posts, logs } = setup({
       fetchResultProjection: async () => {
@@ -153,6 +168,20 @@ describe("buildWakeResult", () => {
     assert.equal(r.error, undefined, "no error on a completed wake");
     // A run with no message of its own gets none (not an older run's).
     assert.equal(buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: "run:none" }).lastMessage, null);
+  });
+
+  it("a completed turn that proposes a plan carries it, redacted and cut like the message; only the active one, only on completed", () => {
+    const plans = [
+      { kind: "proposed_plan", status: "superseded", markdown: "old plan" },
+      { kind: "proposed_plan", status: "active", markdown: "1. Add the test\n2. Ship it with token=hunter2hunter2" },
+    ];
+    const p = projection({ plans });
+    const r = buildWakeResult({ status: "completed", shellThread: shell({ hasActionableProposedPlan: true }), projection: p, runId: RUN });
+    assert.deepEqual(r.plan, { text: "1. Add the test\n2. Ship it with token=[redacted]", truncated: false });
+    const long = buildWakeResult({ status: "completed", shellThread: shell(), projection: projection({ plans: [{ kind: "proposed_plan", status: "active", markdown: "x".repeat(RESULT_TEXT_MAX + 10) }] }), runId: RUN });
+    assert.equal(long.plan.truncated, true);
+    assert.equal(buildWakeResult({ status: "stalled", shellThread: shell(), projection: p, runId: RUN }).plan, undefined);
+    assert.equal(buildWakeResult({ status: "completed", shellThread: shell(), projection: projection({ plans: [plans[0]] }), runId: RUN }).plan, undefined);
   });
 
   it("finds PR links from the shell and the message, deduped", () => {

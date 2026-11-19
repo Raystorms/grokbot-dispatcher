@@ -263,7 +263,10 @@ describe("wake pool", () => {
     await s.show(66, queued);
     await s.show(76, queued);
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled?.map((x) => [x.threadId, x.status])]), [["th_b", [["th_c", "stalled"]]]]);
-    assert.equal(withHints(s.posts[0]).pooled[0].readReason, "pending-work");
+    // What it waits on is in the entry; with the thread's last message whole, no read is needed for it.
+    const entry = withHints(s.posts[0]).pooled[0];
+    assert.deepEqual(entry.pendingTasks, [{ kind: "subagent", description: "review" }]);
+    assert.equal(entry.readNeeded, !(entry.result?.lastMessage && !entry.result.lastMessage.truncated && !entry.result.partial));
   });
 
   it("a question recorded over a pause, answered while held, is dropped though its thread shows the end the pause covers (Codex review)", async () => {
@@ -296,6 +299,39 @@ describe("wake pool", () => {
     await s.show(80, done("th_c", 1, 5));
     await s.show(76 + 31 * 60, done("th_c", 1, 5));
     assert.equal(s.posts.length, 1, "answered: nothing re-sent");
+  });
+
+  it("no wake waits in the pool for the end of a thread the user has stepped into", async () => {
+    const takeovers = {};
+    const s = setup({ takeovers });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    // The user takes B while its end waits out its settle window: that end won't go out while they have it.
+    takeovers.th_b = { bot: "CoreBot", state: "taken-over", at: at(40) };
+    await s.show(40);
+    await s.show(56);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_a", undefined]]);
+  });
+
+  it("a held end released behind a later wake that already told the bot of it is let go: recorded superseded, never carried", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(56);
+    // Direct state reads and writes: the hold is a record, and the release is meant to replace it (no reader exposes it).
+    assert.equal(s.state.threads.th_a.outcome, "pool-held");
+    // Meanwhile an unwoken stall about A's run went out (an older watcher's, kept in the state file): it stood for that end.
+    s.state.woken.th_a = { [`${run("th_a", 1)}|stalled`]: { sentAt: at(40), resends: 0, at: at(40), unwoken: true } };
+    await s.show(60, running("th_b", 2));
+    await s.show(87);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.state.threads.th_a.outcome, "superseded");
+    await s.show(100, done("th_b", 2, 100));
+    await s.show(150);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
+    assert.equal(s.logs.filter((l) => l.event === "skip-stale" && l.threadId === "th_a").length, 1);
   });
 
   it("a pause wake held while its compaction still runs past its cap is carried, not dropped (Codex review)", async () => {

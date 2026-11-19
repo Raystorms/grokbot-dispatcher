@@ -140,21 +140,103 @@ describe("watcher: stalled wake", () => {
     assert.equal(third.posts.length, 0, "already sent before the restart");
   });
 
-  it("after a stalled wake: the task ending with the thread still completed sends completed; a resumed thread's next end wakes", async () => {
-    const { core, posts, tick } = setup({ stallMs: 5 * MIN });
+  it("after a stalled wake: the task ending with the thread still completed sends that run's completed (a state change), once; a resumed thread's next end wakes", async () => {
+    const { core, posts, tick, logs, state } = setup({ stallMs: 5 * MIN });
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell()] });
     await core.evaluate();
     await tick(5 * MIN);
     assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
     core.applyStreamValues([{ kind: "thread.updated", sequence: 2, thread: shell({ pendingBackgroundTasks: [] }) }]);
     await flush();
+    // The stall said the turn still waited on its task; the task's end is the news the bot waits for.
     assert.deepEqual(posts.map((p) => p.status), ["stalled", "completed"]);
+    assert.equal(posts[1].at, T_DONE, "about the turn's end");
+    assert.ok(!logs.some((l) => l.event === "skip-stale"));
+    // A direct state read: the recorded end is what a restart dedupes against (below).
+    assert.equal(state.threads.a.key, `completed:${RUN}`);
+    // The same end twice is a duplicate: planned again (a restart), never sent again.
+    const again = setup({ state });
+    again.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await again.core.evaluate();
+    await flush();
+    assert.deepEqual(again.posts, []);
+    await tick(60 * MIN);
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["stalled", "completed"], "and never sent later either");
     const next = "run:thread:a:ordinal:4";
     core.applyStreamValues([{ kind: "thread.updated", sequence: 3, thread: shell({ status: "running", latestRunId: next, activeRunId: next, latestRunCompletedAt: null, pendingBackgroundTasks: [] }) }]);
     await flush();
     core.applyStreamValues([{ kind: "thread.updated", sequence: 4, thread: shell({ latestRunId: next, latestRunCompletedAt: at(20 * MIN), pendingBackgroundTasks: [] }) }]);
     await flush();
-    assert.deepEqual(posts.map((p) => p.status), ["stalled", "completed", "completed"]);
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["stalled", "completed", "completed"]);
+    assert.equal(posts.filter((p) => !p.resend).at(-1).at, at(20 * MIN));
+  });
+
+  it("a run's end behind a later wake that told the bot of that end is a late duplicate: dropped; behind a pending-work stall it goes out", async () => {
+    const restart = (stall) => setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: { a: { [`${RUN}|stalled`]: { sentAt: at(21 * MIN), resends: 0, at: at(20 * MIN), ...stall } } } } });
+    // An unwoken stall (the turn had ended and got no wake): it stood for that end.
+    const dup = restart({ unwoken: true });
+    dup.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await dup.core.evaluate();
+    await flush();
+    assert.deepEqual(dup.posts, []);
+    assert.ok(dup.logs.some((l) => l.event === "skip-stale" && l.status === "completed" && l.behind === `${RUN}|stalled`));
+    // A pending-work stall (and one an older watcher kept without the mark): the end is news.
+    const news = restart({});
+    news.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await news.core.evaluate();
+    await flush();
+    assert.deepEqual(news.posts.map((p) => [p.status, p.at]), [["completed", T_DONE]]);
+    // A stall behind a later wake of its run is still a late duplicate.
+    const stale = setup({ stallMs: 5 * MIN, state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: { a: { [`${RUN}|failed`]: { sentAt: at(41 * MIN), resends: 0, at: at(40 * MIN) } } } } });
+    stale.clock.now = Date.parse(T_DONE) + 30 * MIN;
+    stale.core.applyHttpSnapshot({ threads: [shell()] });
+    await stale.core.evaluate();
+    await flush();
+    assert.deepEqual(stale.posts, []);
+    assert.ok(stale.logs.some((l) => l.event === "skip-stale" && l.status === "stalled"));
+  });
+
+  it("an end of an earlier run than one the bot already has is dropped; one that ended after that wake's moment is news, sent", async () => {
+    const RUN4 = "run:thread:a:ordinal:4";
+    // The bot already has run 4's end (woken by an earlier watcher), about 08:30.
+    const woken = () => ({ a: { [`completed:${RUN4}|completed`]: { sentAt: at(31 * MIN), resends: 0, at: at(30 * MIN) } } });
+    const late = setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: woken() } });
+    late.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await late.core.evaluate();
+    await flush();
+    assert.deepEqual(late.posts, [], "run 3's end at 08:00 is older news");
+    assert.ok(late.logs.some((l) => l.event === "skip-stale" && l.behind === `completed:${RUN4}|completed`));
+    // Run 3 kept going and ended at 08:40, after run 4's wake: that result is new to the bot.
+    const news = setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: woken() } });
+    news.clock.now = Date.parse(at(41 * MIN));
+    news.core.applyHttpSnapshot({ threads: [shell({ latestRunCompletedAt: at(40 * MIN), pendingBackgroundTasks: [] })] });
+    await news.core.evaluate();
+    await flush();
+    assert.deepEqual(news.posts.map((p) => [p.status, p.at]), [["completed", at(40 * MIN)]]);
+    // A newer run's wake an older watcher kept without its moment: not known to be later, so run 3's end goes out.
+    const unknown = { a: { [`completed:${RUN4}|completed`]: { sentAt: at(31 * MIN), resends: 0 } } };
+    const old = setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: unknown } });
+    old.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
+    await old.core.evaluate();
+    await flush();
+    assert.deepEqual(old.posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("an earlier run that ended after a newer run went quiet is news, though that run's stall came due later", async () => {
+    const RUN4 = "run:thread:a:ordinal:4";
+    // Run 4 went quiet at 08:10 and its stall came due at 08:30; run 3 (this shell) ended at 08:20.
+    const woken = (since) => ({ a: { [`${RUN4}|stalled`]: { sentAt: at(31 * MIN), resends: 0, at: at(30 * MIN), ...since } } });
+    const send = async (since) => {
+      const s = setup({ state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, woken: woken(since) } });
+      s.clock.now = Date.parse(at(32 * MIN));
+      s.core.applyHttpSnapshot({ threads: [shell({ latestRunCompletedAt: at(20 * MIN), pendingBackgroundTasks: [] })] });
+      await s.core.evaluate();
+      await flush();
+      return s.posts.map((p) => [p.status, p.at]);
+    };
+    assert.deepEqual(await send({ since: at(10 * MIN) }), [["completed", at(20 * MIN)]]);
+    // A stall an older watcher kept without when its run went quiet: its moment is when it came due, as before.
+    assert.deepEqual(await send({}), []);
   });
 
   it("a question while a task is pending wakes at once, without waiting for the window", async () => {

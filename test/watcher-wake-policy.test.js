@@ -444,7 +444,21 @@ describe("wake policy: review regressions (round 1)", () => {
     assert.equal(s.posts.length, 1);
   });
 
-  it("a usage-limit stop found behind a queued run wakes as limit at once", async () => {
+  it("a usage-limit stop found behind a queued run wakes as limit at once, while that run hasn't started", async () => {
+    const s = setup();
+    await s.start(running(1, "2026-10-23T09:00:00.000Z"));
+    s.env.runs = [{ id: run(1), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
+    await s.show("2026-10-23T09:02:00.000Z", shell({ status: "queued", latestRunId: run(2), activeRunId: run(1), latestRunStartedAt: null, latestRunCompletedAt: null }));
+    s.env.runs = [
+      { id: run(1), status: "failed", startedAt: "2026-10-23T09:00:00.000Z", completedAt: "2026-10-23T09:03:00.000Z" },
+      { id: run(2), status: "queued" },
+    ];
+    s.env.turnItems = [{ type: "error", runId: run(1), failure: { class: "usage_limit", resetAt: "2026-10-23T14:00:00.000Z" } }];
+    await s.show("2026-10-23T09:03:01.000Z", shell({ status: "queued", latestRunId: run(2), activeRunId: null, latestRunStartedAt: null, latestRunCompletedAt: null }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.resetAt]), [["limit", "2026-10-23T14:00:00.000Z"]]);
+  });
+
+  it("a usage-limit stop found behind a run that already started is folded into that run's wake: the thread resumed from it", async () => {
     const s = setup();
     await s.start(running(1, "2026-10-23T09:00:00.000Z"));
     s.env.runs = [{ id: run(1), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
@@ -455,7 +469,10 @@ describe("wake policy: review regressions (round 1)", () => {
     ];
     s.env.turnItems = [{ type: "error", runId: run(1), failure: { class: "usage_limit", resetAt: "2026-10-23T14:00:00.000Z" } }];
     await s.show("2026-10-23T09:03:01.000Z", running(2, "2026-10-23T09:03:01.000Z"));
-    assert.deepEqual(s.posts.map((p) => [p.status, p.resetAt]), [["limit", "2026-10-23T14:00:00.000Z"]]);
+    assert.deepEqual(s.posts, [], "no limit wake for a thread that is running again");
+    await s.show("2026-10-23T09:10:00.000Z", shell({ latestRunId: run(2), latestRunStartedAt: "2026-10-23T09:03:01.000Z", latestRunCompletedAt: "2026-10-23T09:10:00.000Z" }));
+    await s.show("2026-10-23T09:11:00.000Z", shell({ latestRunId: run(2), latestRunStartedAt: "2026-10-23T09:03:01.000Z", latestRunCompletedAt: "2026-10-23T09:10:00.000Z" }));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.foldedEnds?.map((e) => e.status)]), [["completed", ["limit"]]]);
   });
 
   it("folded ends a delivered wake carried are gone from the state file with its record (a restart doesn't repeat them)", async () => {

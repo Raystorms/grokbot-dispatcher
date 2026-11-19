@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyNewUserMessages } from "../lib/takeover.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
-import { createWatcherCore, STEPPED_IN_BACKOFF_MS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
+import { createWatcherCore, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
 import { STEPPED_IN_MESSAGE_MAX, steppedInMessage } from "../lib/watcher/core/step-in.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
@@ -86,14 +86,14 @@ async function settle(core) {
   }
 }
 
-function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, now, respond, tracked = [{ bot: "CoreBot", threadId: "a" }] } = {}) {
+function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, now, respond, wake = { wakePolicy: "all" }, tracked = [{ bot: "CoreBot", threadId: "a" }] } = {}) {
   const posts = [];
   const logs = [];
   const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "gd-takeover-")), "takeover.json");
   const holder = { projection, fetchGate };
   const core = createWatcherCore({
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
+    wakeDefaults: wake,
     state: state ?? { createdAt: T0, threads: {} },
     baseline: false,
     persist: () => {},
@@ -122,22 +122,24 @@ const LAUNCH = userMsg("launch", "2026-10-21T08:00:00.000Z");
 const BOT_SENT = { messages: new Map([["launch", "CoreBot"], ["bot2", "CoreBot"]]), requests: new Map() };
 
 describe("watcher: takeover", () => {
-  it("a user-stepped-in wake on its way keeps the watcher from being idle (the auto-update waits) (Codex review)", async () => {
+  it("a user message being classified keeps the watcher from being idle (the auto-update waits); the step-in sends nothing", async () => {
     let open;
-    const gate = new Promise((r) => (open = r));
-    const t = setup({ projection: proj([LAUNCH]), sent: BOT_SENT, respond: (p) => (p.status === "user-stepped-in" ? gate : { ok: true, status: 200, attempts: 1 }) });
+    const fetchGate = new Promise((r) => (open = r));
+    const t = setup({ projection: proj([LAUNCH]), sent: BOT_SENT });
     t.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
     await settle(t.core);
     assert.equal(t.core.idle(), true);
     const mine = userMsg("mine", "2026-10-21T08:03:00.000Z");
     t.holder.projection = proj([LAUNCH, mine]);
+    t.holder.fetchGate = fetchGate;
     t.core.applyHttpSnapshot({ snapshotSequence: 2, threads: [thread({ latestRunId: "run_2", latestUserMessageAt: mine.updatedAt, latestRunCompletedAt: "2026-10-21T08:03:30.000Z" })] });
     await settle(t.core);
-    assert.deepEqual(t.posts.map((p) => p.status), ["user-stepped-in"]);
-    assert.equal(t.core.idle(), false, "its POST hasn't answered");
-    open({ ok: true, status: 200, attempts: 1 });
+    assert.equal(t.core.idle(), false, "its message is still being classified");
+    open();
     await settle(t.core);
     assert.equal(t.core.idle(), true);
+    assert.deepEqual(t.posts, [], "no user-stepped-in wake, and the user's own turn is not sent");
+    assert.equal(readTakeovers({ takeoverFile: t.takeoverFile }).threads.a.state, "paused");
   });
 
   it("an answer typed while a question is pending is not a takeover; the next state notifies as normal", async () => {
@@ -169,7 +171,7 @@ describe("watcher: takeover", () => {
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
   });
 
-  it("a free-form message wakes the bot once, then the thread stays quiet, across a restart, until handback", async () => {
+  it("a free-form message pauses the thread silently (no wake), and it stays quiet, across a restart, until handback", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const state = { createdAt: T0, threads: {} };
     const first = setup({ dir, state, projection: proj([LAUNCH]), sent: BOT_SENT });
@@ -182,23 +184,11 @@ describe("watcher: takeover", () => {
     first.holder.projection = proj([LAUNCH, mine]);
     first.core.applyHttpSnapshot({ snapshotSequence: 2, threads: [running({ latestRunId: "run_2", latestUserMessageAt: mine.updatedAt })] });
     await settle(first.core);
-    assert.deepEqual(first.posts, [
-      {
-        bot: "CoreBot",
-        threadId: "a",
-        title: "CoreBot · T",
-        projectId: "proj_1",
-        status: "user-stepped-in",
-        reason: "user-stepped-in",
-        at: mine.startedAt,
-        user: "Alex",
-        text: "Alex stepped in",
-        message: "x",
-      },
-    ]);
+    assert.deepEqual(first.posts, [], "no user-stepped-in wake");
     const held = readTakeovers({ takeoverFile: first.takeoverFile }).threads.a;
     assert.equal(held.state, "paused");
-    assert.equal(held.notified, true);
+    assert.equal(held.message, "x", "what they typed is kept for threads and the setup page");
+    assert.equal(held.notified, undefined);
 
     // Their turn completes, they send another: nothing is sent.
     first.core.applyHttpSnapshot({ snapshotSequence: 3, threads: [thread({ latestRunId: "run_2", latestUserMessageAt: mine.updatedAt, latestRunCompletedAt: "2026-10-21T08:03:30.000Z" })] });
@@ -207,7 +197,7 @@ describe("watcher: takeover", () => {
     first.holder.projection = proj([LAUNCH, mine, more]);
     first.core.applyHttpSnapshot({ snapshotSequence: 4, threads: [thread({ latestRunId: "run_3", latestUserMessageAt: more.updatedAt, latestRunCompletedAt: "2026-10-21T08:04:30.000Z" })] });
     await settle(first.core);
-    assert.equal(first.posts.length, 1);
+    assert.equal(first.posts.length, 0);
 
     // Restart: same state and takeover file, still quiet.
     const second = setup({ dir, state, sent: BOT_SENT });
@@ -233,15 +223,15 @@ describe("watcher: takeover", () => {
     assert.deepEqual(second.posts.map((p) => p.status), ["completed"]);
   });
 
-  it("a stepped-in wake that was not delivered is sent after a restart, once", async () => {
+  it("a paused entry an older watcher never sent its wake for (notified: false) is never sent: the thread just stays paused", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "paused", since: "2026-10-21T08:03:00.000Z", messageId: "mine", notified: false }), { takeoverFile });
     const { core, posts } = setup({ dir, state: { createdAt: T0, threads: {}, userSeen: { a: "2026-10-21T08:03:00.000Z" } }, projection: proj([LAUNCH]) });
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestUserMessageAt: "2026-10-21T08:03:00.000Z" })] });
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestUserMessageAt: "2026-10-21T08:03:00.000Z", latestRunCompletedAt: "2026-10-21T08:04:00.000Z" })] });
     await settle(core);
     await settle(core);
-    assert.deepEqual(posts.map((p) => p.status), ["user-stepped-in"]);
+    assert.deepEqual(posts, []);
   });
 
   it("holds a thread's notifications while its new message is being classified", async () => {
@@ -257,7 +247,7 @@ describe("watcher: takeover", () => {
     assert.equal(posts.length, 0, "nothing decided while classifying");
     release();
     await settle(core);
-    assert.deepEqual(posts.map((p) => p.status), ["user-stepped-in"], "the user's own completed turn is not sent");
+    assert.deepEqual(posts, [], "the user's own completed turn is not sent, nor any stepped-in wake");
   });
 
   it("is off for a bot whose grokbot-dispatcher records nothing it sends (its messages look like the user's)", async () => {
@@ -291,6 +281,55 @@ describe("watcher: takeover", () => {
     core.applyHttpSnapshot(snapshot(2, { latestUserMessageAt: mine.updatedAt }));
     await settle(core);
     assert.deepEqual(Object.keys(readTakeovers({ takeoverFile }).threads).sort(), ["a", "b", "c", "d"]);
+  });
+
+  it("the bot running takeover silences the thread at once: a wake in its settle window, an unread wake's re-send, the next run's end", async () => {
+    const clock = { now: Date.parse("2026-10-21T08:00:10.000Z") };
+    const t = setup({ projection: proj([LAUNCH]), sent: BOT_SENT, now: () => clock.now, wake: { wakePolicy: "all", settleSeconds: 120 } });
+    // Run 1 ended before the user said anything: its wake goes out once the settle window is over.
+    t.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread()] });
+    await settle(t.core);
+    assert.deepEqual(t.posts, [], "waiting out the settle window");
+    clock.now += 3 * 60_000;
+    await settle(t.core);
+    assert.deepEqual(t.posts.map((p) => p.status), ["completed"]);
+
+    // Run 2 ends; while its wake waits out the window, the user tells the bot in chat they have the thread: it runs takeover.
+    t.core.applyHttpSnapshot({ snapshotSequence: 2, threads: [thread({ latestRunId: "run_2", latestRunCompletedAt: new Date(clock.now).toISOString() })] });
+    await settle(t.core);
+    assert.equal(t.posts.length, 1, "run 2's end waits");
+    updateTakeover("a", () => ({ bot: "CoreBot", state: "taken-over", since: new Date(clock.now).toISOString(), at: new Date(clock.now).toISOString() }), { takeoverFile: t.takeoverFile });
+    // Past the window, past the first re-send of run 1's unread wake, past a stall window: nothing.
+    for (const min of [3, 31, 95]) {
+      clock.now += min * 60_000;
+      await settle(t.core);
+    }
+    // The user's own run ends too.
+    t.core.applyHttpSnapshot({ snapshotSequence: 3, threads: [thread({ latestRunId: "run_3", latestRunCompletedAt: new Date(clock.now).toISOString() })] });
+    await settle(t.core);
+    assert.equal(t.posts.length, 1, "nothing sent while the user has it");
+  });
+
+  it("a run T3 started from a background task's result (only latestUserMessageAt moves) is no user message: no check, nothing held", async () => {
+    const authored = { latestUserAuthoredMessageAt: "2026-10-21T08:00:00.000Z" };
+    const t = setup({ projection: proj([LAUNCH]), sent: BOT_SENT });
+    t.core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ ...authored, latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
+    await settle(t.core);
+    // The task's result starts run 2 through the user role; the projection never lists it as the user's message.
+    t.core.applyHttpSnapshot({
+      snapshotSequence: 2,
+      threads: [thread({ ...authored, latestRunId: "run_2", latestRunBackgroundWake: true, latestUserMessageAt: "2026-10-21T08:05:00.000Z", latestRunCompletedAt: "2026-10-21T08:06:00.000Z" })],
+    });
+    await settle(t.core);
+    assert.deepEqual(t.posts.map((p) => p.status), ["completed"], "its end goes out at once");
+    assert.deepEqual(t.logs.filter((l) => /^user-(check|stepped)/.test(l.event)), [], "nothing to classify, nothing to give up on");
+    assert.deepEqual(readTakeovers({ takeoverFile: t.takeoverFile }).threads, {});
+    // A message the user does type still moves the authored mark, and is classified.
+    const mine = userMsg("mine", "2026-10-21T08:10:00.000Z");
+    t.holder.projection = proj([LAUNCH, mine]);
+    t.core.applyHttpSnapshot({ snapshotSequence: 3, threads: [running({ latestRunId: "run_3", latestUserAuthoredMessageAt: mine.updatedAt, latestUserMessageAt: mine.updatedAt })] });
+    await settle(t.core);
+    assert.equal(readTakeovers({ takeoverFile: t.takeoverFile }).threads.a?.state, "paused");
   });
 
   it("settling still ends tracking while taken over", async () => {
@@ -329,7 +368,7 @@ describe("takeover: review fixes", () => {
   it("does not skip a message the shell reports before the projection shows it", async () => {
     let clock = Date.parse("2026-10-21T08:10:00.000Z");
     const launch = msg("launch", "2026-10-21T08:00:00.000Z");
-    const { core, posts, holder } = setup({ projection: projMsgs([launch]), sent: BOT_SENT, now: () => clock });
+    const { core, posts, holder, takeoverFile } = setup({ projection: projMsgs([launch]), sent: BOT_SENT, now: () => clock });
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunCompletedAt: "2026-10-21T06:00:00.000Z" })] });
     await settle(core);
     // Shell already has the user's message; the projection fetched for it does not yet.
@@ -339,7 +378,8 @@ describe("takeover: review fixes", () => {
     holder.projection = projMsgs([launch, msg("mine", "2026-10-21T08:03:00.000Z")]);
     clock += USER_RECHECK_MS + 1;
     await settle(core);
-    assert.deepEqual(posts.map((p) => p.status), ["user-stepped-in"]);
+    assert.deepEqual(posts, []);
+    assert.equal(readTakeovers({ takeoverFile }).threads.a?.state, "paused");
   });
 
   it("handback does not swallow a state reached after the handback", async () => {
@@ -350,33 +390,6 @@ describe("takeover: review fixes", () => {
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestRunId: "run_6", latestUserMessageAt: "2026-10-21T08:05:00.000Z", latestRunCompletedAt: "2026-10-21T08:07:30.000Z" })] });
     await settle(core);
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
-  });
-
-  it("keeps retrying a stepped-in wake whose delivery rounds all failed", async () => {
-    let clock = Date.parse("2026-10-21T08:10:00.000Z");
-    let down = true;
-    const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
-    const takeoverFile = path.join(dir, "takeover.json");
-    updateTakeover("a", () => ({ bot: "CoreBot", state: "paused", since: "2026-10-21T08:03:00.000Z", messageId: "mine", notified: false }), { takeoverFile });
-    const { core, posts } = setup({
-      dir,
-      state: { createdAt: T0, threads: {}, userSeen: { a: "2026-10-21T08:03:00.000Z" } },
-      projection: proj([LAUNCH]),
-      now: () => clock,
-      respond: () => (down ? { ok: false, status: 503, attempts: 4, error: "down" } : { ok: true, status: 200, attempts: 1 }),
-    });
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread({ latestUserMessageAt: "2026-10-21T08:03:00.000Z" })] });
-    await settle(core);
-    const after = readTakeovers({ takeoverFile }).threads.a;
-    assert.equal(after.notified, false, "still owed");
-    assert.ok(after.retryAfter);
-    const tries = posts.length;
-    await settle(core);
-    assert.equal(posts.length, tries, "backs off");
-    down = false;
-    clock += STEPPED_IN_BACKOFF_MS + 1;
-    await settle(core);
-    assert.equal(readTakeovers({ takeoverFile }).threads.a.notified, true);
   });
 
   it("a classification started before a handback does not pause the thread again", async () => {
@@ -423,7 +436,7 @@ describe("takeover: review fixes", () => {
     await settle(core);
     g.release();
     await settle(core);
-    assert.deepEqual(posts.map((p) => p.status), ["completed", "user-stepped-in"]);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
     assert.equal(state.threads.a.key, "completed:run_2");
   });
 
@@ -453,10 +466,10 @@ describe("takeover: review fixes", () => {
     await settle(core);
     fetch.release();
     await settle(core);
-    assert.deepEqual(posts.map((p) => p.status), ["completed", "user-stepped-in"]);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
   });
 
-  it("a stepped-in wake is not sent once the thread is settled", async () => {
+  it("nothing is sent for an older watcher's unsent stepped-in entry once the thread is settled either", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-takeover-"));
     const takeoverFile = path.join(dir, "takeover.json");
     updateTakeover("a", () => ({ bot: "CoreBot", state: "paused", since: "2026-10-21T08:03:00.000Z", messageId: "mine", notified: false }), { takeoverFile });

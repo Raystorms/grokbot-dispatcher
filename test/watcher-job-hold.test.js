@@ -200,15 +200,23 @@ describe("background jobs: the completed wake waits for them", () => {
 });
 
 describe("background jobs: the cap", () => {
-  it("still running at the cap: a job-running wake with what the bot needs, then at most once per cap length", async () => {
-    const { core, posts, tick, env } = setup();
+  it("still running at the cap: no wake while the job still works; once it sits idle, a job-running wake with what the bot needs, then at most once per cap length", async () => {
+    const { core, posts, tick, env, logs } = setup();
     let cpu = 5000;
-    env.procs = () => processTable({ replay: { cpuMs: (cpu += 1000) } });
+    let busy = true;
+    env.procs = () => processTable({ replay: { cpuMs: busy ? (cpu += 10_000) : cpu } });
     core.applyHttpSnapshot({ threads: [shell()] });
     await core.evaluate();
     await flush();
     await tick(39 * MIN);
     assert.deepEqual(posts, [], "nothing before the cap (and no stall while jobs hold the wake)");
+    await tick(2 * MIN);
+    await tick(3 * MIN);
+    assert.deepEqual(posts, [], "past the cap, but the job still uses CPU: nothing to act on yet");
+    assert.equal(logs.filter((l) => l.event === "job-running-busy").length, 1);
+    // It stops doing anything (a hang): the next looks see no CPU used, and the wake goes out.
+    busy = false;
+    await tick(2 * MIN);
     await tick(2 * MIN);
     assert.deepEqual(posts.map((p) => p.status), ["job-running"]);
     const wake = posts[0];
@@ -222,7 +230,7 @@ describe("background jobs: the cap", () => {
     assert.ok(replay.runSec >= 50 * 60);
     assert.match(replay.cmd, /scripts\/replay\.mjs/);
     assert.ok(!replay.cmd.includes("abcdef0123456789abcdef0123456789"), "redacted");
-    assert.equal(replay.cpuActive, true);
+    assert.equal(replay.cpuActive, false);
     assert.ok(replay.cpuSec > 5);
     assert.equal(wake.result.lastMessage.text, "Started the replay; it takes about an hour.");
     assert.equal(wake.result.runId, RUN);
@@ -282,5 +290,118 @@ describe("background jobs: the cap", () => {
     await flush();
     await s.tick(45 * MIN);
     assert.deepEqual(s.posts.map((p) => [p.status, p.capWake]), [["job-running", 1]]);
+  });
+});
+
+describe("a pending-work stall waits while the work's processes still do something", () => {
+  it("no stall while the command's processes use CPU; once they sit idle, one stalled wake", async () => {
+    let cpu = 5000;
+    const busy = { value: true };
+    // The suite the turn started (pid 24) burns CPU between scans while `busy`.
+    const procs = () => processTable({ replay: { cpuMs: busy.value ? (cpu += 10_000) : cpu } });
+    const { core, posts, logs, tick } = setup({ procs, stallMs: 20 * MIN });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [{ taskId: "t1", kind: "command", description: "npm test" }] })] });
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts, [], "held for the command");
+    await tick(21 * MIN);
+    await tick(2 * MIN);
+    assert.deepEqual(posts, [], "the command's processes still work: no stall");
+    assert.ok(logs.some((l) => l.event === "hold-stall-busy" && l.threadId === "a"));
+    // They go quiet (hung): the window starts over from the last activity seen, then the stall goes out once.
+    busy.value = false;
+    await tick(16 * MIN);
+    assert.deepEqual(posts, [], "20 minutes from the last busy sample (about 21 min in) have not passed");
+    await tick(5 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    await tick(10 * MIN);
+    assert.equal(posts.length, 1);
+  });
+
+  it("a stall with nothing running in the worktree goes out as before", async () => {
+    const { core, posts, tick } = setup({ procs: withoutJobs, stallMs: 20 * MIN });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [{ taskId: "t1", kind: "command", description: "npm test" }] })] });
+    await core.evaluate();
+    await flush();
+    await tick(21 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+  });
+});
+
+describe("busy work puts a wake off only so long", () => {
+  const task = { taskId: "t1", kind: "command", description: "npm run dev" };
+
+  it("a dev server ticking over (a polling watcher, about 3 s of CPU a minute) is idle: one stalled wake at the window", async () => {
+    let cpu = 5000;
+    const { core, posts, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: (cpu += 3000) } }), stallMs: 20 * MIN });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
+    await core.evaluate();
+    await flush();
+    await tick(22 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+    assert.equal(logs.filter((l) => l.event === "hold-stall-busy").length, 0);
+    await tick(60 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1);
+  });
+
+  it("a dev server starting a short child between the looks (a poll, a git status) is still idle; a new process that works is busy", async () => {
+    let n = 0;
+    const child = (cpuMs) => () => processTable({ replay: { cpuMs: 5000 }, extra: [proc(900 + ++n, 24, "git.exe", { cmd: "git status", cwd: `${WT}\\`, createdMs: Date.parse(at(19 * MIN)), cpuMs })] });
+    const quiet = setup({ procs: child(40), stallMs: 20 * MIN });
+    quiet.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
+    await quiet.core.evaluate();
+    await flush();
+    await quiet.tick(22 * MIN);
+    assert.deepEqual(quiet.posts.map((p) => p.status), ["stalled"]);
+    assert.equal(quiet.logs.filter((l) => l.event === "hold-stall-busy").length, 0);
+    const working = setup({ procs: child(20_000), stallMs: 20 * MIN });
+    working.core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
+    await working.core.evaluate();
+    await flush();
+    await working.tick(22 * MIN);
+    assert.deepEqual(working.posts, []);
+    assert.ok(working.logs.some((l) => l.event === "hold-stall-busy"));
+  });
+
+  it("work that never stops using CPU (spinning) still gets its stalled wake, 2 hours on", async () => {
+    let cpu = 5000;
+    const { core, posts, tick } = setup({ procs: () => processTable({ replay: { cpuMs: (cpu += 30_000) } }), stallMs: 20 * MIN });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [task] })] });
+    await core.evaluate();
+    await flush();
+    for (let i = 0; i < 10; i++) await tick(12 * MIN);
+    assert.deepEqual(posts, [], "busy: put off");
+    for (let i = 0; i < 6; i++) await tick(12 * MIN);
+    assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
+  });
+
+  it("a job spinning past the cap still gets its job-running wake, 2 hours after the cap", async () => {
+    let cpu = 5000;
+    const { core, posts, tick, logs } = setup({ procs: () => processTable({ replay: { cpuMs: (cpu += 30_000) } }) });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    for (let i = 0; i < 20; i++) await tick(8 * MIN);
+    assert.deepEqual(posts, [], "busy past the 40-minute cap: put off");
+    assert.ok(logs.some((l) => l.event === "job-running-busy"));
+    for (let i = 0; i < 6; i++) await tick(8 * MIN);
+    assert.deepEqual(posts.map((p) => [p.status, p.capWake]), [["job-running", 1]]);
+  });
+});
+
+describe("a dry run holds a busy stall as the live watcher would", () => {
+  it("logs no stall while the work's processes are busy, then one once they sit idle", async () => {
+    let cpu = 5000;
+    let busy = true;
+    const { core, logs, tick } = setup({ procs: () => processTable({ replay: { cpuMs: busy ? (cpu += 10_000) : cpu } }), stallMs: 20 * MIN, deps: { dryRun: true } });
+    core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [{ taskId: "t1", kind: "command", description: "npm test" }] })] });
+    await core.evaluate();
+    await flush();
+    await tick(23 * MIN);
+    const dry = () => logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload.status);
+    assert.deepEqual(dry(), [], "busy: the live watcher would hold it");
+    busy = false;
+    await tick(25 * MIN);
+    assert.deepEqual(dry(), ["stalled"]);
   });
 });

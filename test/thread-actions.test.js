@@ -18,7 +18,8 @@ import { createSetupActions } from "../lib/setup-ui/actions.js";
 import { liveFields } from "../lib/sessions/overview.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
-import { ARCHIVED_NOTE, clearSettledTakeovers, DELETED_NOTE, ensureThreadStore, getThread, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, unsettleThreads, upsertThread } from "../lib/state/thread-store.js";
+import { ARCHIVED_NOTE, clearSettledTakeovers, DELETED_NOTE, ensureThreadStore, getThread, markSettledByBot, settledSection, settleThreads, SETTLED_TAKEOVERS_MIGRATION, storeSummary, trackedThreads, unsettleThreads, upsertThread } from "../lib/state/thread-store.js";
+import { organizeThread } from "../lib/sessions/thread-actions.js";
 import { settledWriter } from "../lib/watcher/lane.js";
 import { takeoverStatePath } from "../lib/paths.js";
 import { BOT_ID, OTHER_BOT_ID, codexUuid } from "./fixtures.js";
@@ -115,6 +116,34 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       settleThreads([{ threadId: "org_1", settledAt: T0 }]);
       await runSettle(parsed(BOT_ID, "org_1"), "settle");
       assert.equal(getThread("org_1").reopenedAt, undefined);
+    });
+  });
+
+  it("the bot's own settle (the command) marks the thread settled by the bot; the page's and a merge's don't; unsettle clears it", async () => {
+    await withHome(newHome(), async () => {
+      seed();
+      await runSettle(parsed(BOT_ID, "org_1"), "settle");
+      const mark = trackedThreads().find((t) => t.threadId === "org_1")?.botSettledAt;
+      assert.ok(Number.isFinite(Date.parse(mark ?? "")), "the watcher's list carries it (finals.js: no final wake for an end the bot had)");
+      await runSettle(parsed(BOT_ID, "org_1"), "unsettle");
+      assert.equal(getThread("org_1").botSettledAt, undefined);
+      // Marked before the settle goes out (a watcher may see the settle first); a settle that fails leaves no mark.
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"));
+      assert.equal(getThread("org_down").botSettledAt, undefined);
+      // A failed settle takes back only its own mark: one an earlier settle left stays.
+      markSettledByBot("org_down", {}, "2026-10-20T09:00:00.000Z");
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_down"), "settle"));
+      assert.equal(getThread("org_down").botSettledAt, "2026-10-20T09:00:00.000Z");
+      // Another bot's settle (--any-thread) is no word from the thread's own bot.
+      await runSettle(parsed(OTHER_BOT_ID, "org_2", { "any-thread": true }), "settle");
+      assert.equal(getThread("org_2").botSettledAt, undefined);
+      // The user's Settle on the setup page is not the bot's word: its final wake still goes out.
+      const actions = createSetupActions({}, { ensureWatcher: () => {}, readLiveThreads: async () => new Map() });
+      await actions.threadAction({ action: "settle", threadIds: ["org_2"] });
+      assert.equal(getThread("org_2").botSettledAt, undefined);
+      // Nor is a settle on the bot's behalf (merge).
+      await organizeThread({ bot: BOT_ID, thread: "org_3", action: "settle", auto: true });
+      assert.equal(getThread("org_3").botSettledAt, undefined);
     });
   });
 

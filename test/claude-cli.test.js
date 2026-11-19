@@ -25,6 +25,7 @@ import { ingestHookEvents } from "../lib/sessions/session-feed.js";
 import { promptDigest } from "../lib/sessions/hook-events.js";
 import { findSession, recordSession } from "../lib/state/session-registry.js";
 import { recordSentMessage } from "../lib/state/sent-log.js";
+import { readTakeovers } from "../lib/state/takeover-store.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
@@ -97,7 +98,7 @@ describe("a Claude Code session's hooks in the watcher", () => {
   });
   after(() => hook.server.close());
 
-  it("the recorded session wakes the bot for each turn's end and the approval, and once for the prompt the user typed", async () => {
+  it("the recorded session wakes the bot for each turn's end and the approval; the prompt the user typed pauses it silently", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-claude-lane-"));
     mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
     await withHome(home, async () => {
@@ -118,12 +119,12 @@ describe("a Claude Code session's hooks in the watcher", () => {
         await poll(2);
       }
       assert.ok(ran >= 10);
-      for (let i = 0; i < 50 && hook.posts.length < 5; i++) await poll(1);
-      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "completed", "approval-pending", "completed", "user-stepped-in"]);
+      for (let i = 0; i < 50 && readTakeovers().threads[THREAD]?.state !== "paused"; i++) await poll(1);
+      assert.equal(readTakeovers().threads[THREAD]?.state, "paused", "the user's prompt pauses it");
+      assert.deepEqual(hook.posts.map((p) => p.status), ["completed", "completed", "approval-pending", "completed"], "silently");
       assert.deepEqual(hook.posts.slice(0, 2).map((p) => p.result.lastMessage.text), ["PONG-1", "PONG-2"]);
       assert.deepEqual([hook.posts[2].approval.kind, hook.posts[2].approval.detail], ["command", 'node -e "console.log(41+1)"']);
       assert.equal(hook.posts[3].result.lastMessage.text, "The output is **42**.");
-      assert.equal(hook.posts[4].threadId, THREAD);
     });
   });
 });
