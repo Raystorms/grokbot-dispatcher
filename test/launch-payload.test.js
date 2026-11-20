@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildLaunchPayload, fitRuntimeMode, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
+import { buildLaunchPayload, fitRuntimeMode, launchRuntimeMode, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
 import { resolveRuntimeMode } from "../lib/cli/flag-values.js";
 import { runtimeModeFromSettings, t3DefaultRuntimeMode } from "../lib/backend/t3/runtime-default.js";
 
@@ -50,6 +50,15 @@ describe("launch payload", () => {
     // Never wider than asked: auto on Antigravity is auto-accept-edits, not full-access.
     assert.equal(fitRuntimeMode("auto", ["approval-required", "auto-accept-edits", "full-access"], "antigravity").runtimeMode, "auto-accept-edits");
     assert.equal(fitRuntimeMode("auto-accept-edits", ["approval-required", "full-access"], "kiro").runtimeMode, "approval-required");
+  });
+
+  it("the launch's runtime mode: the flag, else T3's default (both fitted), else the fallback sent as it always was (Codex review)", () => {
+    const supported = ["approval-required", "auto-accept-edits", "full-access"];
+    assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: null, supported, instanceId: "antigravity" }), { runtimeMode: "auto", runtimeFrom: "default" });
+    assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: { runtimeMode: "full-access", from: "t3-settings" }, supported, instanceId: "antigravity" }), { runtimeMode: "full-access", runtimeFrom: "t3-settings" });
+    assert.deepEqual(launchRuntimeMode({ flag: "approval-required", byDefault: { runtimeMode: "full-access", from: "t3-project" }, supported }), { runtimeMode: "approval-required", runtimeFrom: "flag" });
+    const fitted = launchRuntimeMode({ flag: "auto", byDefault: null, supported, instanceId: "antigravity" });
+    assert.deepEqual([fitted.runtimeMode, fitted.runtimeFrom, Boolean(fitted.warning)], ["auto-accept-edits", "flag", true]);
   });
 
   it("builds orchestration v2 shape", () => {

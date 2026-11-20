@@ -49,7 +49,7 @@ const asking = (n, startSec, id, askedSec) => running(n, startSec, { status: "wa
 const request = (id, askedSec, command, status = "pending") => ({ id, kind: "command", status, createdAt: at(askedSec), responseCapability: { type: "live", providerSessionId: "s" }, command });
 
 /** Core on a fake clock; `tracked` is live (a test sets the bot's stop or settle marks on it as the bot would). */
-function setup({ wake, state: saved, now, onPersist } = {}) {
+function setup({ wake, state: saved, now, onPersist, worktreeSignals, runs } = {}) {
   const clock = { now: Date.parse(now ?? T0) };
   const posts = [];
   const logs = [];
@@ -58,7 +58,7 @@ function setup({ wake, state: saved, now, onPersist } = {}) {
   const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
   const projection = () => ({
-    runs: [],
+    runs: env.runs ?? [],
     messages: [],
     runtimeRequests: env.requests,
     turnItems: env.requests.map((r) => ({ type: "approval_request", requestId: r.id, requestKind: "command", detail: r.command, options: [{ decision: "accept" }, { decision: "decline" }] })),
@@ -86,7 +86,9 @@ function setup({ wake, state: saved, now, onPersist } = {}) {
     usageForWake: () => env.usageGate ?? null,
     readTakeovers: () => ({ threads: {} }),
     updateTakeover: () => null,
+    ...(worktreeSignals ? { worktreeSignals, worktreeStallMs: 10 * 60_000, headCommit: async () => null } : {}),
   });
+  if (runs) env.runs = runs;
   let seq = 1;
   /** The shell as T3 shows it `sec` seconds after T0 (unchanged when left out), then a pass and any timers due. */
   const show = async (sec, thread) => {
@@ -107,7 +109,7 @@ function setup({ wake, state: saved, now, onPersist } = {}) {
   };
   /** The shell as T3 shows it now, applied without a pass of its own (a stream update evaluates what it needs). */
   const glance = (thread) => core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
-  return { core, posts, logs, env, state, tracked, show, start, glance };
+  return { core, posts, logs, env, state, tracked, show, start, glance, timers };
 }
 
 describe("approval wakes pooled per thread", () => {
@@ -179,6 +181,20 @@ describe("approval re-sends list what is pending now (Codex review)", () => {
     assert.equal(s.posts.length, 2);
     assert.equal(s.posts[1].resend, 1);
     assert.deepEqual(s.posts[1].approvals?.map((a) => a.requestId), ["a1", "a3"]);
+  });
+});
+
+describe("approval lists from the projection (Codex review)", () => {
+  it("an approval the projection shows answered isn't listed, though the shell still shows it", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.env.requests = [request("a1", 10, "git status"), request("a2", 10, "git log")];
+    await s.show(10, asking(1, 0, "a1", 10));
+    await s.show(16);
+    s.env.requests = [request("a1", 10, "git status", "resolved"), request("a2", 10, "git log")];
+    await s.show(10 + 31 * 60);
+    assert.equal(s.posts.length, 2);
+    assert.deepEqual(s.posts[1].approvals?.map((a) => a.requestId), ["a2"]);
   });
 });
 
@@ -298,6 +314,41 @@ describe("stale wakes are dropped", () => {
     await s.show(66, asking(2, 66, "a1", 66));
     await s.show(200);
     assert.deepEqual(s.posts.map((p) => [p.status, p.foldedEnds]), [["approval-pending", undefined]]);
+  });
+
+  it("a run the bot stopped whose end is found behind a newer run doesn't wake the bot (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 0 } });
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    // The stop's end is never seen as the latest: the shell goes straight to run 2.
+    s.env.runs = [{ id: run(1), status: "interrupted", startedAt: at(0), completedAt: at(31) }];
+    await s.show(40, running(2, 35));
+    await s.show(60);
+    await s.show(80, completed(2, 35, 80));
+    await s.show(200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId ?? null, p.foldedEnds]), [["completed", run(2), undefined]]);
+  });
+
+  it("a failed stop gives back a cap-held wake as it was: its count and the ends folded into it (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 0, capWakes: 1 } });
+    await s.start(running(1, 0));
+    await s.show(10, completed(1, 0, 10));
+    await s.show(20, running(2, 20));
+    await s.show(30, completed(2, 20, 30));
+    await s.show(40, running(3, 40));
+    await s.show(50, completed(3, 40, 50));
+    assert.equal(s.posts.length, 1);
+    assert.deepEqual([s.state.threads[THREAD_ID].outcome, s.state.threads[THREAD_ID].capFolded], ["cap-held", 1]);
+    // A stop under way (its mark first), then refused: the mark goes, and nothing it dropped is lost.
+    s.tracked[0].botStoppedAt = at(60);
+    await s.show(61);
+    assert.equal(s.state.threads[THREAD_ID].outcome, "dropped-stale");
+    delete s.tracked[0].botStoppedAt;
+    await s.show(70);
+    assert.equal(s.state.threads[THREAD_ID].outcome, "cap-held");
+    await s.show(311);
+    assert.equal(s.posts.length, 2);
+    assert.deepEqual([s.posts[1].result?.runId, s.posts[1].capped?.folded, s.posts[1].foldedEnds?.map((e) => e.runId)], [run(3), 1, [run(2)]]);
   });
 
   it("staleReason: marks at or after the wake's moment, or the bot's own stop of its run; nothing for an unknown moment", () => {
@@ -449,6 +500,56 @@ describe("per-thread wake cap", () => {
     assert.ok(s.logs.some((l) => l.event === "wake-cap-deferred"));
     await s.show(342);
     assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId, p.final ?? false]), [["completed", run(1), false], ["completed", run(2), true]]);
+  });
+
+  it("a thread going back and forth between the same approvals counts each held one once (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 0, approvalPoolSeconds: 0, capWakes: 1 } });
+    await s.start(running(1, 0));
+    s.env.requests = [request("a1", 10, "git status")];
+    await s.show(10, asking(1, 0, "a1", 10));
+    s.env.requests.push(request("a2", 20, "git log"), request("a3", 25, "npm test"));
+    for (const [sec, id] of [[20, "a2"], [25, "a3"], [30, "a2"], [35, "a3"], [40, "a2"]]) await s.show(sec, asking(1, 0, id, id === "a2" ? 20 : 25));
+    await s.show(311);
+    assert.equal(s.posts.length, 2);
+    assert.deepEqual([s.posts[1].approvals?.[0]?.requestId, s.posts[1].capped?.folded], ["a2", 1]);
+  });
+
+  it("a deferred wake is looked at again once, not once per pass (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 30, capWakes: 1 } });
+    await s.start(running(1, 0));
+    await s.show(10, completed(1, 0, 10));
+    await s.show(41);
+    await s.show(50, running(2, 50));
+    await s.show(60, completed(2, 50, 60));
+    await s.show(70, completed(2, 50, 60, { settledAt: at(70) }));
+    for (const sec of [80, 90, 100, 110]) await s.show(sec);
+    const room = Date.parse(at(341));
+    assert.equal(s.timers.filter((t) => t.due >= room && t.due <= room + 1000).length, 1);
+  });
+
+  it("settling and reopening a thread keeps its count for the window (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 0, capWakes: 1 } });
+    await s.start(running(1, 0));
+    await s.show(10, completed(1, 0, 10));
+    await s.show(20, completed(1, 0, 10, { settledAt: at(20) }));
+    await s.show(30, running(2, 30));
+    await s.show(40, completed(2, 30, 40));
+    assert.equal(s.posts.length, 1, "the window is still full");
+    await s.show(311);
+    assert.deepEqual(s.posts.map((p) => p.result?.runId), [run(1), run(2)]);
+  });
+
+  it("a re-send and another wake of the thread due in one pass take one slot of the cap (Codex review)", async () => {
+    const worktreeSignals = async () => ({ dirty: true, processes: [{ pid: 42, elapsedSec: 35 * 60, comm: "node", cmd: "node scripts/long.mjs" }] });
+    const s = setup({ wake: { settleSeconds: 0, capWakes: 1, capWindowSeconds: 1900, resend: "all" }, worktreeSignals });
+    await s.start(running(1, 0, { worktreePath: "/Users/me/wt", branch: "corebot/x" }));
+    await s.show(10, completed(1, 0, 10, { worktreePath: "/Users/me/wt", branch: "corebot/x" }));
+    assert.equal(s.posts.length, 1);
+    for (let sec = 600; sec <= 1900; sec += 100) await s.show(sec);
+    assert.equal(s.posts.length, 1, "the window is full");
+    await s.show(1911);
+    await s.show(1912);
+    assert.equal(s.posts.length, 2, "one wake when room opens, not two");
   });
 
   it("a held approval the user answered meanwhile is not sent; the thread's next wake says it stands for it", async () => {
