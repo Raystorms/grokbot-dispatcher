@@ -7,13 +7,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   botThreads,
-  CODEX_SETTLED_ARCHIVE_MIGRATION,
-  ensureThreadStore,
   getThread,
   listThreads,
-  migrateLegacyThreads,
   patchThread,
-  searchThreads,
   settledSection,
   settleThreads,
   storeSummary,
@@ -22,6 +18,7 @@ import {
   unsettleThreads,
   upsertThread,
 } from "../lib/state/thread-store.js";
+import { CODEX_SETTLED_ARCHIVE_MIGRATION, ensureThreadStore, migrateLegacyThreads } from "../lib/state/thread-store-migrate.js";
 import { threadStorePaths } from "../lib/paths.js";
 import { noteThreadLinks, settledWriter } from "../lib/watcher/lane.js";
 import { run as runStore } from "../lib/cli/commands/store.js";
@@ -117,24 +114,24 @@ describe("thread store: list and search", () => {
     assert.deepEqual(listThreads({ title: "log" }, deps).map((r) => r.threadId), [THREAD_ID, CODEX_THREAD], "words that start with it");
     assert.deepEqual(listThreads({ title: "login flow" }, deps).map((r) => r.threadId), [THREAD_ID]);
     // Free text: every word somewhere in the id, title, bot, backend, branch, project, worktree, session or a PR.
-    assert.deepEqual(searchThreads("parser claude", {}, deps).map((r) => r.threadId), [CLAUDE_THREAD]);
-    assert.deepEqual(searchThreads("exampleapp", {}, deps).map((r) => r.threadId), [THREAD_ID]);
-    assert.deepEqual(searchThreads("repo/pull/17", {}, deps).map((r) => r.threadId), [CODEX_THREAD]);
-    assert.deepEqual(searchThreads("app-wt-corebot", { state: "settled" }, deps), []);
-    assert.deepEqual(searchThreads("nothing-like-this", {}, deps), []);
+    assert.deepEqual(listThreads({ text: "parser claude" }, deps).map((r) => r.threadId), [CLAUDE_THREAD]);
+    assert.deepEqual(listThreads({ text: "exampleapp" }, deps).map((r) => r.threadId), [THREAD_ID]);
+    assert.deepEqual(listThreads({ text: "repo/pull/17" }, deps).map((r) => r.threadId), [CODEX_THREAD]);
+    assert.deepEqual(listThreads({ state: "settled", text: "app-wt-corebot" }, deps), []);
+    assert.deepEqual(listThreads({ text: "nothing-like-this" }, deps), []);
   });
 
   it("sees another process's change at once (the cached parse and index follow the files)", async () => {
     const deps = seeded();
     assert.equal(listThreads({}, deps).length, 3);
-    assert.deepEqual(searchThreads("late", {}, deps), []);
+    assert.deepEqual(listThreads({ text: "late" }, deps), []);
     await runNode(
       `const { upsertThread, settleThreads } = await import(${JSON.stringify(LIB("state/thread-store.js"))});
        upsertThread({ bot: "KitBot", threadId: "th_late", title: "late arrival" }, { dir: process.argv[1] });
        settleThreads([{ threadId: process.argv[2] }], { dir: process.argv[1] });`,
       [deps.dir, CODEX_THREAD],
     );
-    assert.deepEqual(searchThreads("late", {}, deps).map((r) => r.threadId), ["th_late"]);
+    assert.deepEqual(listThreads({ text: "late" }, deps).map((r) => r.threadId), ["th_late"]);
     assert.equal(getThread(CODEX_THREAD, deps).state, "settled");
   });
 });

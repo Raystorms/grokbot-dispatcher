@@ -122,12 +122,14 @@ describe("CLI dispatch", () => {
       assert.deepEqual(loaded.filter((rel) => rel.startsWith("lib/cli/commands/") && rel !== "lib/cli/commands/index.js"), []);
       assert.deepEqual(loaded.filter(heavy), []);
       assert.ok(!loaded.includes("lib/state/thread-store.js"));
+      assert.ok(!loaded.includes("lib/state/thread-store-migrate.js"));
     });
 
     it("a hook event loads no backend, watcher or thread store", () => {
       const loaded = [...loadedWith("lib/cli/commands/hook.js")];
       assert.deepEqual(loaded.filter(heavy), []);
       assert.ok(!loaded.includes("lib/state/thread-store.js"));
+      assert.ok(!loaded.includes("lib/state/thread-store-migrate.js"));
     });
 
     it("nothing a batch can run loads a module when it runs, so a batch has all its code before its first step", () => {
@@ -143,7 +145,7 @@ describe("CLI dispatch", () => {
       // supervisor. Those two bring their own imports, which are held to the same rule.
       const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js"]);
       const own = loadsIn(readFileSync(path.join(ROOT, "lib/cli/run-command.js"), "utf8"), "lib/cli/run-command.js");
-      for (const rel of ["lib/state/thread-store.js", "lib/watcher/supervisor.js"]) {
+      for (const rel of ["lib/state/thread-store-migrate.js", "lib/watcher/supervisor.js"]) {
         assert.ok(own.includes(rel), rel);
         loadedWith(rel, loaded);
       }

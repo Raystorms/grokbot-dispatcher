@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, setBotNotifyConfig } from "../lib/state/notify-config.js";
-import { deliverWake, postNotify } from "../lib/notify-send.js";
+import { deliverWake } from "../lib/notify-send.js";
 import { buildNotifyPayload, deriveNotifyState, wakeTitle } from "../lib/watcher/core/planning.js";
 import { connectorType, DEFAULT_CONNECTOR, getNotifier, knownConnectors, registerNotifier } from "../lib/notifiers/index.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
@@ -203,9 +203,9 @@ describe("default connector: grokbot", () => {
     const expectedBody = JSON.stringify(withHints(payload));
     const sends = [];
     const fetch = async (url, init) => (sends.push({ url, init }), { ok: true, status: 200 });
-    // The watcher's path (a wake through the registry) and the old entry point give the same request.
+    // The watcher's path: a wake through the registry.
     assert.deepEqual(await deliverWake(entry, toWake(payload), { ...noSleep, fetch }), { ok: true, status: 200, attempts: 1 });
-    assert.deepEqual(await postNotify(entry, payload, { ...noSleep, fetch }), { ok: true, status: 200, attempts: 1 });
+    assert.equal(sends.length, 1);
     for (const { url, init } of sends) {
       assert.equal(url, "https://hooks.example/routine/abc?t=1");
       assert.equal(init.method, "POST");

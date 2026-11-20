@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
+import { wakeHints } from "../lib/wake/hints.js";
 import { MIN, RUN as JOB_RUN, at as jobAt, flush as jobFlush, setup as jobSetup, shell as jobShell } from "./job-hold-helpers.js";
 
 const run = (id, n) => `run:${id}:ordinal:${n}`;
@@ -559,6 +560,37 @@ describe("the bot's own settle", () => {
     assert.deepEqual(s.posts, [], "waiting out its settle window");
     await s.show("2026-11-17T20:03:41.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:03:40.100Z" }));
     assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+
+  it("stopped and settled by the bot while its run went on: the run's later failure goes out as stopped on purpose, no retry", async () => {
+    // The bot ran `stop`, then `settle`, mid-run; the run went on and failed (a provider stream closed) after.
+    const marks = { botStoppedAt: "2026-11-17T19:52:00.000Z", botSettledAt: "2026-11-17T19:52:10.000Z" };
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", ...marks }] });
+    await s.start(running("th_a", 1, t0));
+    await s.show("2026-11-17T19:52:11.000Z", running("th_a", 1, t0, { settledAt: "2026-11-17T19:52:10.100Z" }));
+    await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { status: "failed", settledAt: "2026-11-17T19:52:10.100Z" }));
+    await s.show("2026-11-17T20:05:00.000Z");
+    const wake = s.posts.find((p) => p.status === "failed");
+    assert.ok(wake, "the run's end still reaches the bot");
+    assert.deepEqual(wake.stoppedOnPurpose, { by: "settle", at: "2026-11-17T19:52:10.000Z" });
+    assert.equal(wakeHints(wake).next, "stopped-on-purpose: you settled this thread while the run was going; don't resend, report the outcome if it matters");
+    // Stopped only: the run's end is what the stop caused, nothing to read.
+    const stopped = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botStoppedAt: "2026-11-17T19:52:00.000Z" }] });
+    await stopped.start(running("th_a", 1, t0));
+    await stopped.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { status: "interrupted" }));
+    await stopped.show("2026-11-17T20:05:00.000Z");
+    const ended = stopped.posts.find((p) => p.status === "interrupted");
+    assert.deepEqual(ended?.stoppedOnPurpose, { by: "stop", at: "2026-11-17T19:52:00.000Z" });
+    assert.deepEqual(wakeHints(ended), { readNeeded: false, next: "stopped-on-purpose: you stopped this thread while the run was going; don't resend" });
+    // The same run without the bot's marks: the usual failure hint.
+    const plain = setup();
+    await plain.start(running("th_a", 1, t0));
+    await plain.show("2026-11-17T19:52:11.000Z", running("th_a", 1, t0, { settledAt: "2026-11-17T19:52:10.100Z" }));
+    await plain.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { status: "failed", settledAt: "2026-11-17T19:52:10.100Z" }));
+    await plain.show("2026-11-17T20:05:00.000Z");
+    const usual = plain.posts.find((p) => p.status === "failed");
+    assert.equal(usual?.stoppedOnPurpose, undefined);
+    assert.equal(wakeHints(usual).next, "failed: inspect");
   });
 
   it("settled by the bot once it had its last turn: the ends folded behind it get no final wake of their own", async () => {

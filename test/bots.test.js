@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { botDisplayName, botLabel, botWorktreeTag, isBotId, parseBotId, readBots, setBotName, validateBotName } from "../lib/state/bots.js";
+import { botDisplayName, botWorktreeTag, isBotId, parseBotId, readBots, setBotName, validateBotName } from "../lib/state/bots.js";
 import { applyBotFlags } from "../lib/cli/bot-flags.js";
 import { botTitle, titleNameFor } from "../lib/thread-title.js";
 import { findBotConfig, readNotifyConfig } from "../lib/state/notify-config.js";
@@ -59,7 +59,6 @@ describe("display names", () => {
   it("are kept once per bot; a rename is the same call with the new name, and an unchanged one writes nothing", async () => {
     await withHome(tempHome(), () => {
       assert.equal(botDisplayName(BOT_ID), null);
-      assert.equal(botLabel(BOT_ID), BOT_ID, "no name: shown by its ID");
       assert.deepEqual(setBotName(BOT_ID, " CoreBot "), { name: "CoreBot", previous: null, changed: true });
       assert.deepEqual(setBotName(BOT_ID.toUpperCase(), "CoreBot"), { name: "CoreBot", previous: "CoreBot", changed: false });
       assert.deepEqual(setBotName(BOT_ID, "Core Bot 2"), { name: "Core Bot 2", previous: "CoreBot", changed: true });

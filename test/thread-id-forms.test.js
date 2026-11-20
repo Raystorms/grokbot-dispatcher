@@ -7,7 +7,8 @@ import { isBareThreadId, ownThreadId, parseProjectThreadId, sameThreadId, sameTh
 import { resolveThreadId } from "../lib/backend/t3/thread-id.js";
 import { openThreadWorker } from "../lib/backend/index.js";
 import { assertBotMayUseThread } from "../lib/state/thread-access.js";
-import { ensureThreadStore, getThread, listThreads, mergeTwinThreads, storeSummary, upsertThread } from "../lib/state/thread-store.js";
+import { getThread, listThreads, storeSummary, upsertThread } from "../lib/state/thread-store.js";
+import { ensureThreadStore, mergeTwinThreads } from "../lib/state/thread-store-migrate.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { threadStorePaths } from "../lib/paths.js";
 import { cliEnv, withHome } from "./cli-env.js";
@@ -229,6 +230,18 @@ describe("one record per thread: writing and loading the thread store", () => {
     // Nothing left to merge: a second pass changes nothing.
     assert.equal(mergeTwinThreads({ dir: d }), null);
     assert.equal(storeSummary({ dir: d }).migrations.length, 1);
+  });
+
+  it("the stop mark goes with the copy that changed last: one reopened since its stop doesn't get the stale mark back", () => {
+    const d = dir();
+    seedStore(d, [
+      { threadId: BARE, bot: BOT_ID, title: "first", createdAt: T0, rev: 1, botStoppedAt: T0 },
+      { threadId: FULL, bot: BOT_ID, title: "later", createdAt: T1, rev: 5, reopenedAt: T1 },
+    ]);
+    mergeTwinThreads({ dir: d, now: () => Date.parse(T1) });
+    const [rec] = listThreads({}, { dir: d });
+    assert.equal(rec.threadId, BARE);
+    assert.equal(rec.botStoppedAt, undefined);
   });
 
   it("the state of the copy that changed last stands (a thread reopened under one form, settled under the other)", () => {

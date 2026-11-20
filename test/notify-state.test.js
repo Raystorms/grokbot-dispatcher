@@ -6,7 +6,8 @@ import path from "node:path";
 import { deriveNotifyState as deriveBare, IDLE_UNSETTLED_MS, planNotifications } from "../lib/watcher/core/planning.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
-import { postNotify } from "../lib/notify-send.js";
+import { deliverWake } from "../lib/notify-send.js";
+import { toWake } from "../lib/wake/format.js";
 import { watcherLiveness, STALE_AFTER_MS } from "../lib/watcher/supervisor.js";
 import { pickTestThread } from "../lib/cli/commands/notify.js";
 import { withHints } from "../lib/wake/hints.js";
@@ -336,13 +337,13 @@ describe("notify state files", () => {
   });
 });
 
-describe("postNotify", () => {
+describe("deliverWake to a grokbot entry", () => {
   const entry = { url: "https://example.test/hook", key: "Bearer k", header: "Authorization" };
   const noSleep = { sleep: async () => {}, retryDelaysMs: [1, 1] };
 
   it("sends the key verbatim in the configured header", async () => {
     let seen;
-    const res = await postNotify(entry, { a: 1 }, {
+    const res = await deliverWake(entry, toWake({ a: 1 }), {
       ...noSleep,
       fetch: async (url, init) => {
         seen = { url, init };
@@ -357,7 +358,7 @@ describe("postNotify", () => {
 
   it("retries network errors and 5xx, then gives up", async () => {
     let calls = 0;
-    const res = await postNotify(entry, {}, {
+    const res = await deliverWake(entry, toWake({}), {
       ...noSleep,
       fetch: async () => {
         calls++;
@@ -372,7 +373,7 @@ describe("postNotify", () => {
 
   it("does not retry a 401", async () => {
     let calls = 0;
-    const res = await postNotify(entry, {}, { ...noSleep, fetch: async () => (calls++, { ok: false, status: 401 }) });
+    const res = await deliverWake(entry, toWake({}), { ...noSleep, fetch: async () => (calls++, { ok: false, status: 401 }) });
     assert.equal(calls, 1);
     assert.equal(res.permanent, true);
   });
