@@ -85,7 +85,7 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 Retries: give `send` and `launch` your own `--key <id>` (new per message, e.g. `fix-tests-2`). If a command times out or drops, rerun it **with the same key**: you get the first attempt's output (`replayed: true`), nothing sent twice. `command-key-unfinished`: it may have gone out; `read` the thread (or find the title in `threads --bot`) before retrying with a new key. A keyless first launch can be retried with a key (same title, prompt and attachments, within an hour): it replays it. `command-key-running`: wait, retry the same key. `command-key-reused`: pick a new key.
 
-Others: `interrupt` (cancels the run, keeps the session), `stop` (ends the provider session), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive`, `fork` (T3's currently fails on its first turn: prefer a fresh thread, see Handing off). `snooze`/`unsnooze` (T3) only if the user asks: no wakes till unsnoozed or you `send`. Never undo, roll back, delete or pin; leave those to the user.
+Others: `interrupt` (ends the run, keeps the session), `stop` (ends both; `runActive`: interrupt), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive`, `fork` (T3's currently fails on its first turn: prefer a fresh thread, see Handing off). `snooze`/`unsnooze` (T3) only if the user asks: no wakes till unsnoozed or you `send`. Never undo, roll back, delete or pin; leave those to the user.
 
 ## Taking over and handing back
 
