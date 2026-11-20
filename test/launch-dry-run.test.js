@@ -636,7 +636,7 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
       assert.ok(res.json.problems.some((p) => p.check === "model" && p.code === "codex-unreachable"), JSON.stringify(res.json));
       assert.equal(existsSync(marker), false, "codex daemon start was never invoked");
 
-      // Unit-level Codex dry-run accepts valid HTTPS image URL (path: null) and rejects non-image URL
+      // Unit-level Codex dry-run leaves URL attachment content-types unverified (warning) and rejects known non-image local files
       const okUrl = await launchThread(
         { bot: BOT_ID },
         {
@@ -644,11 +644,12 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
           modelSelection: { model: "gpt-5.4" },
           workspace: { type: "worktree", path: root, branch: "feat/img" },
           prompt: "See image",
-          attachments: [{ type: "image", name: "shot.png", path: null, source: "https://example.com/shot.png" }],
+          attachments: [{ type: "url", name: "asset", path: null, source: "https://example.com/asset", unverifiedType: true }],
           dryRun: true,
         },
       );
       assert.equal(okUrl.dryRun, true);
+      assert.ok(okUrl.warnings?.some((w) => /unverified during --dry-run/.test(w)), "warns that URL content-type is unverified");
       await assert.rejects(
         () =>
           launchThread(
@@ -658,7 +659,7 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
               modelSelection: { model: "gpt-5.4" },
               workspace: { type: "worktree", path: root, branch: "feat/doc" },
               prompt: "See pdf",
-              attachments: [{ type: "file", name: "spec.pdf", path: null, source: "https://example.com/spec.pdf" }],
+              attachments: [{ type: "file", name: "spec.pdf", path: path.join(root, "spec.pdf") }],
               dryRun: true,
             },
           ),
@@ -695,11 +696,25 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
         "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
         "--title", "Keyed task", "--prompt", "Do it.", "--local",
       ];
-      // 1. Replay
+      // 1. Replay (returns before contacting T3 / project lookup, matching live launch order even if project is deleted)
+      h.shell.projects = [];
       const replay = await cli([...base, "--key", "k-done"], h.env);
       assert.equal(replay.code, 0, replay.stdout);
       assert.equal(replay.json.wouldReplay, true);
       assert.equal(replay.json.replay.threadId, THREAD_ID);
+      h.shell.projects = [{ id: PROJECT_UUID, title: "myapp", workspaceRoot: h.repo }];
+
+      // 1b. Keyed launch with URL attachment reports unverified key match rather than false replay
+      const urlKey = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "Different title", "--prompt", "Different.", "--local",
+        "--attach", "https://example.com/pic", "--key", "k-done",
+      ], h.env);
+      assert.equal(urlKey.code, 0, urlKey.stdout + urlKey.stderr);
+      assert.equal(urlKey.json.wouldReplay, undefined, "must not falsely claim wouldReplay when URL digest is unverified");
+      assert.equal(urlKey.json.keyVerification, "unverified");
+      assert.ok(urlKey.json.warnings?.some((w) => /digest verification requires downloading URL attachments/.test(w)));
 
       // 2. Conflict (different title with same key)
       const conflict = await cli([
@@ -843,25 +858,43 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
     assert.equal(resolveProject({ projects }, "/app/").id, "p2");
   });
 
-  it("batch --dry-run recovers from parse errors, validates non-launch step args, and redacts secret-shaped unknown commands", async () => {
+  it("batch --dry-run recovers from parse errors without leaking input, validates live command args, and redacts secret-shaped unknown commands", async () => {
     const h = await setupHarness();
     try {
       const batchInput = [
-        `["malformed json`,
+        `["malformed json with sensitive prompt text"`,
         `settle`,
+        `threads`,
+        `thread ${THREAD_ID}`,
+        `project add`,
+        `merge --path .`,
         `${TOKEN} --flag`,
         `launch --project myapp --instance antigravity --model gemini-4-neon --title "After" --prompt "Still checked" --local`,
       ].join("\n");
       const res = await cli(["batch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot"], h.env, batchInput);
       assert.equal(res.code, 1);
-      assert.equal(res.json.ran, 4, "all 4 steps checked even after malformed line 1");
+      assert.equal(res.json.ran, 8, "all 8 steps checked even after malformed line 1");
       assert.equal(res.json.skipped, 0);
+      // Step 1: malformed line never leaks raw input in command or error
+      assert.equal(res.json.steps[0].command, "<malformed>");
       assert.equal(res.json.steps[0].result.ok, false);
+      assert.equal(res.json.steps[0].result.error.includes("sensitive prompt text"), false);
+      // Step 2: settle missing --thread
       assert.equal(res.json.steps[1].result.ok, false);
       assert.match(res.json.steps[1].result.error, /settle requires --bot <id> and --thread <id>/);
-      assert.equal(res.json.steps[2].result.ok, false);
-      assert.equal(res.json.steps[2].result.error.includes(TOKEN), false, "token-shaped command redacted in error");
-      assert.equal(res.json.steps[3].result.ok, true, "later launch step still validated");
+      // Step 3 & 4: valid `threads` and `thread <id>` pass
+      assert.equal(res.json.steps[2].result.ok, true, JSON.stringify(res.json.steps[2]));
+      assert.equal(res.json.steps[3].result.ok, true, JSON.stringify(res.json.steps[3]));
+      // Step 5 & 6: invalid `project add` and `merge --path .` rejected by live validators
+      assert.equal(res.json.steps[4].result.ok, false);
+      assert.match(res.json.steps[4].result.error, /project add requires/);
+      assert.equal(res.json.steps[5].result.ok, false);
+      assert.match(res.json.steps[5].result.error, /merge requires/);
+      // Step 7: token-shaped unknown command redacted
+      assert.equal(res.json.steps[6].result.ok, false);
+      assert.equal(res.json.steps[6].result.error.includes(TOKEN), false, "token-shaped command redacted in error");
+      // Step 8: later launch step still validated
+      assert.equal(res.json.steps[7].result.ok, true, "later launch step still validated");
     } finally {
       h.cleanup();
     }
