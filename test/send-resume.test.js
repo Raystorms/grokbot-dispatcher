@@ -179,3 +179,18 @@ describe("send --fold", () => {
       assert.equal(opts.ownMessage, undefined);
     }));
 });
+
+describe("send --fold with --key", () => {
+  it("an edit whose reply was lost is never replayed as landed: the retry asks for a read (command-key-unfinished)", () =>
+    inHome(async (fake) => {
+      fake.backend.turns.send = async (_s, _t, _x, opts) => {
+        // The bot's message m_q was queued before this send: its landing says nothing about the edit.
+        opts.beforeDispatch?.("m_q", { fold: true });
+        throw Object.assign(new Error("connection closed before T3 answered"), { outcomeUnknown: true });
+      };
+      fake.backend.turns.landing = async () => ({ landed: "queued", runId: "run_3" });
+      const fold = () => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "And the docs.", key: "fold-1" }, flags: { fold: true }, lists: {} });
+      await assert.rejects(fold(), /connection closed/);
+      await assert.rejects(fold(), (e) => e.code === "command-key-unfinished");
+    }));
+});

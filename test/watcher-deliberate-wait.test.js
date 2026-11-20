@@ -104,6 +104,10 @@ describe("deliberate waits: when a wait's description says it ends (waits.js wor
     assert.equal(workWaitUntilMs("Start-Sleep -Minutes 5", base), base + 5 * MIN);
     assert.equal(workWaitUntilMs("timeout /t 120", base), base + 2 * MIN);
     assert.equal(workWaitUntilMs("Wait 20 minutes for the usage reset", base), base + 20 * MIN);
+    // Unit words after a sleep, and prose next to a shell sleep, each counted once.
+    assert.equal(workWaitUntilMs("Sleep 30 minutes before retrying", base), base + 30 * MIN);
+    assert.equal(workWaitUntilMs("sleep 2 hours", base), base + 120 * MIN);
+    assert.equal(workWaitUntilMs("sleep 5 && wait 30 minutes", base), base + 30 * MIN + 5000);
   });
 
   it("reads the time it waits for: a clock time (next one after the turn's end), an ISO time, a Unix time", () => {
@@ -130,6 +134,9 @@ describe("deliberate waits: when a wait's description says it ends (waits.js wor
     assert.ok(Number.isNaN(threadWaitUntilMs(live, { pending: [{ id: "t", kind: "command", awaited: true, description: "Run tests" }] })));
     assert.equal(threadWaitUntilMs(live, { pending: [{ id: "t", kind: "command", awaited: true, description: "sleep 600" }] }), END_MS + 10 * MIN);
     assert.equal(threadWaitUntilMs(live, { pause: { resumeAt: at(45 * MIN) } }), END_MS + 45 * MIN);
+    // The backend's own times count as they are: a weekly window may reset days later (only descriptions are capped).
+    assert.equal(threadWaitUntilMs(live, { pause: { resumeAt: at(3 * 24 * 60 * MIN) } }), END_MS + 3 * 24 * 60 * MIN);
+    assert.equal(threadWaitUntilMs(live, { accountResetMs: END_MS + 3 * 24 * 60 * MIN }), END_MS + 3 * 24 * 60 * MIN);
     const limited = shell({ status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: at(90 * MIN) });
     assert.equal(threadWaitUntilMs(limited, {}), END_MS + 90 * MIN);
     assert.equal(threadWaitUntilMs(live, { pending: [{ id: "t", kind: "command", awaited: true, description: "sleep 600" }], accountResetMs: END_MS + 60 * MIN }), END_MS + 60 * MIN);
@@ -159,7 +166,9 @@ describe("watcher: no stall while a thread waits on purpose", () => {
     assert.equal(posts.length, 0);
     await tick(2 * MIN);
     assert.deepEqual(posts.map((p) => p.status), ["stalled"], "a real hang past the expected resume still wakes");
-    assert.equal(posts[0].idleSince, at(30 * MIN), "its window counted from when the thread was expected to resume");
+    assert.equal(posts[0].at, at(50 * MIN), "its window counted from when the thread was expected to resume");
+    assert.equal(posts[0].idleSince, at(0), "idle since the turn ended, not since the sleep did");
+    assert.equal(posts[0].idleSec, 50 * 60);
     assert.ok(logs.some((l) => l.event === "hold-pending-work"));
   });
 
@@ -208,7 +217,35 @@ describe("watcher: no stall while a thread waits on purpose", () => {
     assert.equal(posts.length, 0);
     await tick(2 * MIN);
     assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
-    assert.equal(posts[0].idleSince, at(40 * MIN));
+    assert.equal(posts[0].at, at(60 * MIN));
+    assert.equal(posts[0].idleSince, at(0));
+  });
+});
+
+describe("watcher: an account reset days away", () => {
+  const exhausted = (resetMin) => ({ at: at(0), self: { instanceId: "i1", provider: "codex" }, codex: { i1: { windows: [{ percentLeft: 0, resetsAt: at(resetMin * MIN) }] } } });
+  const WORK = { taskId: "bg", kind: "command", description: "Run full test suite" };
+
+  it("the stall waits for the real reset, decided once, not on every pass", async () => {
+    const DAYS3 = 3 * 24 * 60;
+    const { posts, logs, start, show, tick } = setup({ usage: exhausted(DAYS3) });
+    await start(running("r1"));
+    await show(shell({ providerInstanceId: "i1", pendingBackgroundTasks: [WORK] }));
+    for (let i = 0; i < 6; i++) await tick(10 * MIN);
+    assert.equal(posts.length, 0);
+    const waits = logs.filter((l) => l.event === "stall-waits-reset");
+    assert.equal(waits.length, 1, "noted once: the passes after it see the wait");
+    assert.equal(waits[0].resetAt, at(DAYS3 * MIN));
+  });
+
+  it("a dry run holds the stall for the reset as a real watcher does", async () => {
+    const { posts, logs, start, show, tick } = setup({ usage: exhausted(60), extra: { dryRun: true } });
+    await start(running("r1"));
+    await show(shell({ providerInstanceId: "i1", pendingBackgroundTasks: [WORK] }));
+    await tick(21 * MIN);
+    assert.equal(posts.length, 0);
+    assert.ok(logs.some((l) => l.event === "stall-waits-reset"));
+    assert.ok(!logs.some((l) => l.event === "notify-dry-run" && l.payload?.status === "stalled"));
   });
 });
 
