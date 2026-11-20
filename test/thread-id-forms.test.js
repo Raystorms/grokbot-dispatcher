@@ -7,7 +7,8 @@ import { isBareThreadId, ownThreadId, parseProjectThreadId, sameThreadId, sameTh
 import { resolveThreadId } from "../lib/backend/t3/thread-id.js";
 import { openThreadWorker } from "../lib/backend/index.js";
 import { assertBotMayUseThread } from "../lib/state/thread-access.js";
-import { ensureThreadStore, getThread, listThreads, mergeTwinThreads, storeSummary, upsertThread } from "../lib/state/thread-store.js";
+import { getThread, listThreads, storeSummary, upsertThread } from "../lib/state/thread-store.js";
+import { ensureThreadStore, mergeTwinThreads } from "../lib/state/thread-store-migrate.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { threadStorePaths } from "../lib/paths.js";
 import { cliEnv, withHome } from "./cli-env.js";

@@ -452,7 +452,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
       { from: "lib/cli/commands/z.js", names: [] },
     ]);
     const lazy = importsOf("lib/cli/run-command.js");
-    assert.ok(lazy.some((i) => i.from === "lib/state/thread-store.js" && i.names.includes("ensureThreadStore")), "the scan sees run-command's own");
+    assert.ok(lazy.some((i) => i.from === "lib/state/thread-store-migrate.js" && i.names.includes("ensureThreadStore")), "the scan sees run-command's own");
   });
   /** The t3 backend's modules: T3's transport, session and T3-only operations, for lib/backend/t3/ alone to use. */
   const isT3 = (from) => from.startsWith("lib/backend/t3/");

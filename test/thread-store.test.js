@@ -7,11 +7,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   botThreads,
-  CODEX_SETTLED_ARCHIVE_MIGRATION,
-  ensureThreadStore,
   getThread,
   listThreads,
-  migrateLegacyThreads,
   patchThread,
   settledSection,
   settleThreads,
@@ -21,6 +18,7 @@ import {
   unsettleThreads,
   upsertThread,
 } from "../lib/state/thread-store.js";
+import { CODEX_SETTLED_ARCHIVE_MIGRATION, ensureThreadStore, migrateLegacyThreads } from "../lib/state/thread-store-migrate.js";
 import { threadStorePaths } from "../lib/paths.js";
 import { noteThreadLinks, settledWriter } from "../lib/watcher/lane.js";
 import { run as runStore } from "../lib/cli/commands/store.js";

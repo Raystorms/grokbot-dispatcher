@@ -23,7 +23,8 @@ import { withWatcherStopped } from "../lib/watcher/supervisor.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { makeKey } from "./setup-ui-helpers.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
-import { botThreads, ensureThreadStore, settledSection, trackedThreads } from "../lib/state/thread-store.js";
+import { botThreads, settledSection, trackedThreads } from "../lib/state/thread-store.js";
+import { ensureThreadStore } from "../lib/state/thread-store-migrate.js";
 
 const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const KEY = makeKey();
