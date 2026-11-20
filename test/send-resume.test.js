@@ -152,3 +152,30 @@ describe("launch --worktree without --repo-path", () => {
       assert.equal(fake.calls.some((c) => c[0] === "prepare"), false);
     }));
 });
+
+describe("send --fold", () => {
+  it("asks the backend to fold into the bot's own queued message (its sent log says which), and says landed: folded", () =>
+    inHome(async (fake) => {
+      // A first send queued m_1 (recorded in the bot's sent log); the second folds into it.
+      await sendTo("th_1");
+      let asked = null;
+      fake.backend.turns.send = async (_s, _threadId, _text, opts) => {
+        asked = { fold: opts.fold, mine: opts.ownMessage?.("m_1"), user: opts.ownMessage?.("m_user") };
+        opts.beforeDispatch?.("m_1");
+        return { messageId: "m_1", foldedInto: "run_3", followUpMode: "fold", dispatchMode: "queued-run.edit", queued: true };
+      };
+      fake.backend.turns.landing = async () => ({ landed: "queued", runId: "run_3" });
+      const out = await sendTo("th_1", { fold: true });
+      assert.deepEqual(asked, { fold: true, mine: true, user: false });
+      assert.deepEqual([out.landed, out.runLanded, out.foldedInto], ["folded", "queued", "run_3"]);
+    }));
+
+  it("without --fold the backend is asked nothing of it", () =>
+    inHome(async (fake) => {
+      let opts = null;
+      fake.backend.turns.send = async (_s, _t, _x, o) => ((opts = o), { messageId: "m_2" });
+      await sendTo("th_1");
+      assert.equal(opts.fold, undefined);
+      assert.equal(opts.ownMessage, undefined);
+    }));
+});

@@ -133,6 +133,43 @@ describe("worktree stall detection", () => {
     assert.equal(log.pid, 42);
   });
 
+  it("a timed sleep whose end is still ahead is no hang: no stalled wake for it (lib/watcher/core/waits.js)", async () => {
+    // Sleeping 35 minutes into a 60-minute sleep, in a dirty worktree.
+    const worktreeSignals = async () => ({ dirty: true, processes: [{ pid: 43, elapsedSec: 35 * 60, comm: "sleep", cmd: "sleep 3600" }] });
+    const { core, posts, tick } = setup({ worktreeSignals });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    await tick(10 * MIN + 100);
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("a thread in a low-usage pause: the worktree is checked only once its resume plus the window has passed", async () => {
+    let checks = 0;
+    const worktreeSignals = async () => {
+      checks++;
+      return signalsWithStall();
+    };
+    const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, pauses: { a: { bot: "CoreBot", phase: "paused", resumeAt: at(30 * MIN) } } };
+    const { core, posts, tick } = setup({ worktreeSignals, state });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    await tick(30 * MIN);
+    await flush();
+    assert.equal(checks, 0, "not looked at while the thread waits to resume");
+    // (Re-sends of the unread completed wake, under `all`, left out.)
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed"]);
+    await tick(10 * MIN + 100);
+    await flush();
+    assert.equal(checks, 1);
+    // The next pass sends what the check found (the poll's, here).
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed", STALLED_STATUS]);
+  });
+
   it("sends only one stalled wake even if evaluate is called repeatedly", async () => {
     const worktreeSignals = async () => signalsWithStall();
     const { core, posts, tick } = setup({ worktreeSignals });
