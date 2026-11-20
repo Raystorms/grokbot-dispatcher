@@ -29,7 +29,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false); @'
 
 Run every command yourself, in this turn, as one Shell call (prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
 
-Several actions at once (settle plus launch, send plus compact): one `batch` call, one command per line on stdin or `--file <path>`, as after `grokbot-dispatcher` (or a JSON array of words, for quotes or newlines). `batch --bot <agent id>` covers lines with no `--bot`. It prints each step's `result` in order, stopping at the first failure (the rest `skipped`) unless `--keep-going`. Several launches: one `batch`, each `launch ... --prompt <<P1`, the prompt's lines, then a line `P1` (not the shell's here-doc word).
+Several actions at once: one `batch` call, one command per line on stdin or `--file <path>` (or a JSON array of words). `batch --bot <agent id>` covers lines without `--bot`; stops at the first failure unless `--keep-going`. Multi-line launch prompts: `--prompt <<P1` … `P1` (not the shell's here-doc word). `--dry-run` on `launch`, `next` or `batch` validates everything without creating anything.
 
 If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it (tray or setup page), and each computer's idle watcher fast-forwards to a newer `main` itself: after a merge never sync the other computer.
 
@@ -56,7 +56,7 @@ Once per bot; the full steps are in `<install-path>/docs/bot-setup.md`.
 
 ## Launching
 
-`launch --bot <agent id> --bot-name <name> --project <id|title|path> --instance <id> --model <id> [--effort <id>] --title <text> (--prompt <text> | --prompt-file <path>) [--worktree ([--repo-path <repo path>] [--branch <name>] [--base <ref> | --pr <n>] | --worktree-path <path> --branch <name>) | --local [--branch <name> [--base <ref>]]] [--skip-lfs] [--attach <path>]... [--pause-at <1-99|off>] [--group <name>] [--key <id>] [--wait] [--timeout <sec>]`
+`launch --bot <agent id> --bot-name <name> --project <id|title|path> --instance <id> --model <id> [--effort <id>] --title <text> (--prompt <text> | --prompt-file <path>) [--worktree ([--repo-path <repo path>] [--branch <name>] [--base <ref> | --pr <n>] | --worktree-path <path> --branch <name>) | --local [--branch <name> [--base <ref>]]] [--skip-lfs] [--attach <path>]... [--pause-at <1-99|off>] [--group <name>] [--key <id>] [--wait] [--timeout <sec>] [--dry-run]`
 
 - `--project` and `--instance` are T3's own (project id, title or folder; provider account). Without `--instance`, `launch` uses the project's default (`project instance`), else your latest thread's; `--model auto --difficulty <1-5>` picks instance, model and effort via `pick` (explicit wins). Under floor: `launch` holds (`held: true`, `expectedStartAt`) and watcher starts on reset (`--force` bypasses). On `claude`, drop both (`--local` needs `--project <folder>`). On `codex`, drop both and use `--worktree`.
 - Save the thread id from the output. Pick model and effort per job, as the user prefers. The first time on a project, ask which account and workspace to use (T3's default is in `~/.t3/userdata/settings.json`), save the account with `project instance`.

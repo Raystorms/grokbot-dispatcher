@@ -71,6 +71,7 @@ describe("failure codes", () => {
       "gate-failed",
       "head-moved",
       "hook-inbox-full",
+      "launch-invalid",
       "login-start-failed",
       "login-start-unsupported",
       "merge-already-pending",
