@@ -573,9 +573,15 @@ describe("the bot's own settle", () => {
     const wake = s.posts.find((p) => p.status === "failed");
     assert.ok(wake, "the run's end still reaches the bot");
     assert.deepEqual(wake.stoppedOnPurpose, { by: "settle", at: "2026-11-17T19:52:10.000Z" });
-    const hints = wakeHints(wake);
-    assert.equal(hints.next, "stopped-on-purpose: you settled this thread while the run was going; don't resend");
-    assert.equal(hints.readNeeded, false);
+    assert.equal(wakeHints(wake).next, "stopped-on-purpose: you settled this thread while the run was going; don't resend, report the outcome if it matters");
+    // Stopped only: the run's end is what the stop caused, nothing to read.
+    const stopped = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botStoppedAt: "2026-11-17T19:52:00.000Z" }] });
+    await stopped.start(running("th_a", 1, t0));
+    await stopped.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { status: "interrupted" }));
+    await stopped.show("2026-11-17T20:05:00.000Z");
+    const ended = stopped.posts.find((p) => p.status === "interrupted");
+    assert.deepEqual(ended?.stoppedOnPurpose, { by: "stop", at: "2026-11-17T19:52:00.000Z" });
+    assert.deepEqual(wakeHints(ended), { readNeeded: false, next: "stopped-on-purpose: you stopped this thread while the run was going; don't resend" });
     // The same run without the bot's marks: the usual failure hint.
     const plain = setup();
     await plain.start(running("th_a", 1, t0));

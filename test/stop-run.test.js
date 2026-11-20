@@ -246,7 +246,8 @@ describe("stoppedOnPurpose", () => {
     assert.deepEqual(stoppedOnPurpose({ status: "failed" }, live, during, null), {}, "no run named");
     assert.deepEqual(stoppedOnPurpose({ status: "failed" }, live, mark("2026-11-20T09:59:00.000Z"), "r2"), {}, "the bot sent again after its stop");
     assert.deepEqual(stoppedOnPurpose({ status: "failed" }, live, mark(undefined, "2026-11-20T10:06:00.000Z"), "r2"), {}, "settled after the failure was over");
-    assert.deepEqual(stoppedOnPurpose({ status: "stalled" }, live, mark("2026-11-20T10:06:00.000Z"), "r2"), { stoppedOnPurpose: { by: "stop", at: "2026-11-20T10:06:00.000Z" } }, "a stall has no end yet");
+    assert.deepEqual(stoppedOnPurpose({ status: "stalled" }, live, mark("2026-11-20T10:06:00.000Z"), "r2"), {}, "a stall of a run that was over when the bot stopped it: its stop did nothing to it");
+    assert.deepEqual(stoppedOnPurpose({ status: "failed" }, { ...live, latestRunCompletedAt: null }, during, "r2"), {}, "no known end");
     assert.deepEqual(stoppedOnPurpose({ status: "completed" }, live, during, "r2"), {});
     assert.deepEqual(stoppedOnPurpose({ status: "failed" }, live, undefined, "r2"), {});
     assert.deepEqual(stoppedOnPurpose({ status: "failed" }, { latestRunId: "r2" }, during, "r2"), {}, "no known start");
@@ -260,8 +261,13 @@ describe("the hint of a wake stopped on purpose", () => {
     assert.equal(readReason(failed), "no-final-message");
     const stopped = { ...failed, stoppedOnPurpose: { by: "stop", at: "2026-11-20T10:01:00.000Z" } };
     assert.deepEqual(wakeHints(stopped), { readNeeded: false, next: "stopped-on-purpose: you stopped this thread while the run was going; don't resend" });
-    const settled = { status: "stalled", stoppedOnPurpose: { by: "settle", at: "2026-11-20T10:01:00.000Z" } };
-    assert.match(nextHint(settled), /^stopped-on-purpose: you settled this thread/);
+    // A settle doesn't end a run: a run that failed after it still has its error to read and report.
+    const settled = { ...failed, stoppedOnPurpose: { by: "settle", at: "2026-11-20T10:01:00.000Z" } };
+    assert.deepEqual(wakeHints(settled), {
+      readNeeded: true,
+      readReason: "no-final-message",
+      next: "stopped-on-purpose: you settled this thread while the run was going; don't resend, report the outcome if it matters",
+    });
     // An earlier turn folded in that needs a read still asks for one.
     assert.equal(readReason({ ...stopped, foldedEnds: [{ status: "failed", runId: "r0" }] }), "earlier-turns-folded");
   });

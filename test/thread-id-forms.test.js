@@ -232,6 +232,18 @@ describe("one record per thread: writing and loading the thread store", () => {
     assert.equal(storeSummary({ dir: d }).migrations.length, 1);
   });
 
+  it("the stop mark goes with the copy that changed last: one reopened since its stop doesn't get the stale mark back", () => {
+    const d = dir();
+    seedStore(d, [
+      { threadId: BARE, bot: BOT_ID, title: "first", createdAt: T0, rev: 1, botStoppedAt: T0 },
+      { threadId: FULL, bot: BOT_ID, title: "later", createdAt: T1, rev: 5, reopenedAt: T1 },
+    ]);
+    mergeTwinThreads({ dir: d, now: () => Date.parse(T1) });
+    const [rec] = listThreads({}, { dir: d });
+    assert.equal(rec.threadId, BARE);
+    assert.equal(rec.botStoppedAt, undefined);
+  });
+
   it("the state of the copy that changed last stands (a thread reopened under one form, settled under the other)", () => {
     const d = dir();
     seedStore(d, [{ threadId: BARE, bot: BOT_ID, createdAt: T0, rev: 1 }]);
