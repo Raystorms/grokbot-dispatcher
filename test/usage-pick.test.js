@@ -215,6 +215,15 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.equal(d3.model, "gpt-6.2-sol");
     assert.equal(d3.effort, "medium");
 
+    // Prefixed Codex multi-snapshot windows (`<limit>:primary`, `<limit>:secondary`) are enforced by floor in auto-pick.
+    const prefixedCodex = [
+      account("codex", [win("codex_pro:primary", 1, soon5h, { kind: "session" }), win("codex_pro:secondary", 90, halfWeek)]),
+    ];
+    assert.throws(
+      () => pickCandidate({ difficulty: 3, instance: "codex", accounts: prefixedCodex, nowMs: NOW }),
+      (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 1,
+    );
+
     // Difficulty 2 and 1: Antigravity claude-sonnet-5-5 (+42% slack via 3p-weekly) beats Codex (+35%) and Claude Sonnet (-10%).
     for (const d of [2, 1]) {
       const pick = pickCandidate({ difficulty: d, accounts, nowMs: NOW });
@@ -614,6 +623,34 @@ describe("usage pick: CLI pick, launch --model auto, next and batch", () => {
     );
     assert.equal(heldOut.held, true);
     assert.equal(heldOut.settledThreadId, null);
+    assert.deepEqual(order, []);
+
+    // Replaying a held --key on --branch <new> must NOT settle the previous thread either.
+    const heldReplay = await next(
+      { values: { bot: BOT_ID, thread: THREAD_ID, branch: "feature/b", key: "k-held-1", model: "auto", difficulty: "4", title: "Next", prompt: "Go." }, flags: {}, lists: {} },
+      "next",
+      {
+        ...deps,
+        readKey: () => ({ status: "done", result: { ok: true, held: true, holdId: "hold_1" } }),
+        launch: async () => ({ ok: true, held: true, replayed: true, holdId: "hold_1" }),
+      },
+    );
+    assert.equal(heldReplay.held, true);
+    assert.equal(heldReplay.settledThreadId, null);
+    assert.deepEqual(order, []);
+
+    // Explicit model below floor on --branch <new> must NOT settle the previous thread before holding.
+    const heldExplicitNext = await next(
+      { values: { bot: BOT_ID, thread: THREAD_ID, branch: "feature/b", model: "opus", title: "Next", prompt: "Go." }, flags: {}, lists: {} },
+      "next",
+      {
+        ...deps,
+        checkExplicitFloor: async () => ({ ok: false }),
+        launch: async () => ({ ok: true, held: true, holdId: "hold_2" }),
+      },
+    );
+    assert.equal(heldExplicitNext.held, true);
+    assert.equal(heldExplicitNext.settledThreadId, null);
     assert.deepEqual(order, []);
 
     // Succeeds and passes prepicked into launch.

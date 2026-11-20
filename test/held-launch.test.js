@@ -218,6 +218,54 @@ describe("pre-launch floor check and held launches", () => {
     }
   });
 
+  it("explicit launch floor check prefers validated modelSelection.instanceId over an ignored --instance flag", async () => {
+    const fake = {
+      name: "codexfloor",
+      connect: async () => ({}),
+      turns: {
+        launchOptions: () => ({ required: [] }),
+        launch: async () => { throw new Error("should have held"); },
+        send: async () => ({}),
+        landing: async () => ({}),
+        wait: async () => ({}),
+      },
+      models: {
+        validate: (_session, args) => ({
+          modelSelection: { instanceId: "codex", model: args.model },
+          warnings: ["ignored --instance"],
+        }),
+        instanceOf: async () => null,
+        set: async () => ({}),
+      },
+      usage: {
+        read: async () => ({
+          accounts: [account("codex", [win("codex_pro:primary", 2, isoIn(1 * HOUR_MS)), win("codex_pro:secondary", 80, isoIn(3 * DAY_MS), { kind: "weekly" })])],
+        }),
+        wakeReader: () => ({ forWake: async () => ({}) }),
+      },
+    };
+    const home = mkdtempSync(path.join(tmpdir(), "gd-codex-floor-"));
+    const unregister = registerBackend(fake);
+    try {
+      await withHome(home, async () => {
+        process.env[BACKEND_ENV] = "codexfloor";
+        setBotName(BOT_ID, "CoreBot");
+        const held = await launch(
+          { values: { bot: BOT_ID, instance: "unrelated", model: "gpt-6.2-sol", title: "Codex", prompt: "Do it." }, flags: {}, lists: {} },
+          "launch",
+          { now: () => NOW },
+        );
+        assert.equal(held.ok, true);
+        assert.equal(held.held, true);
+        assert.equal(held.instance, "codex");
+        assert.equal(held.blockedBy[0].windowId, "codex_pro:primary");
+      });
+    } finally {
+      unregister();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("watcher auto-starts a held launch when the window resets and sends a non-pooling informational wake (started and failed)", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-hold-watch-"));
     const heldLaunchesFile = path.join(dir, "held-launches.json");
