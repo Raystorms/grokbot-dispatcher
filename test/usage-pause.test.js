@@ -1032,7 +1032,9 @@ describe("low-usage pause: the watcher", () => {
     await t.flush();
     await t.show(ended("run_2", "completed", t.now()));
     await t.show(ended("run_2", "completed", t.now()));
-    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage", "question-pending"]);
+    // The question was answered before its wake could go out: dropped (recorded, not sent), and still standing for the
+    // compaction's end.
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage"]);
     assert.ok(t.state.pauses.a, "the pause is kept for its resume");
   });
 
@@ -1058,7 +1060,8 @@ describe("low-usage pause: the watcher", () => {
     await t.show(ended("run_2", "completed", t.now()));
     assert.ok(!t.state.pauses.a, "resumed");
     assert.equal(texts(t.dispatched).at(-1), RESUME_MESSAGE);
-    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage", "question-pending"]);
+    // Answered before its wake could go out: dropped, and the compaction's end still wakes nobody.
+    assert.deepEqual(t.posts.map((p) => p.status), ["paused-low-usage"]);
   });
 
   it("marks the pause woken when its wake is recorded, so a record written over it never brings it back", async () => {

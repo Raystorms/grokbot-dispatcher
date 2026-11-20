@@ -279,6 +279,17 @@ describe("answer / approve dispatch", () => {
     await assert.rejects(respondToApproval("tok", { threadId: "t1" }, deps), /--decision/);
   });
 
+  it("approve --all answers every pending approval, oldest first, and leaves questions alone", async () => {
+    const a2 = { ...approval, id: "rb", createdAt: "2026-10-21T09:00:02.000Z" };
+    const a1 = { ...approval, createdAt: "2026-10-21T09:00:01.000Z" };
+    const both = [...items, { type: "approval_request", requestId: "rb", requestKind: "command", options: [{ decision: "accept" }] }];
+    const { sent, deps } = fakeRpc({ runs: [], runtimeRequests: [a2, question, a1], turnItems: both });
+    const out = await respondToApproval("tok", { threadId: "t1", decision: "accept", all: true }, deps);
+    assert.deepEqual(sent.map((c) => [c.requestId, c.decision]), [["ra", "accept"], ["rb", "accept"]]);
+    assert.deepEqual([out.requestIds, out.answered], [["ra", "rb"], 2]);
+    await assert.rejects(respondToApproval("tok", { threadId: "t1", decision: "accept", all: true, requestId: "ra" }, deps), /--request <id> or --all/);
+  });
+
   it("checks again right before sending: answered in the app meanwhile → already answered, nothing sent", async () => {
     const answeredInApp = { ...question, status: "resolved", resolvedAt: "2026-10-21T09:00:00.000Z", answers: { q1: "red" } };
     const { sent, deps } = fakeRpc([

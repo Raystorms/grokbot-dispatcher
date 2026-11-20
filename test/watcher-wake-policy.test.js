@@ -109,20 +109,20 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
 
 describe("wake policy: settings", () => {
   it("defaults to act: a 45 s settle window, a 30 s pool and input-only re-sends", () => {
-    assert.deepEqual(resolveWakePolicy({ bots: {} }, "CoreBot"), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy({ bots: {} }, "CoreBot"), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only" });
   });
 
   it("all keeps every end at once and every re-send; a bot's own fields win, matched case-insensitively", () => {
     const config = { wake: { corebot: { wakePolicy: "all" }, GuideBot: { settleSeconds: 60 }, ScribeBot: { wakePolicy: "all", resend: "off" } } };
-    assert.deepEqual(resolveWakePolicy(config, "CoreBot"), { wakePolicy: "all", settleSeconds: 0, settleMs: 0, poolSeconds: 0, poolMs: 0, resend: "all" });
-    assert.deepEqual(resolveWakePolicy(config, "GuideBot"), { wakePolicy: "act", settleSeconds: 60, settleMs: 60_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy(config, "CoreBot"), { wakePolicy: "all", settleSeconds: 0, settleMs: 0, poolSeconds: 0, poolMs: 0, approvalPoolSeconds: 0, approvalPoolMs: 0, capWakes: 0, capWindowSeconds: 300, capWindowMs: 300_000, resend: "all" });
+    assert.deepEqual(resolveWakePolicy(config, "GuideBot"), { wakePolicy: "act", settleSeconds: 60, settleMs: 60_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only" });
     assert.equal(resolveWakePolicy(config, "ScribeBot").resend, "off");
   });
 
   it("the watcher's defaults apply to a bot without its own entry, never mixed into another policy", () => {
     const defaults = { wakePolicy: "all" };
     assert.equal(resolveWakePolicy({}, "CoreBot", defaults).wakePolicy, "all");
-    assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only" });
   });
 
   it("settings.json's wakePoolSeconds is the pool window of every act bot that set none; 30 when it is unset or unusable", () => {
@@ -153,7 +153,7 @@ describe("wake policy: settings", () => {
       return JSON.parse(r.stdout);
     };
     const set = cli("wake", "--bot", BOT_ID, "--policy", "all", "--resend", "input-only");
-    assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, poolSeconds: 0, resend: "input-only" }]);
+    assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, poolSeconds: 0, approvalPoolSeconds: 0, capWakes: 0, capWindowSeconds: 300, resend: "input-only" }]);
     // Fields not given are kept.
     assert.deepEqual(cli("wake", "--bot", BOT_ID.toUpperCase(), "--settle", "60").wake, { wakePolicy: "all", resend: "input-only", settleSeconds: 60 });
     assert.deepEqual(cli("list").wake, { [BOT_ID]: { wakePolicy: "all", resend: "input-only", settleSeconds: 60 } });
@@ -161,8 +161,16 @@ describe("wake policy: settings", () => {
     const pool = cli("wake", "--bot", BOT_ID, "--pool", "90");
     assert.deepEqual([pool.wake.poolSeconds, pool.effective.poolSeconds], [90, 90]);
     assert.match(cli("wake", "--bot", BOT_ID, "--pool", "601").error, /--pool must be whole seconds, 0-600/);
+    // The approval gather window and the per-thread wake cap, per bot.
+    const cap = cli("wake", "--bot", BOT_ID, "--approval-pool", "8", "--cap", "5", "--cap-window", "120");
+    assert.deepEqual(
+      [cap.wake.approvalPoolSeconds, cap.wake.capWakes, cap.wake.capWindowSeconds, cap.effective.capWakes, cap.effective.capWindowSeconds, cap.effective.approvalPoolSeconds],
+      [8, 5, 120, 5, 120, 8],
+    );
+    assert.match(cli("wake", "--bot", BOT_ID, "--cap-window", "10").error, /--cap-window must be whole seconds, 30-3600/);
+    assert.match(cli("wake", "--bot", BOT_ID, "--cap", "-1").error, /--cap must be a whole number/);
     const reset = cli("wake", "--bot", BOT_ID, "--reset");
-    assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, poolSeconds: 30, resend: "input-only" }]);
+    assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, poolSeconds: 30, approvalPoolSeconds: 5, capWakes: 3, capWindowSeconds: 300, resend: "input-only" }]);
     // The dispatcher's default pool window (settings.json) is what a bot without its own gets.
     writeFileSync(path.join(home, ".grokbot-dispatcher", "settings.json"), JSON.stringify({ wakePoolSeconds: 12 }));
     assert.equal(cli("wake", "--bot", BOT_ID, "--settle", "50").effective.poolSeconds, 12);
@@ -221,12 +229,15 @@ describe("wake policy act: settle window", () => {
     assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
   });
 
-  it("failed and cancelled ends wait too; questions, approvals and limits go out at once", async () => {
+  it("failed and cancelled ends wait too; questions and limits go out at once, approvals after their short gather window", async () => {
     const s = setup();
     await s.start(running(1, "2026-10-23T09:00:00.000Z"));
     await s.show("2026-10-23T09:00:30.000Z", running(1, "2026-10-23T09:00:00.000Z", { pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: "2026-10-23T09:00:30.000Z" } }));
     assert.deepEqual(s.posts.map((p) => p.status), ["question-pending"]);
-    await s.show("2026-10-23T09:00:40.000Z", running(1, "2026-10-23T09:00:00.000Z", { pendingRuntimeRequest: { id: "a1", kind: "command", createdAt: "2026-10-23T09:00:40.000Z" } }));
+    const asking = running(1, "2026-10-23T09:00:00.000Z", { pendingRuntimeRequest: { id: "a1", kind: "command", createdAt: "2026-10-23T09:00:40.000Z" } });
+    await s.show("2026-10-23T09:00:40.000Z", asking);
+    assert.deepEqual(s.posts.map((p) => p.status), ["question-pending"], "the approval waits for others of its thread");
+    await s.show("2026-10-23T09:00:45.000Z", asking);
     assert.deepEqual(s.posts.map((p) => p.status), ["question-pending", "approval-pending"]);
     await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z", { status: "failed" }));
     assert.equal(s.posts.length, 2, "a failure waits out the window");

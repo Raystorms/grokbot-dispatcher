@@ -398,8 +398,10 @@ describe("wake pool", () => {
     await s.show(30, done("th_b", 1, 30));
     const approving = shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_9", kind: "command" } });
     await s.show(60, approving);
+    // Its own gather window first (approvalPoolSeconds), then held for the pool.
+    await s.show(65, approving);
     assert.equal(s.state.threads.th_c.outcome, "pool-held");
-    await s.show(65, running("th_c"));
+    await s.show(66, running("th_c"));
     await s.show(76, running("th_c"));
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.pooled]), [["th_b", undefined]]);
     await s.show(200, done("th_c", 1, 200));
