@@ -77,6 +77,7 @@ describe("failure codes", () => {
       "merge-failed",
       "merge-in-thread",
       "merge-method-not-allowed",
+      "no-eligible-candidate",
       "no-reset-time",
       "not-installed",
       "not-limited",

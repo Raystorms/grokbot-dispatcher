@@ -52,6 +52,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - Unread questions and approvals are re-sent, and a restarted watcher catches up on what it missed.
 
 **Usage limits**
+- `pick --role <role>` picks the provider instance and model with the most weekly pace slack whose 5-hour session window clears the floor (tie-breaking near-ties by fewest active threads on that provider across all bots). `launch`, `next` and `batch` launch steps accept `--model auto --role <role>` with `--instance` left off to launch straight on the winner; threads can also run `pick --role review` from their own shell without `--bot` to pick a reviewer and review method.
 - A thread that stops on a usage limit is resumed by T3 when the limit resets (auto-resume, on by default, can be turned off per thread).
 - Optional graceful pause: when the usage left drops below a percent you set (`10` = under 10% left), a running thread is asked once to wrap up at a safe point, then compacted and resumed after the reset. Nothing is force-stopped, and a thread that finishes on its own first is reported as finished, as usual.
 
