@@ -55,6 +55,8 @@ function organizer() {
         calls.push([m, id]);
         if (id === "org_refused") throw Object.assign(new Error("the backend said no"), { code: "unsupported-capability" });
         if (id === "org_down") throw new Error("T3 could not be reached");
+        // T3's settle past an approval whose provider session is gone, refused (lib/backend/t3/settle-orphaned.js).
+        if (id === "org_orphan") throw Object.assign(new Error(`Thread ${id} can't be settled: it is waiting on a request (rq_1) whose provider session is gone. Archive it instead: grokbot-dispatcher archive --bot <id> --thread ${id}`), { code: "provider-session-gone" });
         if (id.startsWith("org_gone")) throw Object.assign(new Error(`T3 rejected thread.${m}: OrchestrationV2DispatchCommandError: Thread ${id} is deleted.`), { code: "thread-gone" });
         // An archived thread: T3 refuses everything but the unarchive.
         if (id.startsWith("org_arch") && m !== "unarchive" && !unarchived.has(id)) throw archivedRejection(m, id, m === "archive" ? "is already archived" : "is archived");
@@ -81,6 +83,18 @@ describe("settle / unsettle / takeover / handback: the CLI's and the setup page'
       upsertThread({ bot, threadId: id, backend: NAME, title: `CoreBot · ${id}`, createdAt: T0 });
     }
   }
+
+  it("a settle the provider-session-gone error stops: its code, the archive hint with the bot's own id, the thread still active", async () => {
+    await withHome(newHome(), async () => {
+      upsertThread({ bot: BOT_ID, threadId: "org_orphan", backend: NAME, title: "CoreBot · org_orphan", createdAt: T0 });
+      await assert.rejects(runSettle(parsed(BOT_ID, "org_orphan"), "settle"), (e) => {
+        assert.equal(e.code, "provider-session-gone");
+        assert.match(e.message, new RegExp(`archive --bot ${BOT_ID} --thread org_orphan`));
+        return true;
+      });
+      assert.equal(getThread("org_orphan").state, "active");
+    });
+  });
 
   it("settle from the CLI: one backend call; the takeover stands until the watcher moves the thread (a final wake owed stays held)", async () => {
     org.calls.length = 0;

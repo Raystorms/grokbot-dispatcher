@@ -280,14 +280,19 @@ describe("launch", () => {
     });
   });
 
-  it("asks for approvals unless told to accept edits, adds Remote Control only when asked, never skips the prompts", async () => {
+  it("full access (the launch default) asks nothing; approval-required asks for everything; Remote Control only when asked", async () => {
     await inHome({}, async ({ worktree }) => {
       const strict = fakeCli();
       await launchSession(BOT, spec(worktree, { runtimeMode: "approval-required", remoteControl: true }), strict.deps);
       const args = strict.calls[0].args;
       assert.equal(args[args.indexOf("--permission-mode") + 1], "default");
       assert.ok(args.indexOf("--remote-control") < args.indexOf("--"));
-      await assert.rejects(launchSession(BOT, spec(worktree, { runtimeMode: "full-access" }), fakeCli().deps), /never runs with runtime mode "full-access"/);
+      const full = fakeCli();
+      await launchSession(BOT, spec(worktree, { runtimeMode: "full-access" }), full.deps);
+      const fullArgs = full.calls[0].args;
+      assert.equal(fullArgs[fullArgs.indexOf("--permission-mode") + 1], "bypassPermissions");
+      assert.equal(fullArgs.some((a) => /dangerously/.test(a)), false, "the documented permission mode, not the skip flag");
+      await assert.rejects(launchSession(BOT, spec(worktree, { runtimeMode: "yolo" }), fakeCli().deps), /has no runtime mode "yolo"/);
       await assert.rejects(launchSession(BOT, spec(worktree, { attachments: [{ name: "a.png" }] }), fakeCli().deps), (e) => e.code === "unsupported-capability");
     });
   });

@@ -1,0 +1,54 @@
+{
+  "instanceId": "antigravity",
+  "driver": "antigravity",
+  "displayName": "Antigravity",
+  "enabled": true,
+  "installed": true,
+  "status": "ready",
+  "supportedRuntimeModes": ["approval-required", "auto-accept-edits", "full-access"],
+  "models": [
+    {
+      "slug": "gemini-4-neon",
+      "name": "Gemini 4 Neon",
+      "isCustom": false,
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "label": "Thinking Level",
+            "type": "select",
+            "options": [
+              { "id": "low", "label": "Low" },
+              { "id": "medium", "label": "Medium" },
+              { "id": "high", "label": "High" },
+              { "id": "xhigh", "label": "Extra" }
+            ],
+            "currentValue": "high",
+            "role": "reasoning"
+          }
+        ]
+      }
+    },
+    {
+      "slug": "claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "isCustom": false,
+      "capabilities": {
+        "optionDescriptors": [
+          {
+            "id": "thought_level",
+            "label": "Thinking Level",
+            "type": "select",
+            "options": [
+              { "id": "low", "label": "Low" },
+              { "id": "medium", "label": "Medium" },
+              { "id": "high", "label": "High" }
+            ],
+            "currentValue": "high",
+            "role": "reasoning"
+          }
+        ]
+      }
+    }
+  ]
+}
