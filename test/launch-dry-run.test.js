@@ -13,6 +13,7 @@ import { setBotName } from "../lib/state/bots.js";
 import { claimKey, finishKey } from "../lib/state/command-keys.js";
 import { findProject } from "../lib/projects-match.js";
 import { resolveProject } from "../lib/backend/t3/client.js";
+import { checkSettleBlockers } from "../lib/backend/t3/settle-orphaned.js";
 import { launchThread } from "../lib/backend/codex/session-ops.js";
 import { buildLaunchKeySpec } from "../lib/cli/launch-check.js";
 import { run as next } from "../lib/cli/commands/next.js";
@@ -858,12 +859,17 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
     assert.equal(resolveProject({ projects }, "/app/").id, "p2");
   });
 
-  it("batch --dry-run recovers from parse errors without leaking input, validates live command args, and redacts secret-shaped unknown commands", async () => {
+  it("batch --dry-run recovers from parse errors without leaking input or heredoc bodies, validates live command args, and redacts secret-shaped unknown commands", async () => {
     const h = await setupHarness();
     try {
       const batchInput = [
         `["malformed json with sensitive prompt text"`,
+        `launch --title "unclosed --prompt <<END`,
+        `Private prompt text that must never appear`,
+        `END`,
         `settle`,
+        `interrupt`,
+        `project instance --instance example`,
         `threads`,
         `thread ${THREAD_ID}`,
         `project add`,
@@ -873,30 +879,63 @@ describe("review regression coverage (dry-run side effects, keys, git probes, co
       ].join("\n");
       const res = await cli(["batch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot"], h.env, batchInput);
       assert.equal(res.code, 1);
-      assert.equal(res.json.ran, 8, "all 8 steps checked even after malformed line 1");
+      assert.equal(res.json.ran, 11, "all 11 steps checked; malformed heredoc body was skipped");
       assert.equal(res.json.skipped, 0);
-      // Step 1: malformed line never leaks raw input in command or error
+      assert.equal(res.stdout.includes("Private prompt text"), false, "heredoc body never leaked into stdout");
       assert.equal(res.json.steps[0].command, "<malformed>");
-      assert.equal(res.json.steps[0].result.ok, false);
       assert.equal(res.json.steps[0].result.error.includes("sensitive prompt text"), false);
-      // Step 2: settle missing --thread
-      assert.equal(res.json.steps[1].result.ok, false);
-      assert.match(res.json.steps[1].result.error, /settle requires --bot <id> and --thread <id>/);
-      // Step 3 & 4: valid `threads` and `thread <id>` pass
-      assert.equal(res.json.steps[2].result.ok, true, JSON.stringify(res.json.steps[2]));
-      assert.equal(res.json.steps[3].result.ok, true, JSON.stringify(res.json.steps[3]));
-      // Step 5 & 6: invalid `project add` and `merge --path .` rejected by live validators
+      assert.equal(res.json.steps[1].command, "<malformed>");
+      assert.equal(res.json.steps[2].result.ok, false);
+      assert.match(res.json.steps[2].result.error, /settle requires/);
+      assert.equal(res.json.steps[3].result.ok, false);
+      assert.match(res.json.steps[3].result.error, /interrupt requires/);
       assert.equal(res.json.steps[4].result.ok, false);
-      assert.match(res.json.steps[4].result.error, /project add requires/);
-      assert.equal(res.json.steps[5].result.ok, false);
-      assert.match(res.json.steps[5].result.error, /merge requires/);
-      // Step 7: token-shaped unknown command redacted
-      assert.equal(res.json.steps[6].result.ok, false);
-      assert.equal(res.json.steps[6].result.error.includes(TOKEN), false, "token-shaped command redacted in error");
-      // Step 8: later launch step still validated
-      assert.equal(res.json.steps[7].result.ok, true, "later launch step still validated");
+      assert.match(res.json.steps[4].result.error, /project instance requires --project/);
+      assert.equal(res.json.steps[5].result.ok, true);
+      assert.equal(res.json.steps[6].result.ok, true);
+      assert.equal(res.json.steps[7].result.ok, false);
+      assert.match(res.json.steps[7].result.error, /project add requires/);
+      assert.equal(res.json.steps[8].result.ok, false);
+      assert.match(res.json.steps[8].result.error, /merge requires/);
+      assert.equal(res.json.steps[9].result.ok, false);
+      assert.equal(res.json.steps[9].result.error.includes(TOKEN), false, "token-shaped command redacted in error");
+      assert.equal(res.json.steps[10].result.ok, true, "later launch step still validated");
     } finally {
       h.cleanup();
     }
+  });
+
+  it("next --dry-run checks settle blockers before previewing a new-branch launch", async () => {
+    const liveApprovalProjection = {
+      providerSessions: [{ id: "ps_1" }],
+      runtimeRequests: [{ id: "req_1", kind: "approval", status: "pending", responseCapability: { type: "live", providerSessionId: "ps_1" } }],
+    };
+    assert.throws(() => checkSettleBlockers(liveApprovalProjection, THREAD_ID), /waiting on an approval \(req_1\)/);
+
+    const rec = { bot: BOT_ID, threadId: THREAD_ID, backend: "t3", projectId: PROJECT_UUID, instanceId: "antigravity", model: "claude-opus-5-5", worktreePath: "/Users/me/wt", branch: "feat-old", state: "active" };
+    const out = await next(
+      { values: { bot: BOT_ID, thread: THREAD_ID, title: "Next", prompt: "Go", branch: "feat-new" }, flags: { "dry-run": true }, lists: {} },
+      "next",
+      {
+        resolveThread: async () => ({
+          threadId: THREAD_ID,
+          worker: {
+            supports: (g) => g === "organize",
+            organize: {
+              settle: async (_id, opts) => {
+                assert.equal(opts?.dryRun, true);
+                return checkSettleBlockers(liveApprovalProjection, THREAD_ID);
+              },
+            },
+          },
+        }),
+        getThread: () => rec,
+        selectedBackend: "t3",
+        existsSync: () => true,
+        launch: async () => ({ ok: true, dryRun: true }),
+      },
+    );
+    assert.equal(out.ok, false);
+    assert.ok(out.problems.some((p) => p.check === "settle" && /waiting on an approval/.test(p.error)));
   });
 });
