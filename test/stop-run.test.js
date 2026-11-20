@@ -72,21 +72,34 @@ describe("stop on T3", () => {
     assert.equal(out.runId, undefined);
   });
 
-  it("an interrupt T3 refuses while the run still goes: still detaches, and reports the run as going with a pointer to interrupt", async () => {
+  it("an interrupt T3 refuses while the run still goes: detaches nothing (that would leave it to fail by itself) and points to interrupt", async () => {
     const { log, deps } = fakeT3({ projections: [runningThread], refuse: (c) => c.type === "run.interrupt" });
     const out = await stopThreadProviderSessions("tok", "th_1", deps);
-    assert.deepEqual(log.dispatched.map((c) => c.type), ["run.interrupt", "provider-session.detach", "provider-session.detach"]);
-    assert.equal(out.interrupted, false);
-    assert.equal(out.runActive, true);
-    assert.equal(out.runId, "r2");
+    assert.deepEqual(log.dispatched.map((c) => c.type), ["run.interrupt"]);
+    assert.deepEqual([out.interrupted, out.runActive, out.runId, out.detachedSessions], [false, true, "r2", 0]);
     assert.match(out.interruptError, /refused/);
-    assert.match(out.note, /grokbot-dispatcher interrupt --bot <id> --thread th_1/);
+    assert.match(out.note, /nothing was detached; end it with: grokbot-dispatcher interrupt --bot <id> --thread th_1/);
   });
 
-  it("an interrupt refused because the run ended meanwhile: says it ended, not that it still goes", async () => {
-    const { deps } = fakeT3({ projections: [runningThread, endedThread], refuse: (c) => c.type === "run.interrupt" });
+  it("an interrupt refused because the run ended meanwhile: says it ended, and detaches", async () => {
+    const { log, deps } = fakeT3({ projections: [runningThread, endedThread], refuse: (c) => c.type === "run.interrupt" });
     const out = await stopThreadProviderSessions("tok", "th_1", deps);
-    assert.deepEqual([out.interrupted, out.runEnded, out.runActive, out.note], [false, true, undefined, undefined]);
+    assert.deepEqual([out.interrupted, out.runEnded, out.runActive, out.note, out.detachedSessions], [false, true, undefined, undefined, 2]);
+    assert.deepEqual(log.dispatched.map((c) => c.type), ["run.interrupt", "provider-session.detach", "provider-session.detach"]);
+  });
+
+  it("an interrupt refused while a queued follow-up started meanwhile: that run is going, so nothing is detached", async () => {
+    const next = { runs: [...endedThread.runs, { id: "r3", status: "running" }], providerSessions: SESSIONS };
+    const { log, deps } = fakeT3({ projections: [runningThread, next], refuse: (c) => c.type === "run.interrupt" });
+    const out = await stopThreadProviderSessions("tok", "th_1", deps);
+    assert.deepEqual([out.runActive, out.runId, out.runEnded, out.detachedSessions], [true, "r3", undefined, 0]);
+    assert.deepEqual(log.dispatched.map((c) => c.type), ["run.interrupt"]);
+  });
+
+  it("holds a follow-up queued behind the stopped run, as interrupt does", async () => {
+    const { log, deps } = fakeT3({ projections: [runningThread] });
+    await stopThreadProviderSessions("tok", "th_1", deps);
+    assert.equal(log.dispatched[0].holdQueue, true);
   });
 
   it("a thread with no provider sessions keeps the interrupt's sequence", async () => {
@@ -98,6 +111,9 @@ describe("stop on T3", () => {
   it("a detach that fails after the interrupt landed says the run was ended all the same", async () => {
     const { deps } = fakeT3({ projections: [runningThread], refuse: (c) => c.type === "provider-session.detach" });
     await assert.rejects(stopThreadProviderSessions("tok", "th_1", deps), (e) => e.stopInterrupted === true);
+    // The interrupt's answer lost, but the run did end: the same.
+    const lost = fakeT3({ projections: [runningThread, endedThread], refuse: (c) => c.type === "run.interrupt" || c.type === "provider-session.detach" });
+    await assert.rejects(stopThreadProviderSessions("tok", "th_1", lost.deps), (e) => e.stopInterrupted === true);
     const idle = fakeT3({ projections: [endedThread], refuse: (c) => c.type === "provider-session.detach" });
     await assert.rejects(stopThreadProviderSessions("tok", "th_1", idle.deps), (e) => e.stopInterrupted === undefined);
   });
