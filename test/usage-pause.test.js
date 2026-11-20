@@ -9,8 +9,9 @@ import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 // The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
-import { COMPACT_WAIT_MS, lowUsage, PAUSE_AT_PLAIN_MAX, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt } from "../lib/usage/pause/policy.js";
-import { parseNotifyConfig } from "../lib/state/notify-config.js";
+import { COMPACT_WAIT_MS, DEFAULT_PAUSE_AT, lowUsage, PAUSE_AT_PLAIN_MAX, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt, usageRecovered } from "../lib/usage/pause/policy.js";
+import { parseNotifyConfig, setBotPauseAt } from "../lib/state/notify-config.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 import { createPauseController } from "../lib/usage/pause/controller.js";
 
@@ -63,18 +64,85 @@ describe("low-usage pause: settings and usage", () => {
     assert.equal(parsePauseAt("90 LEFT"), 90);
   });
 
-  it("uses the thread's own threshold, else the bot's default (any case), else none", () => {
-    const config = { pauseAt: { corebot: 25 } };
+  it("uses the thread's own threshold, else the bot's default (any case, incl. explicit null off), else dispatcher-wide default (10%, configurable)", () => {
+    const config = { pauseAt: { corebot: 25, quietbot: null } };
     assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: 10 }, config), 10);
-    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: null }, config), null, "off at launch beats the default");
+    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: null }, config), null, "off at launch beats bot and dispatcher default");
     assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, config), 25);
-    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config), null);
-    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, undefined), null);
+    assert.equal(resolvePauseAt({ bot: "QuietBot", threadId: "a" }, config), null, "notify pause-at --off beats dispatcher default");
+    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config), DEFAULT_PAUSE_AT, "defaults to 10% for every bot");
+    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, undefined), DEFAULT_PAUSE_AT);
+    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: 18 }), 18, "dispatcher-wide defaultPauseAt override");
+    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: null }), null, "dispatcher-wide defaultPauseAt off");
+    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: "off" }), null);
+
+    // Both `--pause-at off` and `--pause-at --off` parse cleanly.
+    assert.equal(parseArgv(["launch", "--pause-at", "--off"]).values["pause-at"], "off");
+    assert.equal(parsePauseAt(parseArgv(["launch", "--pause-at", "--off"]).values["pause-at"]), null);
   });
 
-  it("keeps only valid per-bot defaults from notify.json", () => {
-    const config = parseNotifyConfig(JSON.stringify({ bots: {}, pauseAt: { CoreBot: 20, Bad: 150, Text: "10" } }));
-    assert.deepEqual(config.pauseAt, { CoreBot: 20 });
+  it("keeps valid per-bot defaults and explicit null (off) from notify.json", () => {
+    const config = parseNotifyConfig(JSON.stringify({ bots: {}, pauseAt: { CoreBot: 20, OffBot: null, Bad: 150, Text: "10" } }));
+    assert.deepEqual(config.pauseAt, { CoreBot: 20, OffBot: null });
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-pause-cfg-"));
+    try {
+      const configFile = path.join(dir, "notify.json");
+      assert.equal(setBotPauseAt("CoreBot", null, { configFile }), null);
+      assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, { pauseAt: { CoreBot: null } }), null);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("judges only the usage windows that apply to the thread's model (Antigravity Gemini vs 3p)", () => {
+    const agUsage = {
+      at: new Date(START).toISOString(),
+      antigravity: {
+        antigravity: {
+          name: "Antigravity",
+          checkedAt: new Date(START).toISOString(),
+          minPercentLeft: 3,
+          windows: [
+            { id: "gemini-5h", label: "Gemini 5h", kind: "session", percentLeft: 45, resetsAt: "2026-10-27T14:00:00.000Z" },
+            { id: "gemini-weekly", label: "Gemini Weekly", kind: "weekly", percentLeft: 60, resetsAt: "2026-11-01T00:00:00.000Z" },
+            { id: "3p-5h", label: "3p 5h", kind: "session", percentLeft: 3, resetsAt: "2026-10-27T11:00:00.000Z" },
+            { id: "3p-weekly", label: "3p Weekly", kind: "weekly", percentLeft: 50, resetsAt: "2026-11-01T00:00:00.000Z" },
+          ],
+        },
+      },
+      self: { instanceId: "antigravity", provider: "antigravity" },
+    };
+    // Gemini model ignores low 3p-5h window (3%) and does NOT pause!
+    assert.equal(lowUsage(agUsage, 10, { instanceId: "antigravity", model: "gemini-4-neon" }), null);
+    assert.equal(usageRecovered(agUsage, 10, { instanceId: "antigravity", model: "gemini-4-neon" }), true);
+
+    // Claude/GPT model on Antigravity DOES pause on 3p-5h (3%) and resumes at 3p-5h's reset time.
+    const claudeLow = lowUsage(agUsage, 10, { instanceId: "antigravity", model: "claude-sonnet-5-5" });
+    assert.equal(claudeLow.percentLeft, 3);
+    assert.equal(claudeLow.resetAt, "2026-10-27T11:00:00.000Z");
+    assert.deepEqual(claudeLow.windows.map((w) => w.id), ["3p-5h"]);
+    assert.equal(usageRecovered(agUsage, 10, { instanceId: "antigravity", model: "claude-sonnet-5-5" }), false);
+
+    // Native Codex multi-snapshot prefixed window IDs (`<limit>:primary`, `<limit>:secondary`) still trigger pause & recovery.
+    const codexPrefixed = {
+      at: new Date(START).toISOString(),
+      codex: {
+        codex: {
+          name: "Codex",
+          checkedAt: new Date(START).toISOString(),
+          minPercentLeft: 4,
+          windows: [
+            { id: "codex_pro:primary", label: "5h", kind: "session", percentLeft: 4, resetsAt: "2026-10-27T12:00:00.000Z" },
+            { id: "codex_pro:secondary", label: "Weekly", kind: "weekly", percentLeft: 70, resetsAt: "2026-11-01T00:00:00.000Z" },
+          ],
+        },
+      },
+      self: { instanceId: "codex", provider: "codex" },
+    };
+    const codexLow = lowUsage(codexPrefixed, 10, { instanceId: "codex", model: "gpt-6.2-sol" });
+    assert.equal(codexLow.percentLeft, 4);
+    assert.equal(codexLow.windows[0].id, "codex_pro:primary");
+    assert.equal(usageRecovered(codexPrefixed, 10, { instanceId: "codex", model: "gpt-6.2-sol" }), false);
   });
 
   it("finds the thread's instance below the threshold, with the latest reset of the low windows", () => {

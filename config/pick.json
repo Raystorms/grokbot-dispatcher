@@ -1,0 +1,137 @@
+{
+  "floors": {
+    "default": 15,
+    "long": 20,
+    "short": 10
+  },
+  "tieWindowPercent": 7,
+  "difficulties": {
+    "5": [
+      {
+        "instance": "claudeAgent",
+        "model": "opus",
+        "effort": "xhigh",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly"
+      }
+    ],
+    "4": [
+      {
+        "instance": "claudeAgent",
+        "model": "opus",
+        "effort": "high",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "medium",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly"
+      }
+    ],
+    "3": [
+      {
+        "instance": "claudeAgent",
+        "model": "opus",
+        "effort": "medium",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "medium",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly"
+      },
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary"
+      }
+    ],
+    "2": [
+      {
+        "instance": "claudeAgent",
+        "model": "sonnet",
+        "effort": "high",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day"
+      },
+      {
+        "instance": "antigravity",
+        "model": "claude-sonnet-5-5",
+        "effort": "high",
+        "sessionWindowId": "3p-5h",
+        "weeklyWindowId": "3p-weekly"
+      },
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary"
+      }
+    ],
+    "1": [
+      {
+        "instance": "claudeAgent",
+        "model": "sonnet",
+        "effort": "high",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day"
+      },
+      {
+        "instance": "antigravity",
+        "model": "claude-sonnet-5-5",
+        "effort": "high",
+        "sessionWindowId": "3p-5h",
+        "weeklyWindowId": "3p-weekly"
+      },
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary"
+      }
+    ]
+  },
+  "roles": {
+    "review": [
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary",
+        "reviewMethod": "Codex review skill"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "medium",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly",
+        "reviewMethod": "explicit review prompt"
+      },
+      {
+        "instance": "claudeAgent",
+        "model": "opus",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day",
+        "reviewMethod": "/code-review"
+      }
+    ]
+  }
+}
