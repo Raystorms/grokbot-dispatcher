@@ -104,37 +104,35 @@ describe("the codex backend through the CLI", () => {
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  it("launch refuses full access and a launch without a worktree, before it starts anything", async () => {
+  it("launch refuses a launch without a worktree, an unknown model or runtime, before it starts anything", async () => {
     const base = ["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--title", "t", "--prompt", "p"];
-    const full = await cli([...base, "--worktree", "--worktree-path", wt, "--branch", "feat", "--runtime", "full-access", "--allow-full-access"], env);
-    assert.equal(full.json?.ok, false, full.out + full.err);
-    assert.match(full.json.error, /never runs a thread with full access/);
     const local = await cli([...base, "--local"], env);
     assert.equal(local.json?.ok, false);
     assert.match(local.json.error, /runs each thread in a worktree/);
     const badModel = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-nope", "--title", "t", "--prompt", "p", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
     assert.match(badModel.json.error, /Unknown Codex model "gpt-nope"/);
+    const badRuntime = await cli([...base, "--worktree", "--worktree-path", wt, "--branch", "feat", "--runtime", "yolo"], env);
+    assert.match(badRuntime.json.error, /Invalid --runtime "yolo"/);
     assert.equal(daemon.callsOf("thread/start").length, 0);
   });
 
-  it("launch starts a thread in the worktree on the user's daemon, with safe settings, and says how to open it", async () => {
+  it("launch starts a thread in the worktree on the user's daemon, with full access by default, and says how to open it", async () => {
     const out = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
     assert.equal(out.json?.ok, true, out.out + out.err);
     assert.equal(out.json.threadId, THREAD);
+    assert.equal(out.json.runtimeMode, "full-access");
     assert.equal(out.json.session.open, `cd ${wt} && codex resume --remote unix:// ${SESSION}`);
     assert.deepEqual([out.json.session.threadId, out.json.session.backend, out.json.session.sessionId], [THREAD, "codex", SESSION]);
     const [start] = daemon.callsOf("thread/start");
-    assert.deepEqual(start, { cwd: wt, model: "gpt-6-luna", approvalPolicy: "on-request", sandbox: "workspace-write", ephemeral: false });
+    // Full access: no sandbox and nothing asks.
+    assert.deepEqual(start, { cwd: wt, model: "gpt-6-luna", approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: false });
     assert.deepEqual(daemon.callsOf("thread/name/set"), [{ threadId: SESSION, name: "CoreBot · Fix tests" }]);
     const [turn] = daemon.callsOf("turn/start");
     assert.equal(turn.clientUserMessageId, promptDigest("Fix the failing test"));
     assert.deepEqual(turn.input, [{ type: "text", text: "Fix the failing test", text_elements: [] }]);
-    assert.equal(turn.approvalPolicy, "on-request");
-    assert.equal(turn.sandboxPolicy.type, "workspaceWrite");
-    assert.equal(turn.sandboxPolicy.networkAccess, false);
-    assert.deepEqual(turn.sandboxPolicy.writableRoots, [], "no git folder made writable");
+    assert.equal(turn.approvalPolicy, "never");
+    assert.deepEqual(turn.sandboxPolicy, { type: "dangerFullAccess" });
     assert.deepEqual([turn.model, turn.effort], ["gpt-6-luna", "low"]);
-    assert.doesNotMatch(JSON.stringify(daemon.calls), /danger|full-access|"never"/);
     await withHome(home, () => {
       const session = findSession(THREAD);
       assert.deepEqual([session.backend, session.sessionId, session.worktree, session.branch, session.open], ["codex", SESSION, wt, "feat", out.json.session.open]);
@@ -158,6 +156,8 @@ describe("the codex backend through the CLI", () => {
     const next = await cli(["send", "--bot", BOT, "--thread", THREAD, "--prompt", "Now the docs"], env);
     assert.equal(next.json?.landed, "started", next.out);
     assert.equal(daemon.callsOf("turn/start").at(-1).clientUserMessageId, promptDigest("Now the docs"));
+    // A later turn keeps the thread's full access.
+    assert.deepEqual([daemon.callsOf("turn/start").at(-1).approvalPolicy, daemon.callsOf("turn/start").at(-1).sandboxPolicy], ["never", { type: "dangerFullAccess" }]);
     await withHome(home, () => assert.ok(readSentLog(BOT).threads[THREAD].messages.includes(`${promptDigest("Fix the failing test")}#2`)));
   });
 

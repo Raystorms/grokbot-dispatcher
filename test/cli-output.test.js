@@ -85,6 +85,7 @@ describe("failure codes", () => {
       "pr-not-open",
       "prompt-empty",
       "prompt-not-utf8",
+      "provider-session-gone",
       "session-archived",
       "session-busy",
       "session-in-use",

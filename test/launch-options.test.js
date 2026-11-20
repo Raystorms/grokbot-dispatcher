@@ -102,6 +102,22 @@ describe("launch options: what the backend needs", () => {
       assert.deepEqual(logged.threads.map((t) => t.threadId), ["th_1"]);
       assert.equal(logged.threads[0].instanceId, undefined);
       assert.ok(JSON.stringify(logged.sent).includes("msg_1"), "its first message is the bot's");
+      // Full access unless the bot narrows it; the old --allow-full-access is still taken and changes nothing.
+      assert.equal(launched[1].runtimeMode, "full-access");
+      assert.equal(out.runtimeMode, "full-access");
+      for (const [extra, flags, want] of [
+        [{ runtime: "approval-required" }, {}, "approval-required"],
+        [{ runtime: "full-access" }, {}, "full-access"],
+        [{}, { "allow-full-access": true }, "full-access"],
+      ]) {
+        calls.length = 0;
+        const again = await withHome(home, () => {
+          process.env[BACKEND_ENV] = "plain";
+          return launch({ values: { ...values, ...extra }, flags, lists: {} });
+        });
+        assert.equal(calls.find((c) => c[0] === "launch")[1].runtimeMode, want, JSON.stringify([extra, flags]));
+        assert.equal(again.runtimeMode, want);
+      }
     } finally {
       unregister();
       rmSync(home, { recursive: true, force: true });
