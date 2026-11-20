@@ -107,7 +107,9 @@ describe("deliberate waits: when a wait's description says it ends (waits.js wor
     // Unit words after a sleep, and prose next to a shell sleep, each counted once.
     assert.equal(workWaitUntilMs("Sleep 30 minutes before retrying", base), base + 30 * MIN);
     assert.equal(workWaitUntilMs("sleep 2 hours", base), base + 120 * MIN);
-    assert.equal(workWaitUntilMs("sleep 5 && wait 30 minutes", base), base + 30 * MIN + 5000);
+    // Prose says how long the wait is, often of the same sleep: the longer counts, not the sum.
+    assert.equal(workWaitUntilMs("sleep 5 && wait 30 minutes", base), base + 30 * MIN);
+    assert.equal(workWaitUntilMs("sleep 1800 # wait 30 minutes for CI", base), base + 30 * MIN);
   });
 
   it("reads the time it waits for: a clock time (next one after the turn's end), an ISO time, a Unix time", () => {
@@ -121,7 +123,10 @@ describe("deliberate waits: when a wait's description says it ends (waits.js wor
   });
 
   it("names no wait: work that isn't a wait, a time far away, or nothing usable", () => {
-    for (const d of ["Run full test suite", "Codex review", "npm test -- --timeout 3000", "", null, "Fetch logs since 2026-10-20T08:00:00Z"]) {
+    // A time stamp is no wait ("started at 14:02"), nor a clock time whose next occurrence is most of a day away.
+    const earlier = new Date(base - 28 * MIN);
+    const stamp = `${String(earlier.getHours()).padStart(2, "0")}:${String(earlier.getMinutes()).padStart(2, "0")}`;
+    for (const d of ["Run full test suite", "Codex review", "npm test -- --timeout 3000", "", null, "Fetch logs since 2026-10-20T08:00:00Z", `Waiting on CI run started at ${stamp}`, `Wait until ${stamp}`]) {
       assert.ok(Number.isNaN(workWaitUntilMs(d, base)), String(d));
     }
     // A time days away is no wait this turn is in; a duration that long counts as the cap.

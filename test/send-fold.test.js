@@ -59,6 +59,11 @@ describe("send --fold: what it folds into (foldTarget)", () => {
     assert.equal(foldTarget(steering({ message: { notification: { kind: "monitor" } } }), mine), null, "T3's own notification");
     assert.equal(foldTarget(steering({ message: { context: { guest: { name: "x" } } } }), mine), null, "a guest's message");
     assert.equal(foldTarget(steering({ run: { queueHeld: true } }), mine), null, "a held queue won't start");
+    // Never an earlier queued run: the follow-up would run ahead of what was queued after it.
+    const twoQueued = steering();
+    twoQueued.runs.push({ id: "r4", status: "queued", userMessageId: "m4", queueHeld: true });
+    twoQueued.messages.push({ id: "m4", role: "user", text: "Then tag a release." });
+    assert.equal(foldTarget(twoQueued, (id) => mine(id) || id === "m4"), null);
     assert.equal(foldTarget({ runs: [{ id: "r1", status: "running", userMessageId: "m1" }], messages: [{ id: "m1", text: "x" }] }, () => true), null, "nothing queued");
   });
 });

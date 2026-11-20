@@ -145,6 +145,30 @@ describe("worktree stall detection", () => {
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
   });
 
+  it("what runs after a sleep is checked once the sleep is over (sleep 3600 && ./deploy.sh): a hang there still wakes", async () => {
+    let checks = 0;
+    // 35 minutes into the sleep, then the deploy that follows it hangs.
+    const worktreeSignals = async () => {
+      checks++;
+      return checks === 1
+        ? { dirty: true, processes: [{ pid: 43, elapsedSec: 35 * 60, comm: "bash", cmd: "bash -c sleep 3600 && ./deploy.sh" }] }
+        : { dirty: true, processes: [{ pid: 44, elapsedSec: 40 * 60, comm: "deploy.sh", cmd: "./deploy.sh" }] };
+    };
+    const { core, posts, state, tick } = setup({ worktreeSignals });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    await tick(10 * MIN + 100);
+    await flush();
+    assert.equal(checks, 1);
+    assert.equal(state.worktreeStalls?.a, undefined, "not decided while the sleep runs");
+    await tick(40 * MIN);
+    await core.evaluate();
+    await flush();
+    assert.equal(checks, 2);
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed", STALLED_STATUS]);
+  });
+
   it("a thread in a low-usage pause: the worktree is checked only once its resume plus the window has passed", async () => {
     let checks = 0;
     const worktreeSignals = async () => {

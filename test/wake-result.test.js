@@ -404,5 +404,10 @@ describe("folded ends carry their own message (lib/wake/result.js foldedMessage,
     assert.equal(wakeHints(cut).readReason, READ_REASONS.folded);
     const missing = { ...whole, foldedEnds: [{ status: "completed", runId: "r1", at: null }] };
     assert.equal(wakeHints(missing).readReason, READ_REASONS.folded);
+    // A failed or stopped run's last message is often a progress note that doesn't say why it ended: still a read.
+    for (const status of ["failed", "interrupted"]) {
+      const ended = { ...whole, foldedEnds: [{ status, runId: "r1", at: null, lastMessage: { text: "Running the tests now…", truncated: false } }] };
+      assert.equal(wakeHints(ended).readReason, READ_REASONS.folded, status);
+    }
   });
 });

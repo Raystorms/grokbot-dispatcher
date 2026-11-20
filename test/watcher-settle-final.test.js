@@ -268,13 +268,17 @@ describe("ends folded for a settled thread are sent, not dropped", () => {
       },
     };
     const s = setup({ state, now: "2026-11-17T20:06:00.000Z" });
-    await s.snapshot(completed("th_a", 3, "2026-11-17T20:03:00.000Z", "2026-11-17T20:04:00.000Z", { settledAt: "2026-11-17T20:05:30.000Z" }));
+    // The latest run still has a delegated task out: none of that is the earlier run's.
+    const task = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "Codex review" };
+    await s.snapshot(completed("th_a", 3, "2026-11-17T20:03:00.000Z", "2026-11-17T20:04:00.000Z", { settledAt: "2026-11-17T20:05:30.000Z", pendingBackgroundTasks: [task] }));
     await s.show("2026-11-17T20:06:01.000Z");
     assert.deepEqual(
       s.posts.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => e.runId)]),
       [["failed", true, [run("th_a", 1)]]],
     );
     assert.equal(s.posts[0].earlierEnd, true, "about an earlier run than the latest, and says so");
+    assert.equal(s.posts[0].pendingTasks, undefined, "the latest run's pending work isn't this end's");
+    assert.equal(s.posts[0].pendingWork, undefined);
     assert.ok(s.settled.threads.th_a, "moved once they went out");
     await s.show("2026-11-17T20:10:00.000Z");
     assert.equal(s.posts.length, 1, "once");
