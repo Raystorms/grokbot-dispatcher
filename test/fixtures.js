@@ -59,3 +59,8 @@ export const OPENBOT_SECRET = "whsec_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq
 export const OTHER_OPENBOT_SECRET = "whsec_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopr";
 /** A fake OpenBot routine URL: the path stands for the route. */
 export const OPENBOT_URL = "https://openbot.example.com/hooks/routine_fake_route";
+
+/** Fake Grok Bot webhook URLs and key (never real). */
+export const GROKBOT_WEBHOOK_URL = "https://example.com/hook";
+export const OTHER_GROKBOT_WEBHOOK_URL = "https://example.com/hook2";
+export const GROKBOT_WEBHOOK_KEY = "fake-webhook-key";
