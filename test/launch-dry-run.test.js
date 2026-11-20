@@ -10,6 +10,11 @@ import { cliEnv } from "./cli-env.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { setBotName } from "../lib/state/bots.js";
+import { claimKey, finishKey } from "../lib/state/command-keys.js";
+import { findProject } from "../lib/projects-match.js";
+import { resolveProject } from "../lib/backend/t3/client.js";
+import { launchThread } from "../lib/backend/codex/session-ops.js";
+import { buildLaunchKeySpec } from "../lib/cli/launch-check.js";
 import { run as next } from "../lib/cli/commands/next.js";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
@@ -103,7 +108,7 @@ async function setupHarness({ threads = [], defaultRuntimeMode = "full-access" }
     server.close();
     rmSync(root, { recursive: true, force: true });
   };
-  return { root, repo, wt, home, dataDir, env, seen, cleanup };
+  return { root, repo, wt, home, dataDir, env, seen, shell, cleanup };
 }
 
 describe("launch --dry-run and multi-problem validation", () => {
@@ -550,8 +555,315 @@ describe("claude backend launch --dry-run", () => {
       assert.equal(ok.json.dryRun, true);
       assert.equal(ok.json.backend, "claude");
       assert.equal(ok.json.workspaceStrategy.type, "local");
+
+      // Finding 10: independent checks (refuseAttachments) still run even when --runtime is invalid
+      const img = path.join(home, "shot.png");
+      writeFileSync(img, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const multi = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--model", "sonnet", "--runtime", "bogus", "--attach", img,
+        "--title", "Check", "--prompt", "Inspect.",
+        "--local", "--project", home,
+      ], env);
+      assert.equal(multi.code, 1);
+      assert.equal(multi.json.dryRun, true);
+      assert.ok(multi.json.problems.some((p) => p.check === "runtime"), "reports invalid runtime");
+      assert.ok(multi.json.problems.some((p) => p.check === "attachments"), "still reports Claude refusing attachments");
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review regression coverage (dry-run side effects, keys, git probes, codex, batch)", () => {
+  it("T3 dry-run never renews credentials or writes token state on 401", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "gd-auth-dry-"));
+    const seen = [];
+    const server = createServer((req, res) => {
+      seen.push({ method: req.method, url: req.url });
+      res.statusCode = 401;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ message: "expired" }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const home = path.join(root, "home");
+      const t3Userdata = path.join(home, ".t3", "userdata");
+      const t3Caches = path.join(home, ".t3", "caches");
+      const dataDir = path.join(home, ".grokbot-dispatcher");
+      for (const d of [t3Userdata, t3Caches, dataDir]) mkdirSync(d, { recursive: true });
+      writeFileSync(path.join(t3Userdata, "server-runtime.json"), JSON.stringify({ port: server.address().port }));
+      writeFileSync(path.join(t3Userdata, "model-manifest.json"), JSON.stringify({ manifest: { providers: {} } }));
+      writeFileSync(path.join(t3Caches, "antigravity.json"), JSON.stringify(antigravityCache));
+      const tokenPath = path.join(dataDir, "t3-shared.token");
+      writeFileSync(tokenPath, `${TOKEN}\n`);
+
+      const res = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "Auth check", "--prompt", "Go", "--local",
+      ], cliEnv(home));
+      assert.equal(res.code, 1);
+      assert.equal(res.json.dryRun, true);
+      assert.ok(res.json.problems.some((p) => p.code === "auth-required"), JSON.stringify(res.json));
+      assert.equal(readFileSync(tokenPath, "utf8"), `${TOKEN}\n`, "token file untouched");
+      assert.equal(seen.filter((r) => r.method !== "GET").length, 0, "no renewal POST/mint request sent");
+    } finally {
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("Codex dry-run never starts the app-server daemon when stopped and accepts HTTPS image URLs", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "gd-codex-dry-"));
+    try {
+      const home = path.join(root, "home");
+      mkdirSync(home, { recursive: true });
+      const marker = path.join(root, "daemon-started.flag");
+      const fakeBin = path.join(root, "fake-codex.mjs");
+      writeFileSync(fakeBin, `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "started");\nprocess.exit(1);\n`, { mode: 0o755 });
+      const env = cliEnv(home, {
+        GROKBOT_DISPATCHER_BACKEND: "codex",
+        CODEX_HOME: path.join(root, "codex-home"),
+        GROKBOT_DISPATCHER_CODEX_BIN: fakeBin,
+      });
+      const res = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--model", "gpt-5.4", "--title", "Check", "--prompt", "Go", "--local",
+      ], env);
+      assert.equal(res.code, 1);
+      assert.equal(res.json.dryRun, true);
+      assert.ok(res.json.problems.some((p) => p.check === "model" && p.code === "codex-unreachable"), JSON.stringify(res.json));
+      assert.equal(existsSync(marker), false, "codex daemon start was never invoked");
+
+      // Unit-level Codex dry-run accepts valid HTTPS image URL (path: null) and rejects non-image URL
+      const okUrl = await launchThread(
+        { bot: BOT_ID },
+        {
+          title: "CoreBot · Img",
+          modelSelection: { model: "gpt-5.4" },
+          workspace: { type: "worktree", path: root, branch: "feat/img" },
+          prompt: "See image",
+          attachments: [{ type: "image", name: "shot.png", path: null, source: "https://example.com/shot.png" }],
+          dryRun: true,
+        },
+      );
+      assert.equal(okUrl.dryRun, true);
+      await assert.rejects(
+        () =>
+          launchThread(
+            { bot: BOT_ID },
+            {
+              title: "CoreBot · Doc",
+              modelSelection: { model: "gpt-5.4" },
+              workspace: { type: "worktree", path: root, branch: "feat/doc" },
+              prompt: "See pdf",
+              attachments: [{ type: "file", name: "spec.pdf", path: null, source: "https://example.com/spec.pdf" }],
+              dryRun: true,
+            },
+          ),
+        /attaches images only/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keyed launch --dry-run reports replay, key conflict, and in-flight key without mutating command-keys.json", async () => {
+    const h = await setupHarness();
+    try {
+      const keyFile = path.join(h.dataDir, "command-keys.json");
+      const values = {
+        bot: BOT_ID,
+        "bot-name": "CoreBot",
+        project: "myapp",
+        instance: "antigravity",
+        model: "claude-opus-5-5",
+        title: "Keyed task",
+        prompt: "Do it.",
+      };
+      const flags = { local: true };
+      const parsed = { promptText: "Do it.", runtimeMode: null, pauseAt: undefined, group: null, pr: null };
+      const { intent, digest } = buildLaunchKeySpec({ values, flags, parsed, attachmentsSum: [] });
+      claimKey({ bot: BOT_ID, key: "k-done", command: "launch", digest, intent }, { file: keyFile });
+      finishKey(BOT_ID, "k-done", { ok: true, threadId: THREAD_ID }, { file: keyFile });
+      claimKey({ bot: BOT_ID, key: "k-run", command: "launch", digest, intent }, { file: keyFile });
+      const before = readFileSync(keyFile, "utf8");
+
+      const base = [
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "Keyed task", "--prompt", "Do it.", "--local",
+      ];
+      // 1. Replay
+      const replay = await cli([...base, "--key", "k-done"], h.env);
+      assert.equal(replay.code, 0, replay.stdout);
+      assert.equal(replay.json.wouldReplay, true);
+      assert.equal(replay.json.replay.threadId, THREAD_ID);
+
+      // 2. Conflict (different title with same key)
+      const conflict = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "Different title", "--prompt", "Do it.", "--local", "--key", "k-done",
+      ], h.env);
+      assert.equal(conflict.code, 1);
+      assert.ok(conflict.json.problems.some((p) => p.check === "key" && p.code === "command-key-reused"));
+
+      // 3. In-flight
+      const running = await cli([...base, "--key", "k-run"], h.env);
+      assert.equal(running.code, 1);
+      assert.ok(running.json.problems.some((p) => p.check === "key" && p.code === "command-key-running"));
+
+      assert.equal(readFileSync(keyFile, "utf8"), before, "command-keys.json untouched by dry-run");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("probes fresh origin branches, catches unfetched ancestry for existing branches, validates PR base & branch names", async () => {
+    const h = await setupHarness();
+    try {
+      // Push a fresh branch and a PR ref directly from a second clone so `h.repo` hasn't fetched them
+      const other = path.join(h.root, "other");
+      git(h.root, "clone", "-q", path.join(h.root, "origin.git"), other);
+      for (const [k, v] of [["user.name", "Alex"], ["user.email", "alex@example.com"], ["commit.gpgsign", "false"]]) {
+        git(other, "config", k, v);
+      }
+      git(other, "checkout", "-qb", "fresh-remote");
+      writeFileSync(path.join(other, "fresh.txt"), "hi\n");
+      git(other, "add", ".");
+      git(other, "commit", "-qm", "fresh");
+      git(other, "push", "-q", "origin", "fresh-remote");
+      const freshSha = git(other, "rev-parse", "HEAD").trim();
+
+      // Push an unfetched commit to PR #7
+      git(other, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+
+      // Advance `main` on origin without fetching in `h.repo`
+      git(other, "checkout", "-q", "main");
+      writeFileSync(path.join(other, "ahead.txt"), "v2\n");
+      git(other, "add", ".");
+      git(other, "commit", "-qm", "advance main");
+      git(other, "push", "-q", "origin", "main");
+
+      // 1. Fresh remote branch works as --base origin/fresh-remote without fetching!
+      const freshBase = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "From fresh", "--prompt", "Go",
+        "--worktree", "--repo-path", h.repo, "--branch", "feat/from-fresh", "--base", "origin/fresh-remote",
+      ], h.env);
+      assert.equal(freshBase.code, 0, freshBase.stdout + freshBase.stderr);
+      assert.equal(freshBase.json.worktree.baseSha, freshSha);
+
+      // 2. Existing local branch (`main` or `feature/existing`) against unfetched origin/main or unfetched PR #7 fails with dry-run-ancestry-unverified
+      const unfetchedPr = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "PR check", "--prompt", "Go",
+        "--worktree", "--repo-path", h.repo, "--branch", "feature/existing", "--pr", "7",
+      ], h.env);
+      assert.equal(unfetchedPr.code, 1);
+      assert.ok(unfetchedPr.json.problems.some((p) => p.code === "dry-run-ancestry-unverified"), JSON.stringify(unfetchedPr.json));
+
+      // 3. After fetching PR #7 locally, divergent existing branch is caught against PR #7 as explicit base
+      git(h.repo, "fetch", "-q", "origin", "refs/pull/7/head");
+      // Make feature/existing diverge from PR #7
+      writeFileSync(path.join(h.wt, "diverge.txt"), "div\n");
+      git(h.wt, "add", ".");
+      git(h.wt, "commit", "-qm", "diverge");
+      const fetchedPr = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+        "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "PR check", "--prompt", "Go",
+        "--worktree", "--repo-path", h.repo, "--branch", "feature/existing", "--pr", "7",
+      ], h.env);
+      assert.equal(fetchedPr.code, 1);
+      assert.ok(fetchedPr.json.problems.some((p) => p.code === "worktree-not-fast-forward" || p.code === "worktree-branch-checked-out"), JSON.stringify(fetchedPr.json));
+
+      // 4. Invalid branch name (`bad..name`) fails in both --local and --worktree dry-run
+      for (const ws of [["--local"], ["--worktree", "--repo-path", h.repo]]) {
+        const badBr = await cli([
+          "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+          "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+          "--title", "Bad br", "--prompt", "Go", ...ws, "--branch", "bad..name",
+        ], h.env);
+        assert.equal(badBr.code, 1);
+        assert.ok(badBr.json.problems.some((p) => p.check === "branch" && p.code === "invalid-branch"), JSON.stringify(badBr.json));
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("next --dry-run models prospective settle so a reusable bot worktree is planned for reuse", async () => {
+    const h = await setupHarness();
+    try {
+      // Create a bot-named worktree `<repo>-wt-b0700001-1` held by an idle, unsettled thread
+      const botWt = path.join(h.root, `myapp-wt-${BOT_ID.slice(0, 8)}-1`);
+      git(h.repo, "worktree", "add", "-q", "-b", "feature/bot-done", botWt, "origin/main");
+      h.shell.threads.push({ id: THREAD_ID, title: "CoreBot · Done", projectId: PROJECT_UUID, status: "idle", worktreePath: botWt });
+      setBotName(BOT_ID, "CoreBot", { botsFile: path.join(h.dataDir, "bots.json") });
+      upsertThread(
+        {
+          bot: BOT_ID,
+          threadId: THREAD_ID,
+          backend: "t3",
+          projectId: PROJECT_UUID,
+          instanceId: "antigravity",
+          model: "claude-opus-5-5",
+          worktreePath: botWt,
+          branch: "feature/bot-done",
+          title: "CoreBot · Done",
+          createdAt: "2026-10-01T00:00:00Z",
+        },
+        { dir: h.dataDir },
+      );
+      const res = await cli([
+        "next", "--dry-run", "--bot", BOT_ID, "--thread", THREAD_ID,
+        "--title", "Reuse it", "--prompt", "Go", "--branch", "feature/next-reuse",
+      ], h.env);
+      assert.equal(res.code, 0, res.stdout + res.stderr);
+      assert.equal(res.json.worktree.action, "reuse");
+      assert.equal(res.json.worktree.reused, true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("project resolution prefers exact workspace match over earlier suffix and normalizes trailing slashes", () => {
+    const projects = [
+      { id: "p1", title: "team-app", workspaceRoot: "/repos/team/app" },
+      { id: "p2", title: "root-app", workspaceRoot: "/app" },
+    ];
+    assert.equal(findProject(projects, "/app")?.id, "p2");
+    assert.equal(findProject(projects, "/app/")?.id, "p2");
+    assert.equal(resolveProject({ projects }, "/app").id, "p2");
+    assert.equal(resolveProject({ projects }, "/app/").id, "p2");
+  });
+
+  it("batch --dry-run recovers from parse errors, validates non-launch step args, and redacts secret-shaped unknown commands", async () => {
+    const h = await setupHarness();
+    try {
+      const batchInput = [
+        `["malformed json`,
+        `settle`,
+        `${TOKEN} --flag`,
+        `launch --project myapp --instance antigravity --model gemini-4-neon --title "After" --prompt "Still checked" --local`,
+      ].join("\n");
+      const res = await cli(["batch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot"], h.env, batchInput);
+      assert.equal(res.code, 1);
+      assert.equal(res.json.ran, 4, "all 4 steps checked even after malformed line 1");
+      assert.equal(res.json.skipped, 0);
+      assert.equal(res.json.steps[0].result.ok, false);
+      assert.equal(res.json.steps[1].result.ok, false);
+      assert.match(res.json.steps[1].result.error, /settle requires --bot <id> and --thread <id>/);
+      assert.equal(res.json.steps[2].result.ok, false);
+      assert.equal(res.json.steps[2].result.error.includes(TOKEN), false, "token-shaped command redacted in error");
+      assert.equal(res.json.steps[3].result.ok, true, "later launch step still validated");
+    } finally {
+      h.cleanup();
     }
   });
 });
