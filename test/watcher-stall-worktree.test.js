@@ -161,6 +161,8 @@ describe("worktree stall detection", () => {
     await tick(10 * MIN + 100);
     await flush();
     assert.equal(checks, 1);
+    // A direct state read: whether the run was decided is only kept there (a decided run is never checked again, also
+    // after a restart), and that is the bug this guards against.
     assert.equal(state.worktreeStalls?.a, undefined, "not decided while the sleep runs");
     await tick(40 * MIN);
     await core.evaluate();

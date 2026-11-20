@@ -194,3 +194,12 @@ describe("send --fold with --key", () => {
       await assert.rejects(fold(), (e) => e.code === "command-key-unfinished");
     }));
 });
+
+describe("send --fold and its --key", () => {
+  it("is part of what the key stands for: a retry that adds --fold is another command (command-key-reused)", () =>
+    inHome(async () => {
+      const once = (flags) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Same text", key: "k-fold" }, flags, lists: {} });
+      await once({});
+      await assert.rejects(once({ fold: true }), (e) => e.code === "command-key-reused");
+    }));
+});

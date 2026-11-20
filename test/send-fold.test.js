@@ -59,6 +59,7 @@ describe("send --fold: what it folds into (foldTarget)", () => {
     assert.equal(foldTarget(steering({ message: { notification: { kind: "monitor" } } }), mine), null, "T3's own notification");
     assert.equal(foldTarget(steering({ message: { context: { guest: { name: "x" } } } }), mine), null, "a guest's message");
     assert.equal(foldTarget(steering({ run: { queueHeld: true } }), mine), null, "a held queue won't start");
+    assert.equal(foldTarget(steering({ message: { truncated: true } }), mine), null, "a text shown cut would lose its end");
     // Never an earlier queued run: the follow-up would run ahead of what was queued after it.
     const twoQueued = steering();
     twoQueued.runs.push({ id: "r4", status: "queued", userMessageId: "m4", queueHeld: true });
@@ -87,6 +88,8 @@ describe("send --fold: sendThreadFollowUp", () => {
     assert.equal(log.dispatched[0].type, "message.dispatch");
     assert.equal(log.dispatched[0].dispatchMode.type, "steer_active");
     assert.equal(out.foldedInto, undefined);
+    assert.equal(out.foldRefused, undefined);
+    assert.equal(log.rpc.filter((t) => t === "orchestration.getThreadProjection").length, 1, "nothing tried: the thread is read once");
   });
 
   it("T3 refuses the edit (the run started meanwhile): sent as usual against the thread as it is now", async () => {
@@ -96,6 +99,7 @@ describe("send --fold: sendThreadFollowUp", () => {
     assert.deepEqual(log.dispatched.map((d) => d.type), ["queued-run.edit", "message.dispatch"]);
     assert.deepEqual(log.dispatched[1].dispatchMode, { type: "steer_active", targetRunId: "r3" });
     assert.equal(out.foldedInto, undefined);
+    assert.match(out.foldRefused, /is not queued/, "says why it wasn't folded");
   });
 
   it("without --fold, or with attachments, a queued message is left alone", async () => {

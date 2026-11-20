@@ -104,16 +104,18 @@ describe("batch run", () => {
   });
 
   it("a step without --bot takes the batch's (and its --any-thread); a step's own --bot wins; never into a listing", async () => {
-    const { runCommand, ran } = fakeRun({ send: { ok: true, landed: "started" }, settle: { ok: true }, store: { ok: true }, threads: { ok: true }, sessions: { ok: true } });
-    const input = "send --thread th_1 --prompt hi\nsettle --bot other --thread th_2\nstore\nthreads\nsessions\n";
+    const { runCommand, ran } = fakeRun({ send: { ok: true, landed: "started" }, settle: { ok: true }, store: { ok: true }, threads: { ok: true }, sessions: { ok: true }, "keep-open": { ok: true } });
+    const input = "send --thread th_1 --prompt hi\nsettle --bot other --thread th_2\nstore\nthreads\nsessions\nkeep-open --thread th_1\n";
     const out = await run({ values: { bot: "b" }, flags: { "any-thread": true } }, "batch", { input, runCommand });
     assert.equal(out.ok, true, "the send no longer fails with \"send requires --bot\"");
     assert.deepEqual(ran.map((r) => [r.cmd, r.values.bot, r.flags["any-thread"] ?? false]), [
       ["send", "b", true],
       ["settle", "other", true],
-      ["store", undefined, true],
-      ["threads", undefined, true],
-      ["sessions", undefined, true],
+      ["store", undefined, false],
+      ["threads", undefined, false],
+      ["sessions", undefined, false],
+      // keep-open refuses --any-thread: a batch's never reaches it.
+      ["keep-open", "b", false],
     ]);
     // Without a batch --bot nothing is added: the step is checked as if run alone.
     const bare = fakeRun({ send: { ok: true } });
