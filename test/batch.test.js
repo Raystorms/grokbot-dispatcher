@@ -103,6 +103,27 @@ describe("batch run", () => {
     ]);
   });
 
+  it("a step without --bot takes the batch's (and its --any-thread); a step's own --bot wins; never into a listing", async () => {
+    const { runCommand, ran } = fakeRun({ send: { ok: true, landed: "started" }, settle: { ok: true }, store: { ok: true }, threads: { ok: true }, sessions: { ok: true }, "keep-open": { ok: true } });
+    const input = "send --thread th_1 --prompt hi\nsettle --bot other --thread th_2\nstore\nthreads\nsessions\nkeep-open --thread th_1\n";
+    const out = await run({ values: { bot: "b" }, flags: { "any-thread": true } }, "batch", { input, runCommand });
+    assert.equal(out.ok, true, "the send no longer fails with \"send requires --bot\"");
+    assert.deepEqual(ran.map((r) => [r.cmd, r.values.bot, r.flags["any-thread"] ?? false]), [
+      ["send", "b", true],
+      ["settle", "other", true],
+      ["store", undefined, false],
+      ["threads", undefined, false],
+      ["sessions", undefined, false],
+      // keep-open refuses --any-thread: a batch's never reaches it.
+      ["keep-open", "b", false],
+    ]);
+    // Without a batch --bot nothing is added: the step is checked as if run alone.
+    const bare = fakeRun({ send: { ok: true } });
+    await run({ values: {}, flags: {} }, "batch", { input: "send --thread th_1 --prompt hi\n", runCommand: bare.runCommand });
+    assert.equal(bare.ran[0].values.bot, undefined);
+    assert.equal(bare.ran[0].flags["any-thread"], undefined);
+  });
+
   it("loads every step's command before the first step runs (a step may replace the install's files)", async () => {
     const order = [];
     const out = await run({ values: {}, flags: {} }, "batch", {
@@ -221,6 +242,16 @@ describe("batch from the CLI", () => {
     assert.deepEqual(r.json.steps.map((s) => [s.command, s.result.ok]), [["store", true], ["threads", false]]);
     assert.equal(r.json.steps[1].result.code, "bot-id-invalid");
     assert.equal(r.json.skipped, 1);
+  });
+
+  it("batch --bot reaches each step through the CLI: a send step needs no --bot of its own", () => {
+    const r = cli(["batch", "--bot", BOT_ID], "send --thread th_1 --prompt hi\n");
+    // Past the --bot check: in this empty home it stops at the missing T3 key, not at "send requires --bot".
+    assert.doesNotMatch(r.json.steps[0].result.error, /requires --bot/);
+    assert.match(r.json.steps[0].result.error, /No T3 API key/);
+    // An invalid batch --bot is refused before any step runs, as for any command.
+    const bad = cli(["batch", "--bot", "CoreBot"], "threads\n");
+    assert.equal(bad.json.code, "bot-id-invalid");
   });
 
   it("reads --file, and exits 0 when every step passed", () => {

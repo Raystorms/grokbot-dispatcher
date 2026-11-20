@@ -110,7 +110,10 @@ describe("background jobs: the completed wake waits for them", () => {
     await core.evaluate();
     await flush();
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
-    assert.deepEqual(posts[0].foldedEnds, [{ status: "completed", runId: RUN, at: T_DONE }]);
+    // It carries the held turn's own last message, so the bot needn't read the thread for it.
+    assert.deepEqual(posts[0].foldedEnds, [
+      { status: "completed", runId: RUN, at: T_DONE, lastMessage: { text: "Started the replay; it takes about an hour.", truncated: false, chars: 43, at: T_DONE } },
+    ]);
   });
 
   it("is not held without a worktree, nor for a failed turn", async () => {

@@ -133,6 +133,69 @@ describe("worktree stall detection", () => {
     assert.equal(log.pid, 42);
   });
 
+  it("a timed sleep whose end is still ahead is no hang: no stalled wake for it (lib/watcher/core/waits.js)", async () => {
+    // Sleeping 35 minutes into a 60-minute sleep, in a dirty worktree.
+    const worktreeSignals = async () => ({ dirty: true, processes: [{ pid: 43, elapsedSec: 35 * 60, comm: "sleep", cmd: "sleep 3600" }] });
+    const { core, posts, tick } = setup({ worktreeSignals });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    await tick(10 * MIN + 100);
+    await flush();
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("what runs after a sleep is checked once the sleep is over (sleep 3600 && ./deploy.sh): a hang there still wakes", async () => {
+    let checks = 0;
+    // 35 minutes into the sleep, then the deploy that follows it hangs.
+    const worktreeSignals = async () => {
+      checks++;
+      return checks === 1
+        ? { dirty: true, processes: [{ pid: 43, elapsedSec: 35 * 60, comm: "bash", cmd: "bash -c sleep 3600 && ./deploy.sh" }] }
+        : { dirty: true, processes: [{ pid: 44, elapsedSec: 40 * 60, comm: "deploy.sh", cmd: "./deploy.sh" }] };
+    };
+    const { core, posts, state, tick } = setup({ worktreeSignals });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    await tick(10 * MIN + 100);
+    await flush();
+    assert.equal(checks, 1);
+    // A direct state read: whether the run was decided is only kept there (a decided run is never checked again, also
+    // after a restart), and that is the bug this guards against.
+    assert.equal(state.worktreeStalls?.a, undefined, "not decided while the sleep runs");
+    await tick(40 * MIN);
+    await core.evaluate();
+    await flush();
+    assert.equal(checks, 2);
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed", STALLED_STATUS]);
+  });
+
+  it("a thread in a low-usage pause: the worktree is checked only once its resume plus the window has passed", async () => {
+    let checks = 0;
+    const worktreeSignals = async () => {
+      checks++;
+      return signalsWithStall();
+    };
+    const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {}, pauses: { a: { bot: "CoreBot", phase: "paused", resumeAt: at(30 * MIN) } } };
+    const { core, posts, tick } = setup({ worktreeSignals, state });
+    core.applyHttpSnapshot({ threads: [shell()] });
+    await core.evaluate();
+    await flush();
+    await tick(30 * MIN);
+    await flush();
+    assert.equal(checks, 0, "not looked at while the thread waits to resume");
+    // (Re-sends of the unread completed wake, under `all`, left out.)
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed"]);
+    await tick(10 * MIN + 100);
+    await flush();
+    assert.equal(checks, 1);
+    // The next pass sends what the check found (the poll's, here).
+    await core.evaluate();
+    await flush();
+    assert.deepEqual(posts.filter((p) => !p.resend).map((p) => p.status), ["completed", STALLED_STATUS]);
+  });
+
   it("sends only one stalled wake even if evaluate is called repeatedly", async () => {
     const worktreeSignals = async () => signalsWithStall();
     const { core, posts, tick } = setup({ worktreeSignals });

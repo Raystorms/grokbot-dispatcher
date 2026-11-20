@@ -27,11 +27,11 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false); @'
 <install-path>/bin/grokbot-dispatcher.mjs <command> ...
 ```
 
-Run every command yourself, in the same turn, as one Shell call (prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
+Run every command yourself, in this turn, as one Shell call (prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
 
-Several actions at once (settle plus launch, send plus compact): one `batch` call, one command per line on stdin or `--file <path>`, written as after `grokbot-dispatcher` (or a JSON array of its words, for text with quotes or newlines). Each line keeps its own `--bot <agent id>` and checks. It prints each step's `result` in order and stops at the first failure (the rest are `skipped`) unless `--keep-going`. Several launches: one `batch`, each `launch ... --prompt <<P1`, the prompt's lines, then a line `P1` (not the shell's here-doc word).
+Several actions at once (settle plus launch, send plus compact): one `batch` call, one command per line on stdin or `--file <path>`, as after `grokbot-dispatcher` (or a JSON array of words, for quotes or newlines). `batch --bot <agent id>` covers lines with no `--bot`. It prints each step's `result` in order, stopping at the first failure (the rest `skipped`) unless `--keep-going`. Several launches: one `batch`, each `launch ... --prompt <<P1`, the prompt's lines, then a line `P1` (not the shell's here-doc word).
 
-If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it from the tray or the setup page, and each computer's idle watcher fast-forwards its install to a newer `main` by itself, so after a merge never sync the other computer.
+If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it (tray or setup page), and each computer's idle watcher fast-forwards to a newer `main` itself: after a merge never sync the other computer.
 
 ## Who you are: `--bot <agent id>`
 
@@ -81,9 +81,9 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 ## Follow-ups
 
-`send --bot <agent id> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path|URL>]... [--wait] [--timeout <sec>]` continues a thread; keep it open while there is more to ask. A settled thread needs no `unsettle`: the send unsettles it. If its worktree folder was deleted, `send` (and `next`) makes it again on its branch (`worktreeRecreated`); `worktree-branch-gone` means launch a new thread. The output's `landed` is `started`, `steered`, `queued`, `held` or `stuck`; on `stuck`, `read` before sending again.
+`send --bot <agent id> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path|URL>]... [--wait] [--timeout <sec>]` continues a thread; keep it open while there is more to ask. A settled thread needs no `unsettle`: the send unsettles it. If its worktree folder was deleted, `send` (and `next`) makes it again on its branch (`worktreeRecreated`); `worktree-branch-gone` means launch a new thread. The output's `landed` is `started`, `steered`, `queued`, `held` or `stuck`; on `stuck`, `read` before sending again. `--fold` (no `--attach`) joins your still-queued message (`landed: folded`).
 
-Retries: give `send` and `launch` your own `--key <id>` (new per message, e.g. `fix-tests-2`). If a command times out or drops, rerun it **with the same key**: you get the first attempt's output (`replayed: true`), nothing sent twice. `command-key-unfinished`: it may have gone out; `read` the thread (or find the title in `threads --bot`) before retrying with a new key. A first launch without a key can still be retried with one (same title, prompt and attachments, within an hour): it replays that launch. `command-key-running`: wait, retry the same key. `command-key-reused`: pick a new key.
+Retries: give `send` and `launch` your own `--key <id>` (new per message, e.g. `fix-tests-2`). If a command times out or drops, rerun it **with the same key**: you get the first attempt's output (`replayed: true`), nothing sent twice. `command-key-unfinished`: it may have gone out; `read` the thread (or find the title in `threads --bot`) before retrying with a new key. A keyless first launch can be retried with a key (same title, prompt and attachments, within an hour): it replays it. `command-key-running`: wait, retry the same key. `command-key-reused`: pick a new key.
 
 Others: `interrupt` (cancels the run, keeps the session), `stop` (ends the provider session), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive`, `fork` (T3's currently fails on its first turn: prefer a fresh thread, see Handing off). `snooze`/`unsnooze` (T3) only if the user asks: no wakes till unsnoozed or you `send`. Never undo, roll back, delete or pin; leave those to the user.
 

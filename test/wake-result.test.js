@@ -371,3 +371,43 @@ describe("redactStrict keeps full commit shas that are named as commits", () => 
     assert.ok(r.lastMessage.text.includes(sha1));
   });
 });
+
+describe("folded ends carry their own message (lib/wake/result.js foldedMessage, lib/wake/hints.js)", () => {
+  const projectionOf = (runId, text) => ({ visibleTurnItems: [{ position: 1, item: { id: "m1", type: "assistant_message", runId, text, completedAt: "2026-10-21T08:00:00.000Z" } }] });
+
+  it("the folded run's last message, redacted, whole when it fits; cut and marked past FOLDED_TEXT_MAX", async () => {
+    const { foldedMessage, FOLDED_TEXT_MAX } = await import("../lib/wake/result.js");
+    const msg = foldedMessage(projectionOf("r1", "Pushed. Token was Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123"), { status: "completed", runId: "r1" });
+    assert.equal(msg.truncated, false);
+    assert.match(msg.text, /Bearer \[redacted\]/);
+    assert.ok(!msg.text.includes("sk-live"));
+    const long = foldedMessage(projectionOf("r1", "x".repeat(FOLDED_TEXT_MAX + 10)), { status: "completed", runId: "r1" });
+    assert.equal(long.text.length, FOLDED_TEXT_MAX);
+    assert.equal(long.truncated, true);
+    assert.equal(long.chars, FOLDED_TEXT_MAX + 10);
+  });
+
+  it("none for an end with nothing of its own: unstarted, a compaction, a limit or pause notice, another run's message", async () => {
+    const { foldedMessage } = await import("../lib/wake/result.js");
+    const p = projectionOf("r1", "Done.");
+    for (const e of [{ status: "cancelled", runId: "r1", unstarted: true }, { status: "completed", runId: "r1", compaction: true }, { status: "limit", runId: "r1" }, { status: "paused-low-usage", runId: "r1" }, { status: "completed", runId: "r2" }]) {
+      assert.equal(foldedMessage(p, e), null, JSON.stringify(e));
+    }
+  });
+
+  it("readNeeded stays false when every folded turn's message is in the wake whole; true when one is cut or missing", async () => {
+    const { wakeHints, READ_REASONS } = await import("../lib/wake/hints.js");
+    const result = { lastMessage: { text: "Done.", truncated: false }, prUrls: [] };
+    const whole = { status: "completed", result, foldedEnds: [{ status: "completed", runId: "r1", at: null, lastMessage: { text: "Started.", truncated: false } }] };
+    assert.equal(wakeHints(whole).readNeeded, false);
+    const cut = { ...whole, foldedEnds: [{ status: "completed", runId: "r1", at: null, lastMessage: { text: "Sta", truncated: true } }] };
+    assert.equal(wakeHints(cut).readReason, READ_REASONS.folded);
+    const missing = { ...whole, foldedEnds: [{ status: "completed", runId: "r1", at: null }] };
+    assert.equal(wakeHints(missing).readReason, READ_REASONS.folded);
+    // A failed or stopped run's last message is often a progress note that doesn't say why it ended: still a read.
+    for (const status of ["failed", "interrupted"]) {
+      const ended = { ...whole, foldedEnds: [{ status, runId: "r1", at: null, lastMessage: { text: "Running the tests now…", truncated: false } }] };
+      assert.equal(wakeHints(ended).readReason, READ_REASONS.folded, status);
+    }
+  });
+});

@@ -416,7 +416,7 @@ describe("watcher core: dry run", () => {
     assert.equal(posts.length, 0);
     const dry = logs.filter((l) => l.event === "notify-dry-run");
     assert.equal(dry.length, 1);
-    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "next", "projectId", "queued", "readNeeded", "readReason", "reason", "running", "status", "threadId", "title"]);
+    assert.deepEqual(Object.keys(dry[0].payload).sort(), ["at", "bot", "next", "pendingWork", "projectId", "queued", "readNeeded", "readReason", "reason", "running", "settled", "status", "threadId", "threadStatus", "title"]);
     assert.equal(state.threads.a.outcome, "dry-run");
   });
 });

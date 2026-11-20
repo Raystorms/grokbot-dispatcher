@@ -152,3 +152,54 @@ describe("launch --worktree without --repo-path", () => {
       assert.equal(fake.calls.some((c) => c[0] === "prepare"), false);
     }));
 });
+
+describe("send --fold", () => {
+  it("asks the backend to fold into the bot's own queued message (its sent log says which), and says landed: folded", () =>
+    inHome(async (fake) => {
+      // A first send queued m_1 (recorded in the bot's sent log); the second folds into it.
+      await sendTo("th_1");
+      let asked = null;
+      fake.backend.turns.send = async (_s, _threadId, _text, opts) => {
+        asked = { fold: opts.fold, mine: opts.ownMessage?.("m_1"), user: opts.ownMessage?.("m_user") };
+        opts.beforeDispatch?.("m_1");
+        return { messageId: "m_1", foldedInto: "run_3", followUpMode: "fold", dispatchMode: "queued-run.edit", queued: true };
+      };
+      fake.backend.turns.landing = async () => ({ landed: "queued", runId: "run_3" });
+      const out = await sendTo("th_1", { fold: true });
+      assert.deepEqual(asked, { fold: true, mine: true, user: false });
+      assert.deepEqual([out.landed, out.runLanded, out.foldedInto], ["folded", "queued", "run_3"]);
+    }));
+
+  it("without --fold the backend is asked nothing of it", () =>
+    inHome(async (fake) => {
+      let opts = null;
+      fake.backend.turns.send = async (_s, _t, _x, o) => ((opts = o), { messageId: "m_2" });
+      await sendTo("th_1");
+      assert.equal(opts.fold, undefined);
+      assert.equal(opts.ownMessage, undefined);
+    }));
+});
+
+describe("send --fold with --key", () => {
+  it("an edit whose reply was lost is never replayed as landed: the retry asks for a read (command-key-unfinished)", () =>
+    inHome(async (fake) => {
+      fake.backend.turns.send = async (_s, _t, _x, opts) => {
+        // The bot's message m_q was queued before this send: its landing says nothing about the edit.
+        opts.beforeDispatch?.("m_q", { fold: true });
+        throw Object.assign(new Error("connection closed before T3 answered"), { outcomeUnknown: true });
+      };
+      fake.backend.turns.landing = async () => ({ landed: "queued", runId: "run_3" });
+      const fold = () => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "And the docs.", key: "fold-1" }, flags: { fold: true }, lists: {} });
+      await assert.rejects(fold(), /connection closed/);
+      await assert.rejects(fold(), (e) => e.code === "command-key-unfinished");
+    }));
+});
+
+describe("send --fold and its --key", () => {
+  it("is part of what the key stands for: a retry that adds --fold is another command (command-key-reused)", () =>
+    inHome(async () => {
+      const once = (flags) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Same text", key: "k-fold" }, flags, lists: {} });
+      await once({});
+      await assert.rejects(once({ fold: true }), (e) => e.code === "command-key-reused");
+    }));
+});
