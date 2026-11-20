@@ -122,6 +122,27 @@ describe("low-usage pause: settings and usage", () => {
     assert.equal(claudeLow.resetAt, "2026-10-27T11:00:00.000Z");
     assert.deepEqual(claudeLow.windows.map((w) => w.id), ["3p-5h"]);
     assert.equal(usageRecovered(agUsage, 10, { instanceId: "antigravity", model: "claude-sonnet-5-5" }), false);
+
+    // Native Codex multi-snapshot prefixed window IDs (`<limit>:primary`, `<limit>:secondary`) still trigger pause & recovery.
+    const codexPrefixed = {
+      at: new Date(START).toISOString(),
+      codex: {
+        codex: {
+          name: "Codex",
+          checkedAt: new Date(START).toISOString(),
+          minPercentLeft: 4,
+          windows: [
+            { id: "codex_pro:primary", label: "5h", kind: "session", percentLeft: 4, resetsAt: "2026-10-27T12:00:00.000Z" },
+            { id: "codex_pro:secondary", label: "Weekly", kind: "weekly", percentLeft: 70, resetsAt: "2026-11-01T00:00:00.000Z" },
+          ],
+        },
+      },
+      self: { instanceId: "codex", provider: "codex" },
+    };
+    const codexLow = lowUsage(codexPrefixed, 10, { instanceId: "codex", model: "gpt-6.2-sol" });
+    assert.equal(codexLow.percentLeft, 4);
+    assert.equal(codexLow.windows[0].id, "codex_pro:primary");
+    assert.equal(usageRecovered(codexPrefixed, 10, { instanceId: "codex", model: "gpt-6.2-sol" }), false);
   });
 
   it("finds the thread's instance below the threshold, with the latest reset of the low windows", () => {

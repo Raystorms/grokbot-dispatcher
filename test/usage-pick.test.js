@@ -108,13 +108,14 @@ describe("usage pick: weekly pace math", () => {
     const p = computeWeeklyPace({ id: "secondary", usedPercent: 35.4, remainingPercent: 65, resetsAt: isoIn(3.5 * DAY_MS) }, { nowMs: NOW });
     assert.deepEqual([p.weeklyLeft, p.expectedLeft, p.slack], [64.6, 50, 14.6]);
 
-    // Missing usedPercent in T3 provider summary stays null (never turns into 100% remaining).
+    // Missing usedPercent in T3 provider summary stays null (never turns into 100% remaining or undefined).
     const summary = summarizeProvider({
       instanceId: "claudeAgent",
       driver: "claudeAgent",
       auth: { status: "authenticated" },
       usageLimits: { windows: [{ id: "five_hour", kind: "session", resetsAt: isoIn(2 * HOUR_MS) }] },
     });
+    assert.equal(summary.windows[0].usedPercent, null);
     assert.equal(summary.windows[0].remainingPercent, null);
     assert.equal(summary.minRemainingPercent, null);
   });
@@ -237,6 +238,21 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.equal(picked.instance, "antigravity");
     assert.equal(picked.fallback, undefined);
     assert.ok(picked.dropped.some((d) => d.instance === "claudeAgent" && /missing session window/.test(d.reason)));
+
+    // Settings override omitting sessionWindowId also routes to noLimits, never enters eligible with sessionLeft: null.
+    const noSessionCfg = {
+      pick: {
+        difficulties: {
+          "5": [
+            { instance: "claudeAgent", model: "opus", weeklyWindowId: "seven_day" },
+            { instance: "antigravity", model: "gemini-4-neon", sessionWindowId: "gemini-5h", weeklyWindowId: "gemini-weekly" },
+          ],
+        },
+      },
+    };
+    const pickedNoSess = pickCandidate({ difficulty: 5, accounts, settings: noSessionCfg, nowMs: NOW });
+    assert.equal(pickedNoSess.instance, "antigravity");
+    assert.ok(pickedNoSess.dropped.some((d) => d.instance === "claudeAgent" && /no session window configured/.test(d.reason)));
   });
 
   it("matches windows strictly by id, never by label", () => {
@@ -327,15 +343,16 @@ describe("usage pick: load tie-break window and active thread counts", () => {
 });
 
 describe("usage pick: settings.json overrides and sanitization", () => {
-  it("supports pick.floors, pick.tieWindowPercent, pick.difficulties and rejects unsafe override text", () => {
+  it("supports pick.floors, pick.tieWindowPercent, pick.difficulties and rejects unsafe override text and secret-shaped identifiers", () => {
     const cfg = resolvePickConfig({
       pick: {
         floors: { default: 12, long: 25, short: 5 },
         tieWindowPercent: 10,
         difficulties: {
           "5": [
-            // Unsafe: newline in model, email in reviewMethod -> both rejected!
+            // Unsafe: newline in model, secret-shaped model/effort, email in reviewMethod -> all rejected!
             { instance: "claudeAgent", model: "opus\ninjected", effort: "xhigh", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" },
+            { instance: "claudeAgent", model: "whsec_abcdefghijklmnopqrstuvwxyz1234", effort: "xhigh", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" },
             { instance: "codex", model: "gpt-6.2-sol", effort: "high", sessionWindowId: "primary", weeklyWindowId: "secondary", reviewMethod: "contact alex@example.com" },
             // Valid override entry:
             { instance: "codex", model: "gpt-6.2-sol", effort: "high", sessionWindowId: "primary", weeklyWindowId: "secondary" },
@@ -576,6 +593,27 @@ describe("usage pick: CLI pick, launch --model auto, next and batch", () => {
       ),
       /usage unavailable/,
     );
+    assert.deepEqual(order, []);
+
+    // Stale model validation failure on --branch must NOT settle the finished thread.
+    await assert.rejects(
+      next(
+        { values: { bot: BOT_ID, thread: THREAD_ID, branch: "feature/b", model: "auto", difficulty: "4", title: "Next", prompt: "Go." }, flags: {}, lists: {} },
+        "next",
+        { ...deps, validateModel: async () => { throw new Error("unknown model"); } },
+      ),
+      /unknown model/,
+    );
+    assert.deepEqual(order, []);
+
+    // When launch returns { held: true }, next must NOT settle the finished thread while its successor is queued.
+    const heldOut = await next(
+      { values: { bot: BOT_ID, thread: THREAD_ID, model: "auto", difficulty: "4", title: "Next", prompt: "Go." }, flags: {}, lists: {} },
+      "next",
+      { ...deps, launch: async () => ({ ok: true, held: true, holdId: "hold_1", reason: "Held", blockedBy: [], expectedStartAt: null }) },
+    );
+    assert.equal(heldOut.held, true);
+    assert.equal(heldOut.settledThreadId, null);
     assert.deepEqual(order, []);
 
     // Succeeds and passes prepicked into launch.

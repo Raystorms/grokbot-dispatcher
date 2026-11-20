@@ -8,7 +8,13 @@ import {
   enqueueHeldLaunch,
   readHeldLaunches,
 } from "../lib/usage/held-launches.js";
-import { createHeldLaunchWatch } from "../lib/watcher/held-launch-watch.js";
+import {
+  createHeldLaunchWatch,
+  heldLaunchCommandKey,
+  parsedForHeld,
+  spawnHeldLaunch,
+} from "../lib/watcher/held-launch-watch.js";
+import { writeFileSync } from "node:fs";
 import { HELD_LAUNCH_STATUS } from "../lib/wake/statuses.js";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
@@ -318,6 +324,105 @@ describe("pre-launch floor check and held launches", () => {
       assert.equal(delivered[1].payload.readNeeded, false);
       assert.equal(delivered[1].payload.heldLaunch.outcome, "failed");
       assert.match(delivered[1].payload.heldLaunch.error, /worktree dirty/);
+      // Also test delivery failure after launch success: MUST NOT overwrite `started` wake with `failed`!
+      launchShouldFail = false;
+      const e2 = enqueueHeldLaunch(
+        {
+          bot: BOT_ID,
+          backend: "t3",
+          title: "Delivery hiccup",
+          prompt: "Do it.",
+          attachments: [],
+          launchArgs: { autoModel: true, project: PROJECT_UUID, model: "auto", difficulty: 5 },
+          blockedBy: [],
+          reason: "Held",
+          expectedStartAt: new Date(clock - 1000).toISOString(),
+        },
+        { heldLaunchesFile, now: () => clock },
+      );
+      let failDeliverOnce = true;
+      const watchRetry = createHeldLaunchWatch(
+        {
+          log: (ev, f) => logs.push({ ev, ...f }),
+          canSend: () => true,
+          readConfig: () => ({ bots: { [BOT_ID]: { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" } } }),
+          readSettings: () => ({}),
+          deliver: async (_target, wake) => {
+            if (failDeliverOnce) {
+              failDeliverOnce = false;
+              throw new Error("transient webhook timeout");
+            }
+            delivered.push(wake);
+            return { ok: true, status: 200, attempts: 1 };
+          },
+          openWorker: () => ({
+            supports: (cap) => cap === "usage",
+            usage: {
+              read: async () => ({
+                accounts: [
+                  account("antigravity", [win("gemini-5h", 100, isoIn(5 * HOUR_MS)), win("gemini-weekly", 80, isoIn(3.5 * DAY_MS), { kind: "weekly" })]),
+                ],
+              }),
+            },
+          }),
+          launchRun: async (parsed, _cmd, launchDeps) => {
+            assert.equal(parsed.values.key, heldLaunchCommandKey(e2.id));
+            return { ok: true, threadId: THREAD_ID, projectId: PROJECT_UUID, instance: launchDeps.prepicked.instance, model: launchDeps.prepicked.model };
+          },
+          later: () => {},
+          now: () => clock,
+        },
+        { heldLaunchesFile },
+      );
+      await watchRetry.pass();
+      const afterDeliverThrow = readHeldLaunches({ heldLaunchesFile })[e2.id];
+      assert.equal(afterDeliverThrow.state, "wake");
+      assert.equal(afterDeliverThrow.wakePayload.heldLaunch.outcome, "started", "delivery failure must preserve started wake");
+      await watchRetry.pass();
+      assert.equal(delivered.at(-1).payload.heldLaunch.outcome, "started");
+      assert.equal(readHeldLaunches({ heldLaunchesFile })[e2.id], undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("spawnHeldLaunch pins child backend env, cwd and idempotency --key", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-spawn-held-"));
+    const fakeBin = path.join(dir, "fake-cli.mjs");
+    writeFileSync(
+      fakeBin,
+      `let stdin = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => (stdin += d));
+process.stdin.on("end", () => {
+  process.stdout.write(JSON.stringify({
+    ok: true,
+    threadId: "th_child_1",
+    argv: process.argv.slice(2),
+    backendEnv: process.env.GROKBOT_DISPATCHER_BACKEND ?? null,
+    cwd: process.cwd(),
+    stdin,
+  }));
+});\n`,
+    );
+    try {
+      const parsed = parsedForHeld({
+        id: "hold_abc123",
+        bot: BOT_ID,
+        backend: "codex",
+        cwd: dir,
+        title: "Codex task",
+        prompt: "Hello prompt",
+        attachments: [],
+        launchArgs: { model: "gpt-6.2-sol", worktree: true },
+      });
+      const res = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin });
+      assert.equal(res.ok, true);
+      assert.equal(res.threadId, "th_child_1");
+      assert.equal(res.backendEnv, "codex");
+      assert.ok(res.argv.includes("--key") && res.argv.includes("held:hold_abc123"));
+      assert.ok(res.argv.includes("--force"));
+      assert.equal(res.stdin, "Hello prompt");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
