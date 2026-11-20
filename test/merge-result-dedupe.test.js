@@ -2,7 +2,7 @@
 // final / completed wake (never when the merge failed). Fake gh and fake clocks only.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -100,12 +100,14 @@ function world({ ci = {}, home } = {}) {
       return { checkout: repoPath, action: "fast-forwarded" };
     },
   };
-  const makeWatcher = ({ pid = 1001, deliverImpl, lanes = () => [], canSend = () => true, foldWaitMs, mergeHoldMs } = {}) =>
+  const makeWatcher = ({ pid = 1001, deliverImpl, lanes = () => [], canSend = () => true, readConfig, foldWaitMs, mergeHoldMs } = {}) =>
     createMergeWatch(
       {
         log: (event, fields) => logs.push({ event, ...fields }),
         canSend,
-        readConfig: () => ({ bots: { [BOT]: { url: GROKBOT_WEBHOOK_URL, key: GROKBOT_WEBHOOK_KEY, header: "Authorization" }, [OTHER_BOT]: { url: OTHER_GROKBOT_WEBHOOK_URL, key: GROKBOT_WEBHOOK_KEY, header: "Authorization" } } }),
+        readConfig:
+          readConfig ??
+          (() => ({ bots: { [BOT]: { url: GROKBOT_WEBHOOK_URL, key: GROKBOT_WEBHOOK_KEY, header: "Authorization" }, [OTHER_BOT]: { url: OTHER_GROKBOT_WEBHOOK_URL, key: GROKBOT_WEBHOOK_KEY, header: "Authorization" } } })),
         deliver:
           deliverImpl ??
           (async (_entry, wake) => {
@@ -161,6 +163,7 @@ function pairedWorld({ ci = {}, tracked = [{ bot: BOT, threadId: THREAD_ID }], b
   let core = null;
   const mergeWatch = w.makeWatcher({
     lanes: () => (core ? [{ core }] : []),
+    readConfig: () => ({ bots }),
     ...(deliverImpl ? { deliverImpl } : {}),
   });
   core = createWatcherCore({
@@ -1145,6 +1148,285 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
       await flush();
       assert.equal(w.wakes.length, 2);
       assert.equal(w.core.idle(), true, "hold cleared once the failed merge finished");
+    });
+  });
+
+  // ── Codex Review Round 2 regressions ──────────────────────────────────────────────────────────────────────────────
+
+  it("pins an uncertain standalone OpenBot retry to standalone-only so a later final wake cannot switch delivery IDs", async () => {
+    const standaloneDeliveryIds = [];
+    let failStandalone = true;
+    const w = pairedWorld({
+      ci: { checks: [check("build", "pass")], required: ["build"] },
+      botConfig: { [BOT]: { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET } },
+      deliverImpl: (entry, wake, opts) =>
+        deliverWake(entry, wake, {
+          ...opts,
+          retryDelaysMs: [1],
+          sleep: async () => {},
+          fetch: async (_url, init) => {
+            standaloneDeliveryIds.push(init.headers["x-openbot-delivery-id"]);
+            if (failStandalone) {
+              const err = new Error("timeout");
+              err.name = "TimeoutError";
+              throw err;
+            }
+            w.wakes.push(wake.payload);
+            return { ok: true, status: 200, headers: new Headers(), body: null };
+          },
+        }),
+    });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: path.join(w.home, "wt"), branch: "feature", prUrls: [pr().url] });
+      await w.start(running(THREAD_ID, 1, "2026-11-03T08:50:00.000Z"));
+      await w.show("2026-11-03T09:00:00.000Z", completed(THREAD_ID, 1, "2026-11-03T08:50:00.000Z", "2026-11-03T08:59:59.000Z"));
+      // Deliver turn 1's completed wake first so merge-watch sends standalone merge-result.
+      await w.show("2026-11-03T09:01:00.000Z");
+      assert.equal(w.wakes.length, 1);
+
+      await w.queue();
+      await w.mergeWatch.pass();
+      assert.equal(readPendingMerges()[`${REPO}#7`].stage, "done");
+      assert.equal(readPendingMerges()[`${REPO}#7`].standaloneOnly, true);
+
+      // Even if a new turn finishes and settles now, the final wake must NOT fold the standaloneOnly merge.
+      await w.show("2026-11-03T09:02:00.000Z", completed(THREAD_ID, 2, "2026-11-03T09:01:30.000Z", "2026-11-03T09:01:55.000Z", { settledAt: "2026-11-03T09:01:59.000Z" }));
+      assert.equal(w.wakes[w.wakes.length - 1].merge, undefined, "final wake did not steal standaloneOnly merge");
+
+      // Next standalone retry succeeds with the exact same OpenBot delivery ID.
+      failStandalone = false;
+      await w.mergeWatch.pass();
+      assert.equal(new Set(standaloneDeliveryIds).size, 1, "all standalone attempts used the exact same OpenBot delivery ID");
+      assert.deepEqual(readPendingMerges(), {});
+    });
+  });
+
+  it("does not starve merge-result when an unsettled thread has a pending question or was removed from tracked", async () => {
+    let tracked = [{ bot: BOT, threadId: THREAD_ID }];
+    const w = pairedWorld({
+      ci: { checks: [check("build", "pass")], required: ["build"] },
+      tracked,
+    });
+    await w.in(async () => {
+      // Unsettled thread with a completed run AND an unanswered pending question (`question-pending`, not `completed`).
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: null, branch: "feature", prUrls: [pr().url] });
+      await w.start(running(THREAD_ID, 1, "2026-11-03T08:50:00.000Z"));
+      await w.show(
+        "2026-11-03T09:00:00.000Z",
+        completed(THREAD_ID, 1, "2026-11-03T08:50:00.000Z", "2026-11-03T08:59:59.000Z", {
+          pendingRuntimeRequest: { id: "req_1", kind: "user_input", createdAt: "2026-11-03T08:59:59.000Z" },
+        }),
+      );
+      await w.queue();
+      assert.equal(w.core.willWakeThread(THREAD_ID, BOT), false, "question-pending thread cannot fold a merge");
+      await w.mergeWatch.pass();
+      assert.ok(w.wakes.some((p) => p.status === "merge-result" && p.merge?.outcome === "merged"), "standalone merge-result sent immediately");
+    });
+
+    // Also verify untracked thread with a cached snapshot returns false from willWakeThread.
+    const w2 = pairedWorld({ ci: { checks: [check("build", "pass")], required: ["build"] }, tracked: [] });
+    await w2.in(async () => {
+      await w2.start(completed(THREAD_ID, 1, "2026-11-03T08:50:00.000Z", "2026-11-03T08:59:59.000Z"));
+      assert.equal(w2.core.willWakeThread(THREAD_ID, BOT), false, "untracked thread with cached snapshot returns false");
+    });
+  });
+
+  it("interrupts an in-progress 5 s webhook retry sleep when cooperative stop arrives so the watcher exits cleanly", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      let stopped = false;
+      let attempts = 0;
+      const watcher = w.makeWatcher({
+        pid: 1001,
+        canSend: () => !stopped,
+        deliverImpl: (entry, wake, opts) =>
+          deliverWake(entry, wake, {
+            ...opts,
+            retryDelaysMs: [5000],
+            fetch: async () => {
+              attempts++;
+              // Schedule stop 80 ms after the 429 puts deliverWake into its 5 s retry sleep.
+              setTimeout(() => (stopped = true), 80);
+              return { ok: false, status: 429, headers: new Headers(), body: null };
+            },
+          }),
+      });
+      const started = Date.now();
+      await watcher.pass();
+      const elapsed = Date.now() - started;
+      assert.equal(attempts, 1);
+      assert.ok(elapsed < STOP_WAIT_MS, `interrupted 5 s retry sleep in ${elapsed} ms (< ${STOP_WAIT_MS} ms)`);
+      assert.equal(readPendingMerges()[`${REPO}#7`].stage, "done", "restored to done for the successor");
+    });
+  });
+
+  it("reserves CLI ownership on an unqueued PR so a concurrent merge-when-green refuses with merge-already-pending", async () => {
+    const r = makeRepos();
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ headRefOid: r.head, headRefName: "feature" }) } });
+    try {
+      await w.in(async () => {
+        let mergedYet = false;
+        let releaseSync;
+        let syncing = false;
+        const cliGh = fakeGh(
+          () => prFields(r.head, { number: 7, url: pr().url, headRefName: "feature", ...(mergedYet ? { state: "MERGED", mergeCommit: { oid: MERGE_COMMIT }, mergedAt: "2026-11-03T09:01:00Z" } : {}) }),
+          { onMerge: () => ((mergedYet = true), { code: 0 }) },
+        );
+        const mergePromise = runMerge(
+          { bot: BOT, pr: 7, repoPath: r.app, syncPaths: [r.app] },
+          {
+            ...quick,
+            run: cliGh.run,
+            env: {},
+            cwd: r.root,
+            now: w.deps.now,
+            sync: async ({ repoPath }) => {
+              syncing = true;
+              await new Promise((res) => (releaseSync = res));
+              return { checkout: repoPath, action: "fast-forwarded" };
+            },
+          },
+        );
+        for (let i = 0; i < 200 && !syncing; i++) await new Promise((res) => setTimeout(res, 2));
+        assert.equal(syncing, true);
+
+        // Queuing merge-when-green for the same bot while CLI merge is in progress must refuse.
+        const err = await refusal(() => w.queue({ repo: REPO }));
+        assert.equal(err.code, "merge-already-pending");
+
+        releaseSync();
+        const out = await mergePromise;
+        assert.equal(out.merged, true);
+        assert.equal(w.wakes.length, 0);
+      });
+    } finally {
+      rmSync(r.root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a live CLI claim valid through a 10-minute slow sync so the watcher does not take over", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      // Live CLI pid 1002 claims `cli-merging`.
+      const claim = claimCliMerge({ repo: REPO, pr: 7, bot: BOT, headSha: HEAD }, { ...w.deps, pid: 1002 });
+      assert.equal(claim.claimed, true);
+      w.gh.state.pr = pr({ state: "MERGED", headRefOid: HEAD, mergeCommit: { oid: MERGE_COMMIT }, mergedAt: "2026-11-03T09:00:05.000Z" });
+
+      // Advance clock 10 minutes while pid 1002 is still alive: watcher must NOT take over or send a duplicate wake.
+      w.tick(10 * MIN);
+      await w.makeWatcher({ pid: 1001 }).pass();
+      assert.equal(w.wakes.length, 0);
+      assert.equal(readPendingMerges()[`${REPO}#7`].stage, "cli-merging");
+    });
+  });
+
+  it("honors queue timeout during abandoned CLI recovery when gh pr view keeps failing", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue({ timeout: "5" });
+      const claim = claimCliMerge({ repo: REPO, pr: 7, bot: BOT, headSha: HEAD }, { ...w.deps, pid: 2099 });
+      assert.equal(claim.claimed, true);
+      // pid 2099 is dead, and GitHub is unreachable.
+      w.deps.run = async () => {
+        throw new Error("github unreachable");
+      };
+      const watcher = w.makeWatcher({ pid: 1001 });
+      await watcher.pass();
+      assert.equal(w.wakes.length, 0, "still within 5 min timeout");
+      assert.equal(readPendingMerges()[`${REPO}#7`].stage, "cli-merging");
+
+      // Past timeoutAt: sends unknown wake and clears the entry.
+      w.tick(6 * MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1);
+      assert.equal(w.wakes[0].merge.outcome, "unknown");
+      assert.deepEqual(readPendingMerges(), {});
+    });
+  });
+
+  it("persists a stable doneAt for pre-upgrade done entries so OpenBot retries keep one delivery ID", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] } });
+    await w.in(async () => {
+      // Simulate a pre-upgrade `done` entry with no `doneAt`.
+      mkdirSync(path.dirname(pendingMergesPath()), { recursive: true });
+      writeFileSync(
+        pendingMergesPath(),
+        JSON.stringify({
+          version: 1,
+          nextRev: 2,
+          merges: {
+            [`${REPO}#7`]: {
+              bot: BOT,
+              repo: REPO,
+              pr: 7,
+              url: pr().url,
+              branch: "feature",
+              base: "main",
+              headSha: HEAD,
+              method: "merge",
+              threads: [],
+              stage: "done",
+              rev: 1,
+              outcome: { outcome: "merged", mergeCommit: MERGE_COMMIT, settled: [] },
+            },
+          },
+        }),
+      );
+      const deliveryIds = [];
+      let failFirst = true;
+      const watcher = w.makeWatcher({
+        readConfig: () => ({ bots: { [BOT]: { type: "openbot", url: OPENBOT_URL, secret: OPENBOT_SECRET } } }),
+        deliverImpl: (entry, wake, opts) =>
+          deliverWake(entry, wake, {
+              ...opts,
+              retryDelaysMs: [],
+              fetch: async (_url, init) => {
+                deliveryIds.push(init.headers["x-openbot-delivery-id"]);
+                if (failFirst) {
+                  failFirst = false;
+                  const err = new Error("timeout");
+                  err.name = "TimeoutError";
+                  throw err;
+                }
+                return { ok: true, status: 200, headers: new Headers(), body: null };
+              },
+            },
+          ),
+      });
+      await watcher.pass();
+      assert.ok(readPendingMerges()[`${REPO}#7`].doneAt, "doneAt persisted on first claim");
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(deliveryIds.length, 2);
+      assert.equal(deliveryIds[0], deliveryIds[1], "retry kept the exact same OpenBot delivery ID");
+    });
+  });
+
+  it("still triggers --restart-watcher when a folded delivery ends with an uncertain response", async () => {
+    const w = pairedWorld({
+      ci: { checks: [check("build", "pass")], required: ["build"] },
+      postImpl: (entry, payload, opts) =>
+        deliverWake(entry, toWake(payload), {
+          ...opts,
+          sleep: async () => {},
+          fetch: async () => {
+            throw new TypeError("fetch failed");
+          },
+        }),
+    });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: path.join(w.home, "wt"), branch: "feature", prUrls: [pr().url] });
+      await w.start(running(THREAD_ID, 1, "2026-11-03T08:50:00.000Z"));
+      await w.show("2026-11-03T09:00:00.000Z", completed(THREAD_ID, 1, "2026-11-03T08:50:00.000Z", "2026-11-03T08:59:59.000Z"));
+      await w.queue({}, { "restart-watcher": true });
+      await w.mergeWatch.pass();
+
+      await w.show("2026-11-03T09:00:02.000Z", completed(THREAD_ID, 1, "2026-11-03T08:50:00.000Z", "2026-11-03T08:59:59.000Z", { settledAt: "2026-11-03T09:00:01.000Z" }));
+      await flush();
+      assert.equal(w.restarts.length, 1, "--restart-watcher ran even when folded response was uncertain");
+      assert.equal(readDeliveredMerges()[`${REPO}#7`][BOT.toLowerCase()].via, "folded-uncertain");
     });
   });
 });
