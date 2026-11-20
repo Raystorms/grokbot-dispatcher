@@ -116,8 +116,8 @@ describe("the codex backend through the CLI", () => {
     assert.equal(daemon.callsOf("thread/start").length, 0);
   });
 
-  it("launch starts a thread in the worktree on the user's daemon, with full access by default, and says how to open it", async () => {
-    const out = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
+  it("launch starts a thread in the worktree on the user's daemon, with full access when asked for, and says how to open it", async () => {
+    const out = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat", "--runtime", "full-access", "--allow-full-access"], env);
     assert.equal(out.json?.ok, true, out.out + out.err);
     assert.equal(out.json.threadId, THREAD);
     assert.equal(out.json.runtimeMode, "full-access");

@@ -69,7 +69,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 **Safety**
 - Session tokens, webhook keys and OpenBot signing secrets are never printed. They are pasted at a hidden prompt (or piped in), never accepted as command-line arguments.
 - All bots share one T3 API key (`~/.grokbot-dispatcher/t3-shared.token`). T3 keys last 30 days: the watcher renews it 5 days ahead, a command T3 refuses it for gets a new one and retries, and the old key is revoked only once the new one works. If renewal fails, every bot gets an `auth-failing` wake; `grokbot-dispatcher auth --renew` fixes it. Thread commands other than `read` act only on that bot's own threads unless `--any-thread` is passed.
-- Threads run with full access by default, so the agent never stops to ask for approval (on T3 every provider that offers full access gets it; on Claude Code it is the `bypassPermissions` mode, on Codex no sandbox). A bot passes `--runtime auto` or `--runtime approval-required` for a thread that should ask first.
+- A T3 thread launched without `--runtime` runs in the default runtime mode set in T3's own settings (per project too), so setting T3 to full access means the agent never stops to ask for approval; every provider that offers full access gets it (Antigravity included). Full access also works on Claude Code (the `bypassPermissions` mode) and Codex (no sandbox) when asked for with `--runtime full-access --allow-full-access`. A bot passes `--runtime auto` or `--runtime approval-required` for a thread that should ask first.
 
 ## Quick example
 

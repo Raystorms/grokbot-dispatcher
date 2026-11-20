@@ -280,7 +280,7 @@ describe("launch", () => {
     });
   });
 
-  it("full access (the launch default) asks nothing; approval-required asks for everything; Remote Control only when asked", async () => {
+  it("full access asks nothing; no --runtime keeps auto (accept edits); approval-required asks for everything; Remote Control only when asked", async () => {
     await inHome({}, async ({ worktree }) => {
       const strict = fakeCli();
       await launchSession(BOT, spec(worktree, { runtimeMode: "approval-required", remoteControl: true }), strict.deps);
@@ -292,6 +292,10 @@ describe("launch", () => {
       const fullArgs = full.calls[0].args;
       assert.equal(fullArgs[fullArgs.indexOf("--permission-mode") + 1], "bypassPermissions");
       assert.equal(fullArgs.some((a) => /dangerously/.test(a)), false, "the documented permission mode, not the skip flag");
+      const plain = fakeCli();
+      await launchSession(BOT, spec(worktree, { runtimeMode: null }), plain.deps);
+      const plainArgs = plain.calls[0].args;
+      assert.equal(plainArgs[plainArgs.indexOf("--permission-mode") + 1], "acceptEdits");
       await assert.rejects(launchSession(BOT, spec(worktree, { runtimeMode: "yolo" }), fakeCli().deps), /has no runtime mode "yolo"/);
       await assert.rejects(launchSession(BOT, spec(worktree, { attachments: [{ name: "a.png" }] }), fakeCli().deps), (e) => e.code === "unsupported-capability");
     });
