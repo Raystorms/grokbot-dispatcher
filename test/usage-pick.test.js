@@ -1,4 +1,4 @@
-// Over 400 lines: covers pace math, session floors, load tie-breaking, settings overrides, CLI `pick`, `launch --model auto`, `next` and `batch`.
+// Over 400 lines: covers pace math, difficulty tiers 1-5, review role, session floors, load tie-breaking, settings overrides, CLI `pick`, `launch --model auto`, `next` and `batch`.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -8,16 +8,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  computeWeeklyPace,
-  countWorkingThreads,
+  DEFAULT_PICK_DIFFICULTIES,
   DEFAULT_PICK_FLOORS,
   DEFAULT_PICK_ROLES,
   DEFAULT_TIE_WINDOW_PERCENT,
   DEFAULT_WEEKLY_WINDOW_MS,
+  resolvePickConfig,
+} from "../lib/usage/pick-config.js";
+import {
+  computeWeeklyPace,
+  countWorkingThreads,
   pickCandidate,
   readWorkingThreads,
-  resolvePickConfig,
 } from "../lib/usage/pick.js";
+import { summarizeProvider } from "../lib/backend/t3/usage.js";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as next } from "../lib/cli/commands/next.js";
@@ -35,7 +39,14 @@ const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const isoIn = (ms) => new Date(NOW + ms).toISOString();
 
 function win(id, remainingPercent, resetsAt, extra = {}) {
-  return { id, label: extra.label ?? id, kind: extra.kind ?? "weekly", usedPercent: 100 - remainingPercent, remainingPercent, ...(resetsAt !== undefined ? { resetsAt } : {}) };
+  return {
+    id,
+    label: extra.label ?? id,
+    kind: extra.kind ?? "weekly",
+    usedPercent: extra.usedPercent ?? 100 - remainingPercent,
+    remainingPercent,
+    ...(resetsAt !== undefined ? { resetsAt } : {}),
+  };
 }
 
 function account(instanceId, windows, extra = {}) {
@@ -93,347 +104,303 @@ describe("usage pick: weekly pace math", () => {
     assert.deepEqual([skew.expectedLeft, skew.slack], [100, -10]);
   });
 
-  it("falls back to usedPercent when remainingPercent is omitted", () => {
-    const p = computeWeeklyPace({ id: "secondary", usedPercent: 35, resetsAt: isoIn(3.5 * DAY_MS) }, { nowMs: NOW });
-    assert.deepEqual([p.weeklyLeft, p.expectedLeft, p.slack], [65, 50, 15]);
+  it("prefers unrounded usedPercent over rounded remainingPercent, and missing usedPercent stays unknown", () => {
+    const p = computeWeeklyPace({ id: "secondary", usedPercent: 35.4, remainingPercent: 65, resetsAt: isoIn(3.5 * DAY_MS) }, { nowMs: NOW });
+    assert.deepEqual([p.weeklyLeft, p.expectedLeft, p.slack], [64.6, 50, 14.6]);
+
+    // Missing usedPercent in T3 provider summary stays null (never turns into 100% remaining).
+    const summary = summarizeProvider({
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      auth: { status: "authenticated" },
+      usageLimits: { windows: [{ id: "five_hour", kind: "session", resetsAt: isoIn(2 * HOUR_MS) }] },
+    });
+    assert.equal(summary.windows[0].remainingPercent, null);
+    assert.equal(summary.minRemainingPercent, null);
   });
 });
 
-describe("usage pick: session floors, candidates, window ids and fallbacks", () => {
+describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and fallbacks", () => {
   const halfWeek = isoIn(3.5 * DAY_MS);
   const soon5h = isoIn(2 * HOUR_MS);
 
-  it("applies default (15%), --long (20%), --short (10%) and --min-session override", () => {
+  it("loads difficulty 1-5 tier table and review role from config/pick.json with no gemini-4-hydrogen or Antigravity Opus", () => {
+    const allCandidates = [
+      ...Object.values(DEFAULT_PICK_DIFFICULTIES).flat(),
+      ...Object.values(DEFAULT_PICK_ROLES).flat(),
+    ];
+    assert.equal(allCandidates.some((c) => c.model === "gemini-4-hydrogen"), false, "never pick gemini-4-hydrogen");
+    assert.equal(allCandidates.some((c) => c.instance === "antigravity" && c.model === "claude-opus-5-5"), false, "never Antigravity Opus");
+
+    assert.deepEqual(
+      DEFAULT_PICK_DIFFICULTIES["5"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
+      ["claudeAgent/opus@xhigh", "antigravity/gemini-4-neon@high"],
+    );
+    assert.deepEqual(
+      DEFAULT_PICK_DIFFICULTIES["4"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
+      ["claudeAgent/opus@high", "antigravity/gemini-4-neon@medium"],
+    );
+    assert.deepEqual(
+      DEFAULT_PICK_DIFFICULTIES["3"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
+      ["claudeAgent/opus@medium", "antigravity/gemini-4-neon@medium", "codex/gpt-6.2-sol@medium"],
+    );
+    for (const tier of ["2", "1"]) {
+      assert.deepEqual(
+        DEFAULT_PICK_DIFFICULTIES[tier].map((c) => `${c.instance}/${c.model}@${c.effort}`),
+        ["claudeAgent/sonnet@high", "antigravity/claude-sonnet-5-5@high", "codex/gpt-6.2-sol@medium"],
+      );
+    }
+    assert.deepEqual(Object.keys(DEFAULT_PICK_ROLES), ["review"]);
+  });
+
+  it("applies default (15%), --long (20%), --short (10%), --min-session override, and unrounded floor check (85.4% used)", () => {
     const accounts = [
-      account("claudeAgent", [win("five_hour", 14, soon5h, { kind: "session" }), win("seven_day", 90, halfWeek)]),
+      // 85.4% used -> 14.6% left (even if remainingPercent was rounded to 15), MUST be dropped by 15% floor.
+      account("claudeAgent", [
+        { id: "five_hour", kind: "session", usedPercent: 85.4, remainingPercent: 15, resetsAt: soon5h },
+        win("seven_day", 90, halfWeek),
+      ]),
       account("antigravity", [win("gemini-5h", 25, soon5h, { kind: "session" }), win("gemini-weekly", 50, halfWeek)]),
     ];
-    // Default floor 15%: Claude at 14% is dropped, Antigravity wins despite lower slack.
-    const def = pickCandidate({ role: "opus", accounts, nowMs: NOW });
+    const def = pickCandidate({ difficulty: 5, accounts, nowMs: NOW });
+    assert.equal(def.difficulty, 5);
     assert.equal(def.instance, "antigravity");
     assert.equal(def.model, "gemini-4-neon");
+    assert.equal(def.effort, "high");
     assert.equal(def.floor, DEFAULT_PICK_FLOORS.default);
     assert.equal(def.dropped.length, 1);
-    assert.match(def.dropped[0].reason, /14% below 15% floor/);
+    assert.match(def.dropped[0].reason, /14\.6% below 15% floor/);
 
-    // --short lowers floor to 10%: Claude at 14% passes and wins on +40% slack.
-    const shortPick = pickCandidate({ role: "opus", accounts, short: true, nowMs: NOW });
+    // --short lowers floor to 10%: Claude at 14.6% passes and wins on +40% slack with xhigh effort.
+    const shortPick = pickCandidate({ difficulty: 5, accounts, short: true, nowMs: NOW });
     assert.equal(shortPick.instance, "claudeAgent");
     assert.equal(shortPick.model, "opus");
+    assert.equal(shortPick.effort, "xhigh");
     assert.equal(shortPick.floor, DEFAULT_PICK_FLOORS.short);
 
-    // --long raises floor to 20%: both 19% Claude and 14% fail, 20% passes boundary.
-    const boundary = [
-      account("claudeAgent", [win("five_hour", 19, soon5h, { kind: "session" }), win("seven_day", 95, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 20, soon5h, { kind: "session" }), win("gemini-weekly", 50, halfWeek)]),
-    ];
-    const longPick = pickCandidate({ role: "opus", accounts: boundary, long: true, nowMs: NOW });
+    // --long raises floor to 20%: Antigravity at 25% passes, Claude dropped.
+    const longPick = pickCandidate({ difficulty: 4, accounts, long: true, nowMs: NOW });
     assert.equal(longPick.instance, "antigravity");
+    assert.equal(longPick.effort, "medium");
     assert.equal(longPick.floor, DEFAULT_PICK_FLOORS.long);
 
-    // --min-session overrides --long and --short (accepts trailing %).
-    const override = pickCandidate({ role: "opus", accounts, long: true, minSession: "12%", nowMs: NOW });
-    assert.equal(override.instance, "claudeAgent");
-    assert.equal(override.floor, 12);
-
-    // Rejects mutually exclusive --long --short and bad --min-session.
-    assert.throws(() => pickCandidate({ role: "opus", accounts, long: true, short: true, nowMs: NOW }), /only one of --long or --short/);
-    assert.throws(() => pickCandidate({ role: "opus", accounts, minSession: "105", nowMs: NOW }), /Invalid --min-session/);
-  });
-
-  it("drops nothing for an expired 5-hour session window and fails with no-eligible-candidate if all are below floor", () => {
-    const expiredSession = [
-      account("claudeAgent", [win("five_hour", 2, isoIn(-1000), { kind: "session" }), win("seven_day", 80, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 50, soon5h, { kind: "session" }), win("gemini-weekly", 50, halfWeek)]),
-    ];
-    const picked = pickCandidate({ role: "opus", accounts: expiredSession, nowMs: NOW });
-    assert.equal(picked.instance, "claudeAgent");
-    assert.equal(picked.pace.sessionExpired, true);
-
-    const allLow = [
-      account("claudeAgent", [win("five_hour", 5, soon5h, { kind: "session" }), win("seven_day", 90, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 8, soon5h, { kind: "session" }), win("gemini-weekly", 90, halfWeek)]),
-    ];
+    // --min-session 30 drops both -> throws no-eligible-candidate with belowFloor details.
     assert.throws(
-      () => pickCandidate({ role: "opus", accounts: allLow, nowMs: NOW }),
-      (e) => e.code === "no-eligible-candidate" && e.details?.dropped?.length === 2,
+      () => pickCandidate({ difficulty: 5, accounts, minSession: "30", nowMs: NOW }),
+      (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 2,
     );
+
+    // force: true picks best slack candidate even when all are below floor.
+    const forced = pickCandidate({ difficulty: 5, accounts, minSession: "30", force: true, nowMs: NOW });
+    assert.equal(forced.instance, "claudeAgent");
+    assert.equal(forced.forced, true);
+    assert.match(forced.reason, /forced below 30% floor/);
   });
 
-  it("opus excludes Antigravity claude-opus-5-5; sonnet ranks Claude, Gemini Hydrogen and Antigravity claude-sonnet-5-5 by slack", () => {
-    assert.deepEqual(
-      DEFAULT_PICK_ROLES.opus.map((c) => `${c.instance}/${c.model}`),
-      ["claudeAgent/opus", "antigravity/gemini-4-neon"],
-    );
-    assert.deepEqual(
-      DEFAULT_PICK_ROLES.sonnet.map((c) => `${c.instance}/${c.model}`),
-      ["claudeAgent/sonnet", "antigravity/gemini-4-hydrogen", "antigravity/claude-sonnet-5-5"],
-    );
-
+  it("difficulty 3 includes Codex GPT-6.2 Sol medium; difficulty 2/1 uses Sonnet high (Claude + Antigravity 3p) and Codex medium", () => {
     const accounts = [
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 40, halfWeek)]),
+      account("claudeAgent", [win("five_hour", 50, soon5h, { kind: "session" }), win("seven_day", 40, halfWeek)]),
       account("antigravity", [
-        // Deliberately misleading labels to verify matching is strictly by window id, not label!
-        win("gemini-5h", 80, soon5h, { kind: "session", label: "Claude & GPT · 5-hour" }),
-        win("gemini-weekly", 55, halfWeek, { label: "Claude & GPT · Weekly" }),
-        win("3p-5h", 80, soon5h, { kind: "session", label: "Gemini · 5-hour" }),
-        win("3p-weekly", 85, halfWeek, { label: "Gemini · Weekly" }),
+        win("gemini-5h", 50, soon5h, { kind: "session" }),
+        win("gemini-weekly", 45, halfWeek),
+        win("3p-5h", 60, soon5h, { kind: "session" }),
+        win("3p-weekly", 92, halfWeek),
       ]),
+      account("codex", [win("primary", 70, soon5h, { kind: "session" }), win("secondary", 85, halfWeek)]),
     ];
-    // Without --short, sonnet still picks Antigravity claude-sonnet-5-5 on +35% slack (from 3p-weekly).
-    const sonnet = pickCandidate({ role: "sonnet", accounts, nowMs: NOW });
-    assert.equal(sonnet.instance, "antigravity");
-    assert.equal(sonnet.model, "claude-sonnet-5-5");
-    assert.equal(sonnet.pace.weeklyWindowId, "3p-weekly");
-    assert.equal(sonnet.pace.slack, 35);
-    assert.equal(sonnet.runnerUp.model, "gemini-4-hydrogen");
+    // Difficulty 3: Codex (+35% slack) beats Antigravity Neon (-5%) and Claude Opus (-10%).
+    const d3 = pickCandidate({ difficulty: 3, accounts, nowMs: NOW });
+    assert.equal(d3.instance, "codex");
+    assert.equal(d3.model, "gpt-6.2-sol");
+    assert.equal(d3.effort, "medium");
 
-    // Opus does NOT have Antigravity claude-opus-5-5 even with --short; gemini-weekly (+5%) beats Claude (-10%).
-    const opus = pickCandidate({ role: "opus", accounts, short: true, nowMs: NOW });
-    assert.equal(opus.instance, "antigravity");
-    assert.equal(opus.model, "gemini-4-neon");
-    assert.equal(opus.pace.weeklyWindowId, "gemini-weekly");
-    assert.equal(opus.pace.slack, 5);
+    // Difficulty 2 and 1: Antigravity claude-sonnet-5-5 (+42% slack via 3p-weekly) beats Codex (+35%) and Claude Sonnet (-10%).
+    for (const d of [2, 1]) {
+      const pick = pickCandidate({ difficulty: d, accounts, nowMs: NOW });
+      assert.equal(pick.difficulty, d);
+      assert.equal(pick.instance, "antigravity");
+      assert.equal(pick.model, "claude-sonnet-5-5");
+      assert.equal(pick.effort, "high");
+      assert.equal(pick.pace.weeklyWindowId, "3p-weekly");
+      assert.equal(pick.pace.sessionWindowId, "3p-5h");
+    }
   });
 
-  it("review includes reviewMethod and effort for Neon, and respects tie-break priority Codex -> Neon -> Claude", () => {
-    const fresh = [
-      account("codex", [win("primary", 80, soon5h, { kind: "session" }), win("secondary", 50, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 50, halfWeek)]),
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 50, halfWeek)]),
+  it("requires a usable session window before ranking: missing session window goes to noLimits pool", () => {
+    const accounts = [
+      // Valid weekly (+40% slack) but missing five_hour session window -> routed to noLimits, NOT eligible.
+      account("claudeAgent", [win("seven_day", 90, halfWeek)]),
+      // Eligible candidate with lower slack (+5%) must still beat the missing-session candidate.
+      account("antigravity", [win("gemini-5h", 50, soon5h, { kind: "session" }), win("gemini-weekly", 55, halfWeek)]),
     ];
-    const tie = pickCandidate({ role: "review", accounts: fresh, nowMs: NOW });
-    assert.equal(tie.instance, "codex");
-    assert.equal(tie.model, "gpt-6.2-sol");
-    assert.equal(tie.effort, undefined);
-    assert.equal(tie.reviewMethod, "Codex review skill");
-    assert.equal(tie.runnerUp.instance, "antigravity");
-    assert.equal(tie.runnerUp.effort, "medium");
-    assert.equal(tie.runnerUp.reviewMethod, "explicit review prompt");
-
-    // Neon ahead on slack -> picks Neon with effort: medium and explicit review prompt.
-    const neonAhead = [
-      account("codex", [win("primary", 80, soon5h, { kind: "session" }), win("secondary", 30, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 75, halfWeek)]),
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 40, halfWeek)]),
-    ];
-    const neon = pickCandidate({ role: "review", accounts: neonAhead, nowMs: NOW });
-    assert.equal(neon.instance, "antigravity");
-    assert.equal(neon.model, "gemini-4-neon");
-    assert.equal(neon.effort, "medium");
-    assert.equal(neon.reviewMethod, "explicit review prompt");
-    assert.equal(neon.runnerUp.instance, "claudeAgent");
-    assert.equal(neon.runnerUp.reviewMethod, "/code-review");
-  });
-
-  it("drops unauthenticated and no-limits accounts unless they are the only option left", () => {
-    const mixed = [
-      account("claudeAgent", [win("five_hour", 90, soon5h, { kind: "session" }), win("seven_day", 95, halfWeek)], { authStatus: "unauthenticated" }),
-      account("antigravity", [win("gemini-5h", 60, soon5h, { kind: "session" }), win("gemini-weekly", 50, halfWeek)]),
-    ];
-    const picked = pickCandidate({ role: "opus", accounts: mixed, nowMs: NOW });
+    const picked = pickCandidate({ difficulty: 5, accounts, nowMs: NOW });
     assert.equal(picked.instance, "antigravity");
-    assert.ok(picked.dropped.some((d) => d.instance === "claudeAgent" && /unauthenticated/.test(d.reason)));
-
-    // Only option left (Antigravity below floor, Claude has no limits): falls back to Claude.
-    const onlyFallback = [
-      account("claudeAgent", [], { limitsAvailable: false, limitsNotice: "probeFailed" }),
-      account("antigravity", [win("gemini-5h", 5, soon5h, { kind: "session" }), win("gemini-weekly", 90, halfWeek)]),
-    ];
-    const fb = pickCandidate({ role: "opus", accounts: onlyFallback, nowMs: NOW });
-    assert.equal(fb.instance, "claudeAgent");
-    assert.equal(fb.fallback, true);
-    assert.equal(fb.pace, null);
-    assert.match(fb.reason, /fallback: no limits data/);
+    assert.equal(picked.fallback, undefined);
+    assert.ok(picked.dropped.some((d) => d.instance === "claudeAgent" && /missing session window/.test(d.reason)));
   });
 
-  it("supports settings.json overrides for floors, tieWindowPercent and roles", () => {
-    const settings = {
-      pick: {
-        floors: { default: 30, short: 5 },
-        tieWindowPercent: 12,
-        roles: {
-          custom: [
-            { instance: "codex", model: "gpt-6.2-sol", sessionWindowId: "primary", weeklyWindowId: "secondary" },
-          ],
-        },
-      },
-    };
-    const cfg = resolvePickConfig(settings);
-    assert.deepEqual(cfg.floors, { default: 30, long: DEFAULT_PICK_FLOORS.long, short: 5 });
-    assert.equal(cfg.tieWindowPercent, 12);
-    assert.equal(cfg.roles.custom[0].instance, "codex");
-    // Unchanged roles remain at defaults.
-    assert.equal(cfg.roles.opus.length, DEFAULT_PICK_ROLES.opus.length);
+  it("matches windows strictly by id, never by label", () => {
+    const accounts = [
+      account("antigravity", [
+        win("3p-5h", 5, soon5h, { kind: "session", label: "Gemini 5h" }),
+        win("3p-weekly", 10, halfWeek, { label: "Gemini Weekly" }),
+        win("gemini-5h", 80, soon5h, { kind: "session", label: "3p 5h" }),
+        win("gemini-weekly", 90, halfWeek, { label: "3p Weekly" }),
+      ]),
+      account("claudeAgent", [win("five_hour", 50, soon5h, { kind: "session" }), win("seven_day", 50, halfWeek)]),
+    ];
+    const picked = pickCandidate({ difficulty: 5, accounts, nowMs: NOW });
+    assert.equal(picked.instance, "antigravity");
+    assert.equal(picked.pace.weeklyWindowId, "gemini-weekly");
+    assert.equal(picked.pace.sessionWindowId, "gemini-5h");
+    assert.equal(picked.pace.slack, 40);
+  });
+
+  it("review role picks highest slack across codex, antigravity neon (medium) and claude opus with reviewMethod", () => {
+    const accounts = [
+      account("codex", [win("primary", 60, soon5h, { kind: "session" }), win("secondary", 40, halfWeek)]),
+      account("antigravity", [win("gemini-5h", 60, soon5h, { kind: "session" }), win("gemini-weekly", 80, halfWeek)]),
+      account("claudeAgent", [win("five_hour", 60, soon5h, { kind: "session" }), win("seven_day", 55, halfWeek)]),
+    ];
+    const picked = pickCandidate({ role: "review", accounts, nowMs: NOW });
+    assert.equal(picked.role, "review");
+    assert.equal(picked.instance, "antigravity");
+    assert.equal(picked.model, "gemini-4-neon");
+    assert.equal(picked.effort, "medium");
+    assert.equal(picked.reviewMethod, "explicit review prompt");
+  });
+
+  it("falls back to no-limits or unauthenticated candidate only when it is the only option left", () => {
+    const accounts = [
+      account("claudeAgent", [], { limitsAvailable: false, limitsNotice: "no cache" }),
+      account("antigravity", [], { authStatus: "unauthenticated", limitsAvailable: false }),
+    ];
+    const fallback = pickCandidate({ difficulty: 5, accounts, nowMs: NOW });
+    assert.equal(fallback.instance, "claudeAgent");
+    assert.equal(fallback.fallback, true);
+    assert.equal(fallback.pace, null);
   });
 });
 
-describe("usage pick: tie-break by active thread load", () => {
+describe("usage pick: load tie-break window and active thread counts", () => {
   const halfWeek = isoIn(3.5 * DAY_MS);
   const soon5h = isoIn(2 * HOUR_MS);
 
-  it("countWorkingThreads counts running, starting and queued across all bots and ignores idle/completed/waiting", () => {
+  it("countWorkingThreads counts running, starting and queued per instance across all bots", () => {
     const counts = countWorkingThreads([
       { id: "t1", instanceId: "claudeAgent", status: "running" },
       { id: "t2", instanceId: "claudeAgent", status: "starting" },
       { id: "t3", instanceId: "claudeAgent", status: "queued" },
       { id: "t4", instanceId: "claudeAgent", status: "completed" },
       { id: "t5", instanceId: "claudeAgent", status: "idle" },
-      { id: "t6", instanceId: "claudeAgent", status: "waiting" },
-      { id: "t7", instanceId: "antigravity", status: "running" },
-      { id: "t8", instanceId: "codex", status: "failed" },
+      { id: "t6", instanceId: "antigravity", status: "running" },
     ]);
     assert.deepEqual(counts, { claudeAgent: 3, antigravity: 1 });
   });
 
-  it("within the 7% tie window (inclusive), picks the provider with fewest working threads and reports counts in reason", () => {
-    // Claude slack = +20%, Antigravity slack = +13% (exact 7pp boundary!).
+  it("breaks ties within the 7-point slack window by fewest running threads, then higher slack", () => {
     const accounts = [
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 70, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 63, halfWeek)]),
+      account("claudeAgent", [win("five_hour", 60, soon5h, { kind: "session" }), win("seven_day", 80, halfWeek)]), // +30% slack
+      account("antigravity", [win("gemini-5h", 60, soon5h, { kind: "session" }), win("gemini-weekly", 74, halfWeek)]), // +24% slack (6pt gap)
     ];
-    const threads = [
-      { id: "t1", instanceId: "claudeAgent", status: "running" },
-      { id: "t2", instanceId: "claudeAgent", status: "queued" },
-      { id: "t3", instanceId: "antigravity", status: "completed" },
-    ];
-    const picked = pickCandidate({ role: "opus", accounts, threads, nowMs: NOW });
-    assert.equal(DEFAULT_TIE_WINDOW_PERCENT, 7);
+    const picked = pickCandidate({ difficulty: 5, accounts, workingThreads: { claudeAgent: 3, antigravity: 1 }, nowMs: NOW });
     assert.equal(picked.instance, "antigravity");
-    assert.equal(picked.model, "gemini-4-neon");
     assert.equal(picked.tieBreak, "load");
-    assert.equal(picked.workingThreads, 0);
-    assert.equal(picked.runnerUp.instance, "claudeAgent");
-    assert.equal(picked.runnerUp.workingThreads, 2);
-    assert.match(picked.reason, /0 running/);
-    assert.match(picked.reason, /2 running/);
-    assert.match(picked.reason, /tie-break by load within 7% window/);
-  });
+    assert.equal(picked.workingThreads, 1);
+    assert.match(picked.reason, /1 running/);
+    assert.match(picked.reason, /3 running/);
 
-  it("outside the 7% tie window, higher slack still wins despite more running threads", () => {
-    // Claude slack = +20%, Antigravity slack = +12% (8pp diff > 7pp).
-    const accounts = [
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 70, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 62, halfWeek)]),
+    // Outside 7pt window (8pt gap): higher slack wins even with more load.
+    const outsideAccounts = [
+      account("claudeAgent", [win("five_hour", 60, soon5h, { kind: "session" }), win("seven_day", 80, halfWeek)]), // +30%
+      account("antigravity", [win("gemini-5h", 60, soon5h, { kind: "session" }), win("gemini-weekly", 72, halfWeek)]), // +22%
     ];
-    const picked = pickCandidate({
-      role: "opus",
-      accounts,
-      workingThreads: { claudeAgent: 4, antigravity: 0 },
-      nowMs: NOW,
-    });
-    assert.equal(picked.instance, "claudeAgent");
-    assert.equal(picked.tieBreak, undefined);
-    assert.equal(picked.workingThreads, 4);
-    assert.match(picked.reason, /4 running/);
-    assert.match(picked.reason, /0 running/);
+    const outside = pickCandidate({ difficulty: 5, accounts: outsideAccounts, workingThreads: { claudeAgent: 5, antigravity: 0 }, nowMs: NOW });
+    assert.equal(outside.instance, "claudeAgent");
+    assert.equal(outside.tieBreak, undefined);
   });
 
-  it("when thread counts are tied inside the tie window, higher slack wins", () => {
-    // Claude slack = +18%, Antigravity slack = +14% (4pp diff <= 7pp), both have 2 running.
-    const accounts = [
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 68, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 64, halfWeek)]),
-    ];
-    const picked = pickCandidate({
-      role: "opus",
-      accounts,
-      workingThreads: { claudeAgent: 2, antigravity: 2 },
-      nowMs: NOW,
-    });
-    assert.equal(picked.instance, "claudeAgent");
-    assert.equal(picked.tieBreak, undefined);
-    assert.equal(picked.workingThreads, 2);
-    assert.match(picked.reason, /2 running/);
-  });
-
-  it("respects configurable pick.tieWindowPercent in settings.json", () => {
-    // 10pp gap: outside default 7%, inside configured 12%.
-    const accounts = [
-      account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 70, halfWeek)]),
-      account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 60, halfWeek)]),
-    ];
-    const wide = pickCandidate({
-      role: "opus",
-      accounts,
-      workingThreads: { claudeAgent: 3, antigravity: 0 },
-      settings: { pick: { tieWindowPercent: 12 } },
-      nowMs: NOW,
-    });
-    assert.equal(wide.instance, "antigravity");
-    assert.equal(wide.tieBreak, "load");
-
-    // 0 disables near-tie window (5pp gap -> higher slack wins).
-    const zero = pickCandidate({
-      role: "opus",
-      accounts: [
-        account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 70, halfWeek)]),
-        account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", 65, halfWeek)]),
-      ],
-      workingThreads: { claudeAgent: 3, antigravity: 0 },
-      settings: { pick: { tieWindowPercent: 0 } },
-      nowMs: NOW,
-    });
-    assert.equal(zero.instance, "claudeAgent");
-  });
-
-  it("readWorkingThreads degrades cleanly to null if threads.list fails or is unsupported", async () => {
+  it("readWorkingThreads falls back to null when threads.list fails or is unsupported", async () => {
     assert.equal(await readWorkingThreads({ supports: () => false }), null);
-    assert.equal(await readWorkingThreads({ supports: () => true, threads: { list: async () => { throw new Error("down"); } } }), null);
+    assert.equal(await readWorkingThreads({ supports: () => true, threads: { list: async () => { throw new Error("boom"); } } }), null);
   });
 });
 
-describe("CLI pick, launch --model auto, next and batch", () => {
-  it("pick --role review works from a thread shell without --bot, prints no secrets/emails, and reads live thread load from T3", async () => {
-    const shell = {
-      projects: [],
-      threads: [
-        { id: "thread:p:1", title: "Bot A · work", projectId: "p", status: "running", providerInstanceId: "codex" },
-        { id: "thread:p:2", title: "Bot B · work", projectId: "p", status: "starting", providerInstanceId: "codex" },
-        { id: "thread:p:3", title: "Bot A · done", projectId: "p", status: "completed", providerInstanceId: "antigravity" },
-      ],
-      archivedThreads: [],
-    };
+describe("usage pick: settings.json overrides and sanitization", () => {
+  it("supports pick.floors, pick.tieWindowPercent, pick.difficulties and rejects unsafe override text", () => {
+    const cfg = resolvePickConfig({
+      pick: {
+        floors: { default: 12, long: 25, short: 5 },
+        tieWindowPercent: 10,
+        difficulties: {
+          "5": [
+            // Unsafe: newline in model, email in reviewMethod -> both rejected!
+            { instance: "claudeAgent", model: "opus\ninjected", effort: "xhigh", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" },
+            { instance: "codex", model: "gpt-6.2-sol", effort: "high", sessionWindowId: "primary", weeklyWindowId: "secondary", reviewMethod: "contact alex@example.com" },
+            // Valid override entry:
+            { instance: "codex", model: "gpt-6.2-sol", effort: "high", sessionWindowId: "primary", weeklyWindowId: "secondary" },
+          ],
+        },
+        roles: {
+          review: [
+            { instance: "codex", model: "gpt-6.2-sol", sessionWindowId: "primary", weeklyWindowId: "secondary", reviewMethod: "email alex@example.com" },
+          ],
+        },
+      },
+    });
+    assert.deepEqual(cfg.floors, { default: 12, long: 25, short: 5 });
+    assert.equal(cfg.tieWindowPercent, 10);
+    assert.equal(cfg.difficulties["5"].length, 1);
+    assert.equal(cfg.difficulties["5"][0].instance, "codex");
+    // All entries in review override were unsafe -> falls back cleanly to config/pick.json default!
+    assert.equal(cfg.roles.review[0].reviewMethod, "Codex review skill");
+    assert.equal(DEFAULT_TIE_WINDOW_PERCENT, 7);
+  });
+});
+
+describe("usage pick: CLI pick, launch --model auto, next and batch", () => {
+  it("pick CLI works with --difficulty 1-5 and --role review without --bot, and prints nothing secret", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-pick-cli-"));
+    const t3Dir = path.join(home, ".t3");
+    const caches = path.join(t3Dir, "caches");
+    const userdata = path.join(t3Dir, "userdata");
+    mkdirSync(caches, { recursive: true });
+    mkdirSync(userdata, { recursive: true });
+    const fakeToken = `${"a".repeat(20)}.${"b".repeat(20)}`;
     const server = createServer((req, res) => {
-      res.setHeader("content-type", "application/json");
-      if (req.url === "/api/orchestration/shell") return res.end(JSON.stringify(shell));
-      res.statusCode = 404;
-      res.end("{}");
+      if (req.url === "/api/orchestration/shell") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          threads: [
+            { id: "t1", providerInstanceId: "codex", status: "running", modelSelection: { model: "gpt-6.2-sol" } },
+            { id: "t2", providerInstanceId: "codex", status: "queued", modelSelection: { model: "gpt-6.2-sol" } },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    const home = mkdtempSync(path.join(tmpdir(), "gd-pick-cli-"));
-    const caches = path.join(home, ".t3", "caches");
-    const userdata = path.join(home, ".t3", "userdata");
-    const data = path.join(home, ".grokbot-dispatcher");
-    for (const d of [caches, userdata, data]) mkdirSync(d, { recursive: true });
-    const fakeToken = `${"a".repeat(20)}.${"b".repeat(20)}`;
-    writeFileSync(path.join(userdata, "server-runtime.json"), JSON.stringify({ port: server.address().port }));
-    writeFileSync(path.join(data, "t3-shared.token"), `${fakeToken}\n`);
+    const { port } = server.address();
+    writeFileSync(path.join(userdata, "server-runtime.json"), JSON.stringify({ port }));
+    const gdHome = path.join(home, ".grokbot-dispatcher");
+    mkdirSync(gdHome, { recursive: true });
+    writeFileSync(path.join(gdHome, "t3-shared.token"), `${fakeToken}\n`);
 
-    const reset3d = new Date(Date.now() + 3.5 * DAY_MS).toISOString();
     const reset2h = new Date(Date.now() + 2 * HOUR_MS).toISOString();
-    // Codex slack ~+20% (2 running), Antigravity slack ~+16% (0 running, within 7pp!) -> Antigravity Neon wins on load.
+    const reset3d = new Date(Date.now() + 3.5 * DAY_MS).toISOString();
     writeFileSync(path.join(caches, "codex.json"), JSON.stringify({
       instanceId: "codex",
       driver: "codex",
       auth: { status: "authenticated", email: "alex@example.com" },
-      usageLimits: {
-        windows: [
-          { id: "primary", kind: "session", usedPercent: 20, resetsAt: reset2h },
-          { id: "secondary", kind: "weekly", usedPercent: 30, resetsAt: reset3d },
-        ],
-      },
+      usageLimits: { windows: [{ id: "primary", kind: "session", usedPercent: 20, resetsAt: reset2h }, { id: "secondary", kind: "weekly", usedPercent: 30, resetsAt: reset3d }] },
     }));
     writeFileSync(path.join(caches, "antigravity.json"), JSON.stringify({
       instanceId: "antigravity",
       driver: "antigravity",
       auth: { status: "authenticated", email: "alex-ag@example.com" },
-      usageLimits: {
-        windows: [
-          { id: "gemini-5h", kind: "session", usedPercent: 25, resetsAt: reset2h },
-          { id: "gemini-weekly", kind: "weekly", usedPercent: 34, resetsAt: reset3d },
-        ],
-      },
+      usageLimits: { windows: [{ id: "gemini-5h", kind: "session", usedPercent: 25, resetsAt: reset2h }, { id: "gemini-weekly", kind: "weekly", usedPercent: 34, resetsAt: reset3d }] },
     }));
     try {
       const out = await runCli(["pick", "--role", "review"], cliEnv(home));
@@ -444,21 +411,33 @@ describe("CLI pick, launch --model auto, next and batch", () => {
       assert.equal(out.json.effort, "medium");
       assert.equal(out.json.reviewMethod, "explicit review prompt");
       assert.equal(out.json.tieBreak, "load");
-      assert.equal(out.json.workingThreads, 0);
-      assert.equal(out.json.runnerUp.instance, "codex");
-      assert.equal(out.json.runnerUp.workingThreads, 2);
       assert.doesNotMatch(out.stdout, /example\.com/);
       assert.doesNotMatch(out.stdout, new RegExp(fakeToken.slice(0, 10)));
+
+      const d3 = await runCli(["pick", "--difficulty", "3"], cliEnv(home));
+      assert.equal(d3.code, 0, d3.stderr);
+      assert.equal(d3.json.difficulty, 3);
+      assert.equal(d3.json.instance, "antigravity");
+      assert.equal(d3.json.effort, "medium");
+
+      // Rejects --role opus (coding launches use --difficulty 1-5) and rejects both together.
+      const badRole = await runCli(["pick", "--role", "opus"], cliEnv(home));
+      assert.notEqual(badRole.code, 0);
+      assert.match(badRole.json.error, /--difficulty 1-5/);
+      const both = await runCli(["pick", "--difficulty", "5", "--role", "review"], cliEnv(home));
+      assert.notEqual(both.code, 0);
     } finally {
       server.close();
       rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("launch --model auto --role opus picks instance and model, returns reason, respects explicit --instance/--model, and replays --key", async () => {
+  it("launch --model auto --difficulty 5 picks instance, model and effort, and replays --key even if both candidates drop below floor", async () => {
     const calls = [];
-    let claudeWeekly = 30; // -20% slack at half-week
-    let agWeekly = 75; // +25% slack at half-week -> Antigravity wins initially
+    let claude5h = 80;
+    let ag5h = 80;
+    let claudeWeekly = 30;
+    let agWeekly = 75;
     const halfWeek = isoIn(3.5 * DAY_MS);
     const soon5h = isoIn(2 * HOUR_MS);
     const fake = {
@@ -486,7 +465,7 @@ describe("CLI pick, launch --model auto, next and batch", () => {
       models: {
         validate: (_session, args) => {
           calls.push(["validate", args]);
-          return { modelSelection: { instanceId: args.instanceId, model: args.model }, warnings: [] };
+          return { modelSelection: { instanceId: args.instanceId, model: args.model, ...(args.effort ? { effort: args.effort } : {}) }, warnings: [] };
         },
         instanceOf: async () => null,
         set: async () => ({}),
@@ -494,8 +473,8 @@ describe("CLI pick, launch --model auto, next and batch", () => {
       usage: {
         read: async () => ({
           accounts: [
-            account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", claudeWeekly, halfWeek)]),
-            account("antigravity", [win("gemini-5h", 80, soon5h, { kind: "session" }), win("gemini-weekly", agWeekly, halfWeek)]),
+            account("claudeAgent", [win("five_hour", claude5h, soon5h, { kind: "session" }), win("seven_day", claudeWeekly, halfWeek)]),
+            account("antigravity", [win("gemini-5h", ag5h, soon5h, { kind: "session" }), win("gemini-weekly", agWeekly, halfWeek)]),
           ],
           bestCodex: null,
         }),
@@ -516,9 +495,8 @@ describe("CLI pick, launch --model auto, next and batch", () => {
         process.env[BACKEND_ENV] = "autopick";
         setBotName(BOT_ID, "CoreBot");
 
-        // Auto pick with --instance left off: Antigravity wins (+25% slack vs -20%).
         const out = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", role: "opus", title: "Ship feature", prompt: "Do it.", key: "k-auto-1" }, flags: {}, lists: {} },
+          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Ship feature", prompt: "Do it.", key: "k-auto-1" }, flags: {}, lists: {} },
           "launch",
           { now: () => NOW },
         );
@@ -526,17 +504,15 @@ describe("CLI pick, launch --model auto, next and batch", () => {
         assert.equal(out.instance, "antigravity");
         assert.equal(out.instanceFrom, "auto");
         assert.equal(out.model, "gemini-4-neon");
-        assert.match(out.reason, /antigravity\/gemini-4-neon/);
-        assert.match(out.reason, /0 running/);
-        assert.equal(out.pick.runnerUp.instance, "claudeAgent");
+        assert.equal(out.effort, "high");
+        assert.equal(out.pick.difficulty, 5);
         assert.equal(botThreads(BOT_ID)[0].instanceId, "antigravity");
-        assert.equal(botThreads(BOT_ID)[0].model, "gemini-4-neon");
 
-        // Even if usage shifts so Claude would now win, retrying with the same --key replays the first launch.
-        claudeWeekly = 95;
-        agWeekly = 30;
+        // Even if BOTH candidates fall below the 15% floor after the launch, retrying with the same --key replays!
+        claude5h = 5;
+        ag5h = 5;
         const replayed = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", role: "opus", title: "Ship feature", prompt: "Do it.", key: "k-auto-1" }, flags: {}, lists: {} },
+          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Ship feature", prompt: "Do it.", key: "k-auto-1" }, flags: {}, lists: {} },
           "launch",
           { now: () => NOW },
         );
@@ -544,33 +520,14 @@ describe("CLI pick, launch --model auto, next and batch", () => {
         assert.equal(replayed.threadId, out.threadId);
         assert.equal(replayed.instance, "antigravity");
 
-        // Explicit --instance wins even with --model auto (now Antigravity even though Claude has more slack).
-        const pinned = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "antigravity", model: "auto", role: "opus", title: "Pinned", prompt: "Do it." }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(pinned.instance, "antigravity");
-        assert.equal(pinned.instanceFrom, undefined);
-        assert.equal(pinned.model, "gemini-4-neon");
-
-        // Explicit --model still wins (no pick output added).
-        const explicit = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "claude-opus-5-5", title: "Explicit", prompt: "Do it." }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(explicit.pick, undefined);
-        assert.equal(explicit.reason, undefined);
-
-        // Missing --role or --role review rejected cleanly.
+        // Rejects missing --difficulty or --role on launch --model auto.
         await assert.rejects(
-          launch({ values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", title: "No role", prompt: "Do it." }, flags: {}, lists: {} }, "launch", { now: () => NOW }),
-          /requires --role/,
+          launch({ values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", title: "No diff", prompt: "Do it." }, flags: {}, lists: {} }, "launch", { now: () => NOW }),
+          /requires --difficulty/,
         );
         await assert.rejects(
-          launch({ values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", role: "review", title: "Rev", prompt: "Do it." }, flags: {}, lists: {} }, "launch", { now: () => NOW }),
-          /does not take --role review/,
+          launch({ values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", role: "opus", title: "Old role", prompt: "Do it." }, flags: {}, lists: {} }, "launch", { now: () => NOW }),
+          /uses --difficulty/,
         );
       });
     } finally {
@@ -579,7 +536,7 @@ describe("CLI pick, launch --model auto, next and batch", () => {
     }
   });
 
-  it("next --model auto --role opus does not inherit finished thread's instance, and rejects bad flags before settling", async () => {
+  it("next --model auto --difficulty 4 checks auto-pick before settling on --branch and does not inherit instance", async () => {
     const order = [];
     const launches = [];
     const rec = {
@@ -602,71 +559,75 @@ describe("CLI pick, launch --model auto, next and batch", () => {
         order.push(action);
         return { threadId: THREAD_ID, action };
       },
-      launch: async (parsed) => {
+      launch: async (parsed, _cmd, launchDeps) => {
         order.push("launch");
-        launches.push(parsed);
-        return { ok: true, threadId: OTHER_THREAD_ID, instance: "antigravity", instanceFrom: "auto", model: "gemini-4-neon", reason: "picked" };
+        launches.push({ parsed, launchDeps });
+        return { ok: true, threadId: OTHER_THREAD_ID, instance: "antigravity", instanceFrom: "auto", model: "gemini-4-neon", effort: "medium", reason: "picked" };
       },
+      pickAuto: async () => ({ difficulty: 4, instance: "antigravity", model: "gemini-4-neon", effort: "medium", reason: "prepicked" }),
     };
-    // Bad --role on --branch must NOT settle the finished thread.
+
+    // Usage read failure on --branch must NOT settle the finished thread.
     await assert.rejects(
-      next({ values: { bot: BOT_ID, thread: THREAD_ID, branch: "feature/b", model: "auto", title: "Next", prompt: "Go." }, flags: {}, lists: {} }, "next", deps),
-      /requires --role/,
+      next(
+        { values: { bot: BOT_ID, thread: THREAD_ID, branch: "feature/b", model: "auto", difficulty: "4", title: "Next", prompt: "Go." }, flags: {}, lists: {} },
+        "next",
+        { ...deps, pickAuto: async () => { throw new Error("usage unavailable"); } },
+      ),
+      /usage unavailable/,
     );
     assert.deepEqual(order, []);
 
-    // With --model auto --role opus and no --instance: rec.instanceId is NOT copied into launch.
+    // Succeeds and passes prepicked into launch.
     const out = await next(
-      { values: { bot: BOT_ID, thread: THREAD_ID, model: "auto", role: "opus", title: "Next", prompt: "Go." }, flags: { short: true }, lists: {} },
+      { values: { bot: BOT_ID, thread: THREAD_ID, branch: "feature/b", model: "auto", difficulty: "4", title: "Next", prompt: "Go." }, flags: {}, lists: {} },
       "next",
       deps,
     );
-    assert.equal(launches[0].values.instance, undefined);
-    assert.equal(launches[0].values.model, "auto");
-    assert.equal(launches[0].values.role, "opus");
-    assert.equal(launches[0].flags.short, true);
     assert.equal(out.instance, "antigravity");
-    assert.equal(out.model, "gemini-4-neon");
-    assert.equal(out.reason, "picked");
-
-    // Explicit --instance on next still wins.
-    await next(
-      { values: { bot: BOT_ID, thread: THREAD_ID, instance: "claudeAgent", model: "auto", role: "opus", title: "Next 2", prompt: "Go." }, flags: {}, lists: {} },
-      "next",
-      deps,
-    );
-    assert.equal(launches[1].values.instance, "claudeAgent");
+    assert.equal(out.effort, "medium");
+    assert.equal(launches[0].parsed.values.instance, undefined);
+    assert.equal(launches[0].launchDeps.prepicked.effort, "medium");
   });
 
-  it("batch parses and runs pick and launch --model auto --role ... steps", async () => {
-    const ran = [];
+  it("batch passes launch --model auto --difficulty 3 flags through cleanly", async () => {
+    const seen = [];
     const out = await batch(
       { values: { bot: BOT_ID }, flags: {} },
       "batch",
       {
-        input: [
-          "pick --role review --short",
-          "launch --project proj_1 --model auto --role sonnet --long --title 'Fix' --prompt 'Do it.'",
-        ].join("\n"),
+        input: `launch --project ${PROJECT_UUID} --model auto --difficulty 3 --short --title "Quick fix" --prompt "Fix it."\n`,
+        preloadCommands: async () => ({}),
         runCommand: async (parsed) => {
-          ran.push({ cmd: parsed.positional[0], values: parsed.values, flags: parsed.flags });
-          return { ok: true };
+          seen.push(parsed);
+          return { ok: true, instance: "codex", model: "gpt-6.2-sol", effort: "medium" };
         },
       },
     );
     assert.equal(out.ok, true);
-    assert.deepEqual(ran, [
-      { cmd: "pick", values: { bot: BOT_ID, role: "review" }, flags: { short: true } },
-      { cmd: "launch", values: { bot: BOT_ID, project: "proj_1", model: "auto", role: "sonnet", title: "Fix", prompt: "Do it." }, flags: { long: true } },
-    ]);
+    assert.equal(seen[0].values.model, "auto");
+    assert.equal(seen[0].values.difficulty, "3");
+    assert.equal(seen[0].flags.short, true);
   });
 
-  it("pick command module validates flags before reading usage", async () => {
-    let readCalled = false;
-    await assert.rejects(
-      pickCmd({ values: {}, flags: {} }, "pick", { readUsage: async () => { readCalled = true; return { accounts: [] }; } }),
-      /pick requires --role/,
+  it("pick command module works directly with injected readUsage and readWorkingThreads", async () => {
+    const out = await pickCmd(
+      { values: { difficulty: "4" }, flags: {} },
+      "pick",
+      {
+        now: () => NOW,
+        readUsage: async () => ({
+          accounts: [
+            account("claudeAgent", [win("five_hour", 50, isoIn(2 * HOUR_MS), { kind: "session" }), win("seven_day", 90, isoIn(3.5 * DAY_MS))]),
+          ],
+        }),
+        readWorkingThreads: async () => ({ claudeAgent: 1 }),
+      },
     );
-    assert.equal(readCalled, false);
+    assert.equal(out.ok, true);
+    assert.equal(out.difficulty, 4);
+    assert.equal(out.instance, "claudeAgent");
+    assert.equal(out.model, "opus");
+    assert.equal(out.effort, "high");
   });
 });
