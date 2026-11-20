@@ -553,16 +553,24 @@ describe("the bot's own settle", () => {
   const t0 = "2026-11-17T19:50:00.000Z";
   const END = "2026-11-17T20:03:30.000Z";
 
-  it("settled by the bot before its last end reached it: that end still goes out as the final wake (it may be a failure)", async () => {
+  it("settled by the bot after its last end, before that end reached it: the end is stale and dropped, no final wake", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:40.000Z" }] });
     await s.start(running("th_a", 1, t0));
     await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
     assert.deepEqual(s.posts, [], "waiting out its settle window");
     await s.show("2026-11-17T20:03:41.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:03:40.100Z" }));
-    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+    await s.show("2026-11-17T20:10:00.000Z");
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.logs.some((l) => l.event === "skip-stale-thread" && l.reason === "settled-after"));
+    // Settled by T3 instead (a merge): the end still goes out as the final wake.
+    const t3 = setup();
+    await t3.start(running("th_a", 1, t0));
+    await t3.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
+    await t3.show("2026-11-17T20:03:41.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:03:40.100Z" }));
+    assert.deepEqual(t3.posts.map((p) => [p.status, p.final]), [["completed", true]]);
   });
 
-  it("stopped and settled by the bot while its run went on: the run's later failure goes out as stopped on purpose, no retry", async () => {
+  it("stopped and settled by the bot while its run went on: the run's later failure is the bot's doing, so no wake", async () => {
     // The bot ran `stop`, then `settle`, mid-run; the run went on and failed (a provider stream closed) after.
     const marks = { botStoppedAt: "2026-11-17T19:52:00.000Z", botSettledAt: "2026-11-17T19:52:10.000Z" };
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", ...marks }] });
@@ -570,19 +578,16 @@ describe("the bot's own settle", () => {
     await s.show("2026-11-17T19:52:11.000Z", running("th_a", 1, t0, { settledAt: "2026-11-17T19:52:10.100Z" }));
     await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { status: "failed", settledAt: "2026-11-17T19:52:10.100Z" }));
     await s.show("2026-11-17T20:05:00.000Z");
-    const wake = s.posts.find((p) => p.status === "failed");
-    assert.ok(wake, "the run's end still reaches the bot");
-    assert.deepEqual(wake.stoppedOnPurpose, { by: "settle", at: "2026-11-17T19:52:10.000Z" });
-    assert.equal(wakeHints(wake).next, "stopped-on-purpose: you settled this thread while the run was going; don't resend, report the outcome if it matters");
-    // Stopped only: the run's end is what the stop caused, nothing to read.
+    assert.deepEqual(s.posts, [], "no stopped-on-purpose wake");
+    assert.ok(s.logs.some((l) => l.event === "skip-stale-thread" && l.reason === "stopped-on-purpose"));
+    // Stopped only: the interrupted end is what the stop caused.
     const stopped = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botStoppedAt: "2026-11-17T19:52:00.000Z" }] });
     await stopped.start(running("th_a", 1, t0));
     await stopped.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END, { status: "interrupted" }));
     await stopped.show("2026-11-17T20:05:00.000Z");
-    const ended = stopped.posts.find((p) => p.status === "interrupted");
-    assert.deepEqual(ended?.stoppedOnPurpose, { by: "stop", at: "2026-11-17T19:52:00.000Z" });
-    assert.deepEqual(wakeHints(ended), { readNeeded: false, next: "stopped-on-purpose: you stopped this thread while the run was going; don't resend" });
-    // The same run without the bot's marks: the usual failure hint.
+    await stopped.show("2026-11-18T20:05:00.000Z");
+    assert.deepEqual(stopped.posts, [], "nothing, not even a day-later idle reminder");
+    // The same run without the bot's marks: the usual failure wake.
     const plain = setup();
     await plain.start(running("th_a", 1, t0));
     await plain.show("2026-11-17T19:52:11.000Z", running("th_a", 1, t0, { settledAt: "2026-11-17T19:52:10.100Z" }));
@@ -615,12 +620,18 @@ describe("the bot's own settle", () => {
     assert.deepEqual(t3.posts.map((p) => [p.final, p.earlierEnd]), [[true, true]]);
   });
 
-  it("a settle the thread shows later than the bot's (T3's on a merge after the bot reopened it) still owes the final wake", async () => {
+  it("a bot settle made after the end stands even when T3 settles the thread later (no final wake); one made before the end doesn't", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:03:40.000Z" }] });
     await s.start(running("th_a", 1, t0));
     await s.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
     await s.show("2026-11-17T20:09:00.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:09:00.000Z" }));
-    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+    assert.deepEqual(s.posts, []);
+    // A settle mark from before this run started (an earlier turn's, never cleared): the end is news, sent as usual.
+    const old = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T19:40:00.000Z" }] });
+    await old.start(running("th_a", 1, t0));
+    await old.show("2026-11-17T20:03:31.000Z", completed("th_a", 1, t0, END));
+    await old.show("2026-11-17T20:09:00.000Z", completed("th_a", 1, t0, END, { settledAt: "2026-11-17T20:09:00.000Z" }));
+    assert.deepEqual(old.posts.map((p) => [p.status, p.final]), [["completed", true]]);
   });
 
   it("read --settle before the last end's wake went out: the bot read that turn, so the ends folded behind it get no final wake", async () => {
@@ -674,11 +685,14 @@ describe("a stall is no end: the run's end still goes out after it", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["stalled", undefined], ["completed", true]]);
   });
 
-  it("the bot settles after a pending-work stall: the completion still goes out as the final wake", async () => {
-    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", botSettledAt: "2026-11-17T20:25:00.000Z" }] });
+  it("the bot settles after a pending-work stall: it settled with the stall in view, so the completion is dropped as stale", async () => {
+    const tracked = [{ bot: "CoreBot", threadId: "th_a" }];
+    const s = setup({ tracked });
     await stalledFirst(s);
+    tracked[0].botSettledAt = "2026-11-17T20:25:00.000Z";
     await s.show("2026-11-17T20:25:01.000Z", held({ settledAt: "2026-11-17T20:25:00.100Z" }));
-    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["stalled", undefined], ["completed", true]]);
+    await s.show("2026-11-17T20:30:00.000Z");
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["stalled", undefined]]);
   });
 
   it("an unwoken stall stood for the end: settled after it, the thread stays quiet; a stall without the mark doesn't", async () => {

@@ -267,6 +267,7 @@ describe("watcher core: once per state change", () => {
     });
     core.applyHttpSnapshot({ threads: [approval] });
     const first = core.evaluate();
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); // its POST has started
     core.applyHttpSnapshot({ threads: [thread("a")] }); // approved and finished while the POST ran
     await core.evaluate();
     assert.equal(posts.length, 1, "completion waits for the approval delivery");
@@ -291,6 +292,7 @@ describe("watcher core: once per state change", () => {
       threads: [thread("a", { ...running, pendingRuntimeRequest: { id: "req_1", createdAt: AFTER } })],
     });
     const first = core.evaluate();
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); // its POST has started
     core.applyStreamValues([
       { kind: "thread.updated", sequence: 2, location: "active", thread: thread("a") },
       { kind: "thread.updated", sequence: 3, location: "active", thread: thread("a", { ...running, latestRunId: "run_2" }) },

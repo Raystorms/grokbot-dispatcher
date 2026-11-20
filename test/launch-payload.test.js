@@ -1,15 +1,64 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildLaunchPayload, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
+import { buildLaunchPayload, fitRuntimeMode, launchRuntimeMode, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
 import { resolveRuntimeMode } from "../lib/cli/flag-values.js";
+import { runtimeModeFromSettings, t3DefaultRuntimeMode } from "../lib/backend/t3/runtime-default.js";
 
 describe("launch payload", () => {
-  it("defaults runtime to auto in resolver", () => {
-    assert.equal(resolveRuntimeMode({}, {}), "auto");
+  it("--runtime is taken as given (left out: null, the backend's default); explicit full access still needs --allow-full-access", () => {
+    assert.equal(resolveRuntimeMode({}), null);
+    assert.equal(resolveRuntimeMode({ runtime: "full-access" }, { "allow-full-access": true }), "full-access");
+    assert.throws(() => resolveRuntimeMode({ runtime: "full-access" }), /without --allow-full-access/);
+    for (const mode of ["auto", "auto-accept-edits", "approval-required"]) assert.equal(resolveRuntimeMode({ runtime: mode }), mode);
+    assert.throws(() => resolveRuntimeMode({ runtime: "everything" }), /Invalid --runtime "everything"/);
   });
 
-  it("refuses full-access without flag", () => {
-    assert.throws(() => resolveRuntimeMode({ runtime: "full-access" }, {}), /allow-full-access/);
+  it("without --runtime a T3 thread takes T3's own default runtime mode: the project's override, else T3's setting", async () => {
+    const settings = { defaultRuntimeMode: "full-access", projectSettingsOverrides: { proj_1: { defaultRuntimeMode: "approval-required" } } };
+    assert.deepEqual(runtimeModeFromSettings(settings, "proj_1"), { runtimeMode: "approval-required", from: "t3-project" });
+    assert.deepEqual(runtimeModeFromSettings(settings, "proj_2"), { runtimeMode: "full-access", from: "t3-settings" });
+    assert.equal(runtimeModeFromSettings({ defaultRuntimeMode: "everything" }, "proj_1"), null);
+    assert.equal(runtimeModeFromSettings({}, "proj_1"), null);
+    // T3's server answers with its settings resolved (its built-in default filled in).
+    const fromServer = await t3DefaultRuntimeMode("tok", "proj_2", { getConfig: async () => ({ settings }), readSettingsFile: () => assert.fail("not read") });
+    assert.deepEqual(fromServer, { runtimeMode: "full-access", from: "t3-settings" });
+    // Unanswered: T3's settings file (sparse: a value equal to T3's built-in default is left out of it).
+    const down = async () => {
+      throw new Error("socket closed");
+    };
+    assert.deepEqual(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: down, readSettingsFile: () => settings }), { runtimeMode: "approval-required", from: "t3-project" });
+    // Neither says: null, and the launch keeps today's default (auto).
+    assert.equal(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: down, readSettingsFile: () => ({}) }), null);
+    assert.equal(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: async () => ({ settings: {} }), readSettingsFile: () => null }), null);
+    // T3's default of full access reaches an Antigravity thread unchanged (no approval on every command).
+    const asked = (await t3DefaultRuntimeMode("tok", "proj_2", { getConfig: async () => ({ settings }) })).runtimeMode;
+    assert.deepEqual(fitRuntimeMode(asked, ["approval-required", "auto-accept-edits", "full-access"], "antigravity"), { runtimeMode: "full-access" });
+  });
+
+  it("sends full access to a T3 provider that offers it, unchanged", () => {
+    // Antigravity offers approval-required, auto-accept-edits and full-access; Grok approval-required, auto, full-access.
+    assert.deepEqual(fitRuntimeMode("full-access", ["approval-required", "auto-accept-edits", "full-access"], "antigravity"), { runtimeMode: "full-access" });
+    assert.deepEqual(fitRuntimeMode("full-access", ["approval-required", "auto", "full-access"], "grok"), { runtimeMode: "full-access" });
+    // A provider that lists no modes takes every one.
+    assert.deepEqual(fitRuntimeMode("full-access", null, "claudeAgent"), { runtimeMode: "full-access" });
+  });
+
+  it("falls back to the widest mode a T3 provider offers below the one asked for, and says so", () => {
+    const fx = fitRuntimeMode("full-access", ["approval-required", "auto"], "fx");
+    assert.equal(fx.runtimeMode, "auto");
+    assert.match(fx.warning, /fx does not offer runtime "full-access" .*runs in "auto"/);
+    // Never wider than asked: auto on Antigravity is auto-accept-edits, not full-access.
+    assert.equal(fitRuntimeMode("auto", ["approval-required", "auto-accept-edits", "full-access"], "antigravity").runtimeMode, "auto-accept-edits");
+    assert.equal(fitRuntimeMode("auto-accept-edits", ["approval-required", "full-access"], "kiro").runtimeMode, "approval-required");
+  });
+
+  it("the launch's runtime mode: the flag, else T3's default (both fitted), else the fallback sent as it always was (Codex review)", () => {
+    const supported = ["approval-required", "auto-accept-edits", "full-access"];
+    assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: null, supported, instanceId: "antigravity" }), { runtimeMode: "auto", runtimeFrom: "default" });
+    assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: { runtimeMode: "full-access", from: "t3-settings" }, supported, instanceId: "antigravity" }), { runtimeMode: "full-access", runtimeFrom: "t3-settings" });
+    assert.deepEqual(launchRuntimeMode({ flag: "approval-required", byDefault: { runtimeMode: "full-access", from: "t3-project" }, supported }), { runtimeMode: "approval-required", runtimeFrom: "flag" });
+    const fitted = launchRuntimeMode({ flag: "auto", byDefault: null, supported, instanceId: "antigravity" });
+    assert.deepEqual([fitted.runtimeMode, fitted.runtimeFrom, Boolean(fitted.warning)], ["auto-accept-edits", "flag", true]);
   });
 
   it("builds orchestration v2 shape", () => {

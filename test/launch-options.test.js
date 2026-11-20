@@ -102,6 +102,29 @@ describe("launch options: what the backend needs", () => {
       assert.deepEqual(logged.threads.map((t) => t.threadId), ["th_1"]);
       assert.equal(logged.threads[0].instanceId, undefined);
       assert.ok(JSON.stringify(logged.sent).includes("msg_1"), "its first message is the bot's");
+      // No --runtime: the backend's default (null to it); this one has none, so the thread runs as today, in auto.
+      assert.equal(launched[1].runtimeMode, null);
+      assert.deepEqual([out.runtimeMode, out.runtimeFrom], ["auto", "default"]);
+      for (const [extra, flags, want] of [
+        [{ runtime: "approval-required" }, {}, "approval-required"],
+        [{ runtime: "full-access" }, { "allow-full-access": true }, "full-access"],
+      ]) {
+        calls.length = 0;
+        const again = await withHome(home, () => {
+          process.env[BACKEND_ENV] = "plain";
+          return launch({ values: { ...values, ...extra }, flags, lists: {} });
+        });
+        assert.equal(calls.find((c) => c[0] === "launch")[1].runtimeMode, want, JSON.stringify([extra, flags]));
+        assert.deepEqual([again.runtimeMode, again.runtimeFrom], [want, "flag"]);
+      }
+      // Explicit full access still needs --allow-full-access.
+      await assert.rejects(
+        withHome(home, () => {
+          process.env[BACKEND_ENV] = "plain";
+          return launch({ values: { ...values, runtime: "full-access" }, flags: {}, lists: {} });
+        }),
+        /without --allow-full-access/,
+      );
     } finally {
       unregister();
       rmSync(home, { recursive: true, force: true });

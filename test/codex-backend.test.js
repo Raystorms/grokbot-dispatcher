@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
 import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand } from "../lib/backend/codex/daemon.js";
-import { turnSettings } from "../lib/backend/codex/sandbox.js";
+import { threadSandbox, turnSettings } from "../lib/backend/codex/sandbox.js";
 import { approveRequest, compactThread, launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
 import { createCodexStream, POLL_IDLE_MS, POLL_MS, SYNC_MS } from "../lib/backend/codex/live.js";
@@ -162,8 +162,18 @@ describe(`the Codex daemon connection (fixtures from codex ${CODEX_VERSION})`, (
 });
 
 describe("the Codex sandbox", () => {
-  it("workspace-write without network, approvals on request, and no writable root beyond the worktree", () => {
-    const s = turnSettings({ model: "gpt-6-luna", effort: "low" });
+  it("full access: the danger-full-access sandbox and approval never, so nothing asks", () => {
+    const s = turnSettings({ model: "gpt-6-luna", effort: "low", runtimeMode: "full-access" });
+    assert.equal(s.approvalPolicy, "never");
+    assert.deepEqual(s.sandboxPolicy, { type: "dangerFullAccess" });
+    assert.deepEqual(threadSandbox("full-access"), { approvalPolicy: "never", sandbox: "danger-full-access" });
+  });
+
+  it("a narrower mode (or a thread recorded without one): workspace-write without network, approvals on request, and no writable root beyond the worktree", () => {
+    for (const runtimeMode of ["auto", "auto-accept-edits", "approval-required", null]) {
+      assert.deepEqual(threadSandbox(runtimeMode), { approvalPolicy: "on-request", sandbox: "workspace-write" }, String(runtimeMode));
+    }
+    const s = turnSettings({ model: "gpt-6-luna", effort: "low", runtimeMode: "auto" });
     assert.equal(s.approvalPolicy, "on-request");
     // No git folder is made writable: a linked worktree's `commondir` or `config.worktree` would let the agent
     // choose what git runs next time outside the sandbox, so a commit asks for approval instead.
@@ -799,6 +809,28 @@ describe("Codex review fixes (round 2)", () => {
       const refused = fakeConn({ "thread/start": { thread: { id: codexUuid(12) } }, "turn/start": () => Promise.reject(new Error("refused")) });
       await assert.rejects(launchThread({ bot: BOT }, spec, refused), /did not start/);
       assert.equal(findSession(threadIdOf(codexUuid(12))).state, "stopped");
+    });
+  });
+
+  it("a thread launched with a narrower --runtime keeps the sandbox and approvals on request, on its first turn and the next", async () => {
+    const wt = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
+    homes.push(wt);
+    const spec = { title: "t", modelSelection: { model: "gpt-6-luna" }, runtimeMode: "auto", workspace: { type: "worktree", path: wt, branch: "feat" }, prompt: "go" };
+    await withHome(newHome(), async () => {
+      const conn = fakeConn({
+        "thread/start": { thread: { id: codexUuid(14) } },
+        "thread/resume": { thread: { status: { type: "idle" } } },
+        "thread/turns/list": { data: [] },
+      });
+      const out = await launchThread({ bot: BOT }, spec, conn);
+      assert.equal(out.runtimeMode, "auto");
+      await sendPrompt({ bot: BOT }, out.threadId, "next", {}, conn);
+      const start = conn.sent.find((c) => c.method === "thread/start").params;
+      assert.deepEqual([start.approvalPolicy, start.sandbox], ["on-request", "workspace-write"]);
+      const turns = conn.sent.filter((c) => c.method === "turn/start").map((c) => c.params);
+      assert.equal(turns.length, 2);
+      for (const t of turns) assert.deepEqual([t.approvalPolicy, t.sandboxPolicy.type], ["on-request", "workspaceWrite"]);
+      assert.doesNotMatch(JSON.stringify(conn.sent), /danger|"never"/);
     });
   });
 
@@ -1450,6 +1482,20 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         assert.equal(out.decision, "accept");
         await until(() => answers().length === 1, "the answer reached the daemon");
         assert.deepEqual(answers()[0].result, { decision: "accept" });
+      }),
+    );
+  });
+
+  it("approve --all answers the one approval Codex shows, and says so (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = pendingAsk(27, "item/commandExecution/requestApproval", {});
+        const before = answers().length;
+        const out = await approveRequest({ bot: BOT }, { threadId, decision: "accept", all: true }, { askReplayMs: 2_000 });
+        assert.equal(out.requestIds.length, 1);
+        assert.equal(out.requestIds[0], out.requestId);
+        assert.match(out.note, /one approval at a time/);
+        await until(() => answers().length === before + 1, "the answer reached the daemon");
       }),
     );
   });

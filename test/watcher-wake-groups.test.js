@@ -321,6 +321,24 @@ describe("wake groups: holding and carrying", () => {
     assert.equal(carriers.length, 1);
   });
 
+  it("a held member that went stale while its result was read is not carried (Codex review)", async () => {
+    let release = null;
+    let blocking = false;
+    const s = setup({ gate: (id) => (blocking && id === "th_a" ? new Promise((r) => (release = r)) : null) });
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    assert.deepEqual(s.posts, [], "A is held while B works");
+    blocking = true;
+    const due = s.show(3, completed("th_a", 1, 1), completed("th_b", 1, 3));
+    await flush();
+    assert.ok(release, "A's result is being read");
+    // The user archives A meanwhile: its held end went stale.
+    s.core.applyStreamValues([{ kind: "thread.updated", sequence: 10_000, thread: completed("th_a", 1, 1, { archivedAt: iso(3) }) }]);
+    release();
+    await due;
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.group?.members.filter((m) => m.state === "carried").map((m) => m.threadId)]), [["th_b", []]]);
+  });
+
   it("a thread in no group, or alone in one, is woken as before", async () => {
     const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a", group: "solo" }, { bot: "CoreBot", threadId: "th_b" }] });
     await s.start(running("th_a"), running("th_b"));
