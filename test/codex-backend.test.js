@@ -1486,6 +1486,20 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
     );
   });
 
+  it("approve --all answers the one approval Codex shows, and says so (Codex review)", async () => {
+    await withHome(newHome(), () =>
+      withCodexHome(daemon, async () => {
+        const threadId = pendingAsk(27, "item/commandExecution/requestApproval", {});
+        const before = answers().length;
+        const out = await approveRequest({ bot: BOT }, { threadId, decision: "accept", all: true }, { askReplayMs: 2_000 });
+        assert.equal(out.requestIds.length, 1);
+        assert.equal(out.requestIds[0], out.requestId);
+        assert.match(out.note, /one approval at a time/);
+        await until(() => answers().length === before + 1, "the answer reached the daemon");
+      }),
+    );
+  });
+
   it("approve refuses an ask that is a question, not an approval, instead of calling it answered", async () => {
     await withHome(newHome(), () =>
       withCodexHome(daemon, async () => {

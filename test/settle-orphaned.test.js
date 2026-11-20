@@ -121,6 +121,13 @@ describe("settle on T3", () => {
     assert.ok(KNOWN_ERROR_CODES.has("provider-session-gone"), "the code reaches the CLI output");
   });
 
+  it("an orphan whose run can't be told interrupts nothing (never the healthy run going now): provider-session-gone (Codex review)", async () => {
+    const projection = { ...stuck(), runs: [{ id: "r2", status: "failed" }, { id: "r3", status: "running" }], nodes: [] };
+    const { log, deps } = fakeT3({ projections: [projection], answer: (cmd) => (cmd.type === "thread.settle" ? SETTLE_BLOCKED(cmd.threadId) : null) });
+    await assert.rejects(settleThread("tok", "th_1", deps), (e) => e.code === "provider-session-gone" && /its run can't be told/.test(e.message));
+    assert.deepEqual(log.dispatched.map((c) => c.type), ["thread.settle"], "no run.interrupt");
+  });
+
   it("still refused after the interrupt: provider-session-gone", async () => {
     const { deps } = fakeT3({ projections: [stuck()], answer: (cmd) => (cmd.type === "thread.settle" ? SETTLE_BLOCKED(cmd.threadId) : null) });
     await assert.rejects(settleThread("tok", "th_1", deps), (e) => e.code === "provider-session-gone" && /still pending after its run was interrupted/.test(e.message));
