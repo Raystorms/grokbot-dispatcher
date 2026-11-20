@@ -8,6 +8,17 @@ import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { wakeHints } from "../lib/wake/hints.js";
 import { staleReason } from "../lib/watcher/core/stale.js";
 import { THREAD_ID } from "./fixtures.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
+
+/** What a restarted watcher reads: `state` written to a state file and read back through the store. */
+function restartState(state) {
+  const stateFile = path.join(mkdtempSync(path.join(tmpdir(), "gd-spam-state-")), "notify-state.json");
+  writeNotifyState(state, { stateFile });
+  return readNotifyState({ stateFile }).state;
+}
 
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
 const T0 = "2026-10-23T09:00:00.000Z";
@@ -38,13 +49,13 @@ const asking = (n, startSec, id, askedSec) => running(n, startSec, { status: "wa
 const request = (id, askedSec, command, status = "pending") => ({ id, kind: "command", status, createdAt: at(askedSec), responseCapability: { type: "live", providerSessionId: "s" }, command });
 
 /** Core on a fake clock; `tracked` is live (a test sets the bot's stop or settle marks on it as the bot would). */
-function setup({ wake } = {}) {
-  const clock = { now: Date.parse(T0) };
+function setup({ wake, state: saved, now } = {}) {
+  const clock = { now: Date.parse(now ?? T0) };
   const posts = [];
   const logs = [];
   const timers = [];
   const env = { requests: [] };
-  const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
+  const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
   const projection = () => ({
     runs: [],
@@ -71,6 +82,8 @@ function setup({ wake } = {}) {
     fetchResultProjection: async () => projection(),
     readSent: () => ({ messages: new Map(), requests: new Map() }),
     lastReadAt: () => null,
+    // A wake's usage read, held while `env.usageGate` is set: the delivery waits there.
+    usageForWake: () => env.usageGate ?? null,
     readTakeovers: () => ({ threads: {} }),
     updateTakeover: () => null,
   });
@@ -92,7 +105,9 @@ function setup({ wake } = {}) {
     core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
     await core.evaluate();
   };
-  return { core, posts, logs, env, state, tracked, show, start };
+  /** The shell as T3 shows it now, applied without a pass of its own (a stream update evaluates what it needs). */
+  const glance = (thread) => core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
+  return { core, posts, logs, env, state, tracked, show, start, glance };
 }
 
 describe("approval wakes pooled per thread", () => {
@@ -151,15 +166,49 @@ describe("approval wakes pooled per thread", () => {
 });
 
 describe("stale wakes are dropped", () => {
-  it("an approval whose thread the bot stopped after it was asked is dropped, and counts as told", async () => {
+  it("an approval the bot's stop ended is dropped as gone; a stop or settle that hasn't taken effect drops nothing (Codex review)", async () => {
     const s = setup();
     await s.start(running(1, 0));
     s.env.requests = [request("a1", 10, "git status")];
     await s.show(10, asking(1, 0, "a1", 10));
     s.tracked[0].botStoppedAt = at(12);
-    await s.show(16, asking(1, 0, "a1", 10));
+    await s.show(13, completed(1, 0, 13, { status: "interrupted" }));
+    await s.show(20);
     assert.deepEqual(s.posts, []);
-    assert.ok(s.logs.some((l) => l.event === "skip-stale-thread" && l.reason === "stopped-after" && l.status === "approval-pending"));
+    // The marks are written before the command reaches T3: a settle T3 refuses (the approval still waits) and a stop
+    // still under way must not swallow the approval's only wake.
+    for (const mark of [{ botSettledAt: at(12) }, { botStoppedAt: at(12) }]) {
+      const t = setup();
+      await t.start(running(1, 0));
+      t.env.requests = [request("a1", 10, "git status")];
+      await t.show(10, asking(1, 0, "a1", 10));
+      Object.assign(t.tracked[0], mark);
+      await t.show(16, asking(1, 0, "a1", 10));
+      assert.deepEqual(t.posts.map((p) => p.status), ["approval-pending"], JSON.stringify(mark));
+    }
+  });
+
+  it("an approval shown again after another request took its place briefly still wakes the bot (Codex review)", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.env.requests = [request("a1", 10, "git status")];
+    await s.show(10, asking(1, 0, "a1", 10));
+    // a1 is due; while its wake is being built, T3 shows a2 in its place.
+    s.env.requests.push(request("a2", 14, "gh pr view 7"));
+    let release;
+    s.env.usageGate = new Promise((r) => (release = r));
+    const due = s.show(15);
+    await flush();
+    s.glance(asking(1, 0, "a2", 14));
+    s.env.usageGate = null;
+    release(null);
+    await due;
+    assert.equal(s.posts.length, 0, "a1 isn't sent while a2 is shown");
+    // a2 is answered in its own window: a1 shows again, still waiting.
+    s.env.requests[1].status = "resolved";
+    await s.show(17, asking(1, 0, "a1", 10));
+    await s.show(25);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.approval?.kind]), [["approval-pending", "command"]]);
   });
 
   it("a run end the bot settled the thread after, still in its settle window, is dropped: no wake, no final wake, no idle reminder", async () => {
@@ -183,6 +232,19 @@ describe("stale wakes are dropped", () => {
     assert.ok(s.logs.some((l) => l.event === "skip-stale-thread" && l.reason === "archived-after"));
   });
 
+  it("an end folded for the next wake before the bot stopped the thread is not carried by a later wake (Codex review)", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(70, running(2, 70));
+    s.tracked[0].botStoppedAt = at(80);
+    await s.show(81, completed(2, 70, 81, { status: "interrupted" }));
+    await s.show(200, running(3, 200));
+    await s.show(210, completed(3, 200, 210));
+    await s.show(300);
+    assert.deepEqual(s.posts.map((p) => [p.result?.runId, p.foldedEnds]), [[run(3), undefined]]);
+  });
+
   it("the bot's own stop mid-run: the interrupted end is never sent; a later run of the thread wakes as usual", async () => {
     const s = setup();
     await s.start(running(1, 0));
@@ -200,11 +262,14 @@ describe("stale wakes are dropped", () => {
     const live = completed(1, 0, 60, { status: "failed" });
     const item = { key: `failed:${run(1)}`, payload: { status: "failed", at: at(60) } };
     assert.equal(staleReason(item, live, { stoppedAt: at(60) }), "stopped-after");
-    assert.equal(staleReason(item, live, { settledAt: at(61) }), "settled-after");
+    assert.equal(staleReason(item, { ...live, settledAt: at(61) }, { settledAt: at(61) }), "settled-after");
+    assert.equal(staleReason(item, live, { settledAt: at(61) }), null, "a settle the thread doesn't show yet counts for nothing");
+    const asked = { key: "approval:a1", payload: { status: "approval-pending", at: at(60) } };
+    assert.equal(staleReason(asked, live, { stoppedAt: at(61) }), null, "a stop drops a request only by ending it");
     assert.equal(staleReason(item, { ...live, archivedAt: at(90) }, undefined), "archived-after");
     assert.equal(staleReason(item, live, { stoppedAt: at(30) }), "stopped-on-purpose");
     assert.equal(staleReason(item, live, { stoppedAt: at(-10) }), null, "a stop before the run started is another run's");
-    assert.equal(staleReason({ ...item, payload: { status: "failed" } }, live, { settledAt: at(61) }), null);
+    assert.equal(staleReason({ ...item, payload: { status: "failed" } }, { ...live, settledAt: at(61) }, { settledAt: at(61) }), null);
     // A CLI session only gone from its CLI shows archivedAt as when it went: no archive.
     assert.equal(staleReason(item, { ...live, archivedAt: at(60), goneAt: at(60) }, undefined), null);
   });
@@ -242,6 +307,23 @@ describe("per-thread wake cap", () => {
     assert.equal(s.posts.length, 4, "sent once");
   });
 
+  it("a restart keeps the count: a wake held before it still waits for the window (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 0 } });
+    await s.start(running(1, 0));
+    await s.show(10, completed(1, 0, 10));
+    await turn(s, 2, 20);
+    await turn(s, 3, 40);
+    await turn(s, 4, 60);
+    assert.equal(s.posts.length, 3);
+    s.core.flushPersist();
+    const again = setup({ wake: { settleSeconds: 0 }, state: restartState(s.state), now: at(100) });
+    await again.start(completed(4, 60, 70));
+    await again.show(120);
+    assert.equal(again.posts.length, 0, "the window is still full after the restart");
+    await again.show(311);
+    assert.deepEqual(again.posts.map((p) => [p.result?.runId, p.capped?.folded]), [[run(4), 0]]);
+  });
+
   it("is configurable per bot: capWakes 0 turns it off, a bigger cap or a shorter window lets more through", async () => {
     for (const [wake, sent] of [
       [{ settleSeconds: 0, capWakes: 0 }, 5],
@@ -254,6 +336,32 @@ describe("per-thread wake cap", () => {
       for (const [n, sec] of [[2, 20], [3, 40], [4, 60], [5, 80]]) await turn(s, n, sec);
       assert.equal(s.posts.length, sent, JSON.stringify(wake));
     }
+  });
+
+  it("a cap-held approval goes out listing the approvals pending at release, not those when it was held (Codex review)", async () => {
+    const s = setup({ wake: { settleSeconds: 0, approvalPoolSeconds: 0, capWakes: 1 } });
+    await s.start(running(1, 0));
+    await s.show(10, completed(1, 0, 10));
+    s.env.requests = [request("a1", 20, "git status"), request("a2", 20, "git log")];
+    await s.show(20, asking(2, 15, "a1", 20));
+    assert.equal(s.state.threads[THREAD_ID].outcome, "cap-held");
+    s.env.requests = [request("a1", 20, "git status"), request("a2", 20, "git log", "resolved"), request("a3", 100, "rm -rf build")];
+    await s.show(311, asking(2, 15, "a1", 20));
+    assert.equal(s.posts.length, 2);
+    assert.deepEqual(s.posts[1].approvals.map((a) => a.requestId), ["a1", "a3"]);
+    assert.deepEqual(s.posts[1].capped, { folded: 0, maxWakes: 1, windowSec: 300 });
+  });
+
+  it("re-sends wait for room in the cap too (Codex review)", async () => {
+    const s = setup({ wake: { approvalPoolSeconds: 0, capWakes: 1, capWindowSeconds: 3600 } });
+    await s.start(running(1, 0));
+    s.env.requests = [request("a1", 10, "git status")];
+    await s.show(10, asking(1, 0, "a1", 10));
+    assert.equal(s.posts.length, 1);
+    await s.show(10 + 31 * 60);
+    assert.equal(s.posts.length, 1, "no re-send inside the one-wake window");
+    await s.show(10 + 3601);
+    assert.deepEqual(s.posts.map((p) => p.resend), [undefined, 1]);
   });
 
   it("a held approval the user answered meanwhile is not sent; the thread's next wake says it stands for it", async () => {
