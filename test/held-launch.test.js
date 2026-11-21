@@ -20,7 +20,7 @@ import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
 import { withHome } from "./cli-env.js";
-import { BOT_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -280,6 +280,7 @@ describe("pre-launch floor check and held launches", () => {
         {
           bot: BOT_ID,
           backend: "t3",
+          parentThreadId: OTHER_THREAD_ID,
           title: "Held feature",
           prompt: "Implement feature.",
           attachments: [],
@@ -316,6 +317,7 @@ describe("pre-launch floor check and held launches", () => {
             if (launchShouldFail) throw new Error("worktree dirty");
             assert.equal(parsed.flags.force, true);
             assert.equal(launchDeps.prepicked.instance, "antigravity");
+            assert.equal(launchDeps.parentThreadId, OTHER_THREAD_ID, "launched as from the thread it was held from");
             return {
               ok: true,
               threadId: THREAD_ID,
@@ -448,6 +450,8 @@ process.stdin.on("end", () => {
     threadId: "th_child_1",
     argv: process.argv.slice(2),
     backendEnv: process.env.GROKBOT_DISPATCHER_BACKEND ?? null,
+    parentEnv: process.env.T3CODE_THREAD_ID ?? null,
+    dispatchedEnv: process.env.GROKBOT_DISPATCHER_THREAD ?? null,
     cwd: process.cwd(),
     stdin,
   }));
@@ -464,7 +468,14 @@ process.stdin.on("end", () => {
         attachments: [],
         launchArgs: { model: "gpt-6.2-sol", worktree: true },
       });
-      const res = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin });
+      // The watcher's own T3CODE_THREAD_ID (from the shell that started it) never passes on; the held one does.
+      const env = { ...process.env, T3CODE_THREAD_ID: "th_watcher", GROKBOT_DISPATCHER_THREAD: "claude" };
+      const res = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin, env });
+      assert.equal(res.parentEnv, null);
+      const fromThread = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin, env, parentThreadId: "th_lead" });
+      assert.equal(fromThread.parentEnv, "th_lead");
+      // A watcher a dispatched session started doesn't hide the held thread.
+      assert.equal(fromThread.dispatchedEnv, null);
       assert.equal(res.ok, true);
       assert.equal(res.threadId, "th_child_1");
       assert.equal(res.backendEnv, "codex");

@@ -15,26 +15,33 @@ function noRealClis(home) {
 }
 
 /**
+ * The thread variables T3 and Claude Code set in their threads' shells: a test run from inside one would otherwise
+ * launch as from that thread (its runtime mode) or count as inside a dispatched thread. A test that wants one sets it.
+ */
+const HOST_THREAD_VARS = ["T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID"];
+
+/**
  * The environment for running the CLI in a test: the given home (HOME and USERPROFILE) and none of
  * the developer's own GROKBOT_DISPATCHER_* settings (a data dir, watch dir or backend set
- * there would point the CLI at real data), no real `claude` or `codex` (noRealClis), plus `extra`. The watcher is not started unless `extra`
+ * there would point the CLI at real data), no real `claude` or `codex` (noRealClis), no host thread (HOST_THREAD_VARS),
+ * plus `extra`. The watcher is not started unless `extra`
  * says otherwise, and one that is started never updates this checkout by itself (AUTO_UPDATE=0).
  */
 export function cliEnv(home, extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (!k.toUpperCase().startsWith(ENV_PREFIX)) env[k] = v;
+    if (!k.toUpperCase().startsWith(ENV_PREFIX) && !HOST_THREAD_VARS.includes(k)) env[k] = v;
   }
   return { ...env, HOME: home, USERPROFILE: home, [`${ENV_PREFIX}NO_WATCH`]: "1", [`${ENV_PREFIX}AUTO_UPDATE`]: "0", ...noRealClis(home), ...extra };
 }
 
 /**
  * Run `fn` (sync or async) with HOME and USERPROFILE set to `home`, none of this tool's own
- * settings in process.env (as cliEnv) and no real `claude` or `codex` to run (noRealClis), restoring them
- * afterwards.
+ * settings or a host thread in process.env (as cliEnv) and no real `claude` or `codex` to run (noRealClis), restoring
+ * them afterwards.
  */
 export async function withHome(home, fn) {
-  const ours = (k) => k.toUpperCase().startsWith(ENV_PREFIX);
+  const ours = (k) => k.toUpperCase().startsWith(ENV_PREFIX) || HOST_THREAD_VARS.includes(k);
   const saved = Object.fromEntries(Object.keys(process.env).filter((k) => ours(k) || k === "HOME" || k === "USERPROFILE" || k === "CODEX_HOME").map((k) => [k, process.env[k]]));
   for (const k of Object.keys(saved)) delete process.env[k];
   process.env.HOME = home;
