@@ -20,7 +20,7 @@ import { takeoverThread } from "../lib/sessions/thread-actions.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
+import { getThread, upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 
@@ -159,6 +159,24 @@ describe("posting into a taken-over thread", () => {
       assert.deepEqual(fake.posted, [["send", THREAD]]);
     }));
 
+  it("a retry with the --key of a send that went out replays it, though the thread was taken over since", () =>
+    inHome(async (fake) => {
+      await sendIt({}, { key: "k-2" });
+      takeOver();
+      const again = await sendIt({}, { key: "k-2" });
+      assert.equal(again.replayed, true);
+      assert.deepEqual(fake.posted, [["send", THREAD]], "sent once");
+      // A new key is a new message: refused.
+      await assert.rejects(sendIt({}, { key: "k-3" }), refused);
+    }));
+
+  it("a send --keep-open refused by a takeover at send time leaves the thread unmarked", () =>
+    inHome(async (fake) => {
+      fake.hooks.beforePost = () => takeOver();
+      await assert.rejects(sendIt({ "keep-open": true }), refused);
+      assert.notEqual(getThread(THREAD).keepOpen, true);
+    }));
+
   it("a send with --despite-takeover still says the user has it", () =>
     inHome(async () => {
       takeOver();
@@ -223,6 +241,16 @@ describe("next on a taken-over finished thread", () => {
       const out = await next({ values: values(), flags: {}, lists: {} }, "next", deps(order, { onLaunch: () => takeOver() }));
       assert.deepEqual(order, ["launch"]);
       assert.equal(out.settledThreadId, null);
+      assert.ok(out.warnings.some((w) => /taken thread th_1 over/.test(w)));
+    }));
+
+  it("a retry with the --key of a launch that went through still replays it, taken over since", () =>
+    inHome(async () => {
+      takeOver();
+      const order = [];
+      const out = await next({ values: values({ key: "n-1" }), flags: {}, lists: {} }, "next", { ...deps(order), readKey: () => ({ result: { ok: true, threadId: "th_next" } }) });
+      assert.equal(out.threadId, "th_next");
+      assert.deepEqual(order, ["launch"], "the launch replays; the taken-over thread is not settled");
       assert.ok(out.warnings.some((w) => /taken thread th_1 over/.test(w)));
     }));
 
