@@ -18,7 +18,9 @@ describe("launch payload", () => {
     const settings = { defaultRuntimeMode: "full-access", projectSettingsOverrides: { proj_1: { defaultRuntimeMode: "approval-required" } } };
     assert.deepEqual(runtimeModeFromSettings(settings, "proj_1"), { runtimeMode: "approval-required", from: "t3-project" });
     assert.deepEqual(runtimeModeFromSettings(settings, "proj_2"), { runtimeMode: "full-access", from: "t3-settings" });
-    assert.equal(runtimeModeFromSettings({ defaultRuntimeMode: "everything" }, "proj_1"), null);
+    // A mode this version doesn't know (a newer T3's, maybe narrower) is never taken for "nothing set".
+    assert.deepEqual(runtimeModeFromSettings({ defaultRuntimeMode: "everything" }, "proj_1"), { unreadable: true });
+    assert.deepEqual(runtimeModeFromSettings({ defaultRuntimeMode: "full-access", projectSettingsOverrides: { proj_1: { defaultRuntimeMode: "read-only" } } }, "proj_1"), { unreadable: true });
     assert.equal(runtimeModeFromSettings({}, "proj_1"), null);
     // T3's server answers with its settings resolved (its built-in default filled in).
     const fromServer = await t3DefaultRuntimeMode("tok", "proj_2", { getConfig: async () => ({ settings }), readSettingsFile: () => assert.fail("not read") });
@@ -28,11 +30,12 @@ describe("launch payload", () => {
       throw new Error("socket closed");
     };
     assert.deepEqual(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: down, readSettingsFile: () => settings }), { runtimeMode: "approval-required", from: "t3-project" });
-    // T3 says nothing (its server answered, or its file was read or is absent): null, T3's built-in default (full access).
+    // T3 says nothing (its server answered, or its file was read): null, T3's built-in default (full access).
     assert.equal(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: down, readSettingsFile: () => ({}) }), null);
-    assert.equal(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: async () => ({ settings: {} }), readSettingsFile: () => null }), null);
-    // Neither could be read: unreadable, never taken for T3's default.
+    assert.equal(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: async () => ({ settings: {} }), readSettingsFile: () => assert.fail("not read") }), null);
+    // Unanswered and no file read (missing, corrupt or unreadable): unreadable, never taken for T3's default.
     assert.deepEqual(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: down, readSettingsFile: () => null }), { unreadable: true });
+    assert.deepEqual(await t3DefaultRuntimeMode("tok", "proj_1", { getConfig: async () => ({ settings: { defaultRuntimeMode: "read-only" } }) }), { unreadable: true });
     const throwing = () => {
       throw new Error("EBUSY");
     };
@@ -84,7 +87,17 @@ describe("launch payload", () => {
     const unread = launchRuntimeMode({ flag: null, parent: null, byDefault: { unreadable: true }, supported, instanceId: "antigravity" });
     assert.deepEqual([unread.runtimeMode, unread.runtimeFrom], ["auto-accept-edits", "default"]);
     assert.match(unread.warning, /couldn't be read.*Pass --runtime/);
-    assert.deepEqual(launchRuntimeMode({ flag: null, parent, byDefault: { unreadable: true }, supported }), { runtimeMode: "full-access", runtimeFrom: "parent" });
+    // A full-access parent with T3's settings unread: a narrower project override can't be ruled out, so capped at auto.
+    const unsureParent = launchRuntimeMode({ flag: null, parent, byDefault: { unreadable: true }, supported, instanceId: "antigravity" });
+    assert.deepEqual([unsureParent.runtimeMode, unsureParent.runtimeFrom], ["auto-accept-edits", "parent"]);
+    assert.match(unsureParent.warning, /couldn't be read/);
+    assert.deepEqual(launchRuntimeMode({ flag: null, parent: { threadId: "th_1", runtimeMode: "approval-required" }, byDefault: { unreadable: true }, supported }), { runtimeMode: "approval-required", runtimeFrom: "parent" });
+    // A parent in a mode this version doesn't know: auto at most, whatever T3's default, and says why.
+    const unknownParent = launchRuntimeMode({ flag: null, parent: { threadId: "th_1", unknown: "read-only" }, byDefault: { runtimeMode: "full-access", from: "t3-settings" }, supported: null });
+    assert.deepEqual([unknownParent.runtimeMode, unknownParent.runtimeFrom], ["auto", "default"]);
+    assert.match(unknownParent.warning, /"read-only", a runtime mode this version doesn't know/);
+    // --runtime is never second-guessed.
+    assert.deepEqual(launchRuntimeMode({ flag: "full-access", parent: { threadId: "th_1", unknown: "read-only" }, byDefault: { unreadable: true }, supported }), { runtimeMode: "full-access", runtimeFrom: "flag" });
     assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: { runtimeMode: "full-access", from: "t3-settings" }, supported, instanceId: "antigravity" }), { runtimeMode: "full-access", runtimeFrom: "t3-settings" });
     assert.deepEqual(launchRuntimeMode({ flag: "approval-required", byDefault: { runtimeMode: "full-access", from: "t3-project" }, supported }), { runtimeMode: "approval-required", runtimeFrom: "flag" });
     const fitted = launchRuntimeMode({ flag: "auto", byDefault: null, supported, instanceId: "antigravity" });
@@ -109,7 +122,7 @@ describe("launch payload", () => {
     assert.deepEqual(parentRuntimeMode(shell, "th_1"), { threadId: "th_1", runtimeMode: "auto" });
     assert.equal(parentRuntimeMode(shell, "th_3"), null, "an archived thread runs no launch");
     assert.equal(parentRuntimeMode(shell, "th_4"), null, "nor one marked archived");
-    assert.equal(parentRuntimeMode(shell, "th_2"), null, "a mode T3 doesn't have");
+    assert.deepEqual(parentRuntimeMode(shell, "th_2"), { threadId: "th_2", unknown: "everything" }, "a mode this version doesn't know");
     assert.equal(parentRuntimeMode(shell, "th_9"), null, "a thread this T3 doesn't list");
     assert.equal(parentRuntimeMode(shell, null), null, "not run from a T3 thread");
   });

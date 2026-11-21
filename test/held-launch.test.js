@@ -451,6 +451,7 @@ process.stdin.on("end", () => {
     argv: process.argv.slice(2),
     backendEnv: process.env.GROKBOT_DISPATCHER_BACKEND ?? null,
     parentEnv: process.env.T3CODE_THREAD_ID ?? null,
+    dispatchedEnv: process.env.GROKBOT_DISPATCHER_THREAD ?? null,
     cwd: process.cwd(),
     stdin,
   }));
@@ -468,11 +469,13 @@ process.stdin.on("end", () => {
         launchArgs: { model: "gpt-6.2-sol", worktree: true },
       });
       // The watcher's own T3CODE_THREAD_ID (from the shell that started it) never passes on; the held one does.
-      const env = { ...process.env, T3CODE_THREAD_ID: "th_watcher" };
+      const env = { ...process.env, T3CODE_THREAD_ID: "th_watcher", GROKBOT_DISPATCHER_THREAD: "claude" };
       const res = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin, env });
       assert.equal(res.parentEnv, null);
       const fromThread = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin, env, parentThreadId: "th_lead" });
       assert.equal(fromThread.parentEnv, "th_lead");
+      // A watcher a dispatched session started doesn't hide the held thread.
+      assert.equal(fromThread.dispatchedEnv, null);
       assert.equal(res.ok, true);
       assert.equal(res.threadId, "th_child_1");
       assert.equal(res.backendEnv, "codex");
