@@ -24,10 +24,11 @@ import { buildUsageBlock } from "../lib/wake/usage.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
-import { findSession, markSession, readSessionRegistry, recordSession } from "../lib/state/session-registry.js";
+import { findSession, markSession, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { ingestHookEvents, sessionShellThread } from "../lib/sessions/session-feed.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
+import { assertBotMaySendInto } from "../lib/state/thread-access.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { withHome } from "./cli-env.js";
 import { codexUuid } from "./fixtures.js";
@@ -981,6 +982,29 @@ describe("Codex takeover", () => {
     } finally {
       await daemon.close();
     }
+  });
+
+  it("a takeover that lands after the command's own check still stops the send and the compaction before the thread is loaded again", async () => {
+    await withHome(newHome(), async () => {
+      const threadId = threadIdOf(codexUuid(2));
+      recordSession({ bot: BOT, backend: "codex", threadId, sessionId: codexUuid(2), state: "idle" });
+      // The command checked before connecting; the user took the thread over (and the app has it) since.
+      updateTakeover(threadId, () => ({ bot: BOT, state: "taken-over", at: new Date().toISOString() }));
+      const conn = fakeConn({ "thread/resume": { thread: { status: { type: "idle" } } } });
+      await assert.rejects(sendPrompt({ bot: BOT }, threadId, "go on", {}, conn), (e) => e.code === "session-taken-over");
+      await assert.rejects(compactThread({ bot: BOT }, threadId, {}, conn), (e) => e.code === "session-taken-over");
+      // An approval waiting: not answered, nor the thread loaded again, either.
+      updateSessions((sessions) => {
+        sessions[threadId].activity = { approval: { id: "req_1" } };
+      });
+      await assert.rejects(approveRequest({ bot: BOT }, { threadId, decision: "accept" }, { ...conn, askReplayMs: 50 }), (e) => e.code === "session-taken-over");
+      assert.deepEqual(conn.sent.map((c) => c.method), [], "no thread/resume, nothing started");
+      // A session the user has is never forced: --despite-takeover is for T3 threads.
+      assert.throws(() => assertBotMaySendInto(threadId, { force: true }), (e) => e.code === "session-taken-over" && /never forced/.test(e.message));
+      updateTakeover(threadId, () => null);
+      await sendPrompt({ bot: BOT }, threadId, "go on", {}, conn);
+      assert.ok(conn.sent.some((c) => c.method === "turn/start"));
+    });
   });
 });
 
