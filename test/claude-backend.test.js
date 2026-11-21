@@ -166,7 +166,8 @@ describe("what the CLI prints", () => {
   });
 
   it("drops the inherited CLAUDE* variables, but keeps the user's config folder", () => {
-    const env = claudeEnv({ PATH: "/usr/bin", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "x", claude_pid: "9", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd" });
+    // T3CODE_THREAD_ID too: a T3 launch from inside the session must not take the mode of the T3 thread that started it.
+    const env = claudeEnv({ PATH: "/usr/bin", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "x", claude_pid: "9", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd", T3CODE_THREAD_ID: "th_1" });
     assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CONFIG_DIR: "/Users/me/.claude-work", GROKBOT_DISPATCHER_HOME: "/Users/me/gd" });
     // The user's own provider and sign-in settings are kept, so the bot's sessions run as theirs do.
     const own = { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_USE_VERTEX: "1", CLAUDE_CODE_OAUTH_TOKEN: "token-from-setup-token", CLAUDE_CODE_GIT_BASH_PATH: "C:\\Program Files\\Git\\bin\\bash.exe" };
