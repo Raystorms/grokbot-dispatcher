@@ -657,10 +657,13 @@ describe("a CLI session in the watcher", () => {
     });
   });
 
-  it("a T3 thread under takeover is not refused (T3 behaviour is unchanged)", async () => {
+  it("a T3 thread is refused once taken over, not while only paused by the user's typing", async () => {
     await withHome(newHome(), () => {
-      updateTakeover("th_t3", () => ({ bot: BOT, state: "taken-over", at: T0 }));
+      updateTakeover("th_t3", () => ({ bot: BOT, state: "paused", at: T0 }));
       assert.doesNotThrow(() => assertBotMaySendInto("th_t3"));
+      updateTakeover("th_t3", () => ({ bot: BOT, state: "taken-over", at: T0 }));
+      assert.throws(() => assertBotMaySendInto("th_t3"), (e) => e.code === "session-taken-over");
+      assert.doesNotThrow(() => assertBotMaySendInto("th_t3", { force: true }));
     });
   });
 });
