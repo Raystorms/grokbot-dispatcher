@@ -254,6 +254,35 @@ describe("launch --dry-run and multi-problem validation", () => {
     }
   });
 
+  it("without --runtime a launch from a T3 thread runs in that thread's mode, fitted to the provider; else T3's default", async () => {
+    const lead = (runtimeMode) => ({ id: THREAD_ID, title: "Lead", projectId: PROJECT_UUID, status: "running", worktreePath: null, runtimeMode });
+    const args = [
+      "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+      "--project", "myapp", "--instance", "antigravity", "--model", "gemini-4-neon",
+      "--title", "Worker", "--prompt", "Do the part.",
+    ];
+    for (const [parentMode, want, warned] of [["full-access", "full-access", false], ["auto", "auto-accept-edits", true], ["approval-required", "approval-required", false]]) {
+      // T3's own default says approval-required: the launching thread's mode still wins.
+      const h = await setupHarness({ threads: [lead(parentMode)], defaultRuntimeMode: "approval-required" });
+      try {
+        const out = await cli(args, { ...h.env, T3CODE_THREAD_ID: THREAD_ID });
+        assert.equal(out.code, 0, out.stdout + out.stderr);
+        assert.deepEqual([out.json.runtimeMode, out.json.runtimeFrom], [want, "parent"], parentMode);
+        assert.equal((out.json.warnings ?? []).some((w) => /does not offer runtime "auto"/.test(w)), warned, parentMode);
+        // A thread T3 doesn't list, and no thread at all: T3's default.
+        for (const env of [{ ...h.env, T3CODE_THREAD_ID: OTHER_THREAD_ID }, h.env]) {
+          const plain = await cli(args, env);
+          assert.deepEqual([plain.json.runtimeMode, plain.json.runtimeFrom], ["approval-required", "t3-settings"]);
+        }
+        // --runtime wins over the launching thread.
+        const flagged = await cli([...args, "--runtime", "approval-required"], { ...h.env, T3CODE_THREAD_ID: THREAD_ID });
+        assert.deepEqual([flagged.json.runtimeMode, flagged.json.runtimeFrom], ["approval-required", "flag"]);
+      } finally {
+        h.cleanup();
+      }
+    }
+  });
+
   it("clean launch --dry-run returns what it would do without creating a thread, worktree, branch, or state files", async () => {
     const h = await setupHarness();
     try {

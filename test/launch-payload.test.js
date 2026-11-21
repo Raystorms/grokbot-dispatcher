@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildLaunchPayload, fitRuntimeMode, launchRuntimeMode, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
+import { buildLaunchPayload, fitRuntimeMode, launchRuntimeMode, parentRuntimeMode, workspaceStrategyFromFlags } from "../lib/backend/t3/launch.js";
+import { callingT3ThreadId } from "../lib/env.js";
 import { resolveRuntimeMode } from "../lib/cli/flag-values.js";
 import { runtimeModeFromSettings, t3DefaultRuntimeMode } from "../lib/backend/t3/runtime-default.js";
 
@@ -52,13 +53,41 @@ describe("launch payload", () => {
     assert.equal(fitRuntimeMode("auto-accept-edits", ["approval-required", "full-access"], "kiro").runtimeMode, "approval-required");
   });
 
-  it("the launch's runtime mode: the flag, else T3's default (both fitted), else the fallback sent as it always was (Codex review)", () => {
+  it("the launch's runtime mode: the flag, else the launching thread's, else T3's default, else full access (each fitted)", () => {
     const supported = ["approval-required", "auto-accept-edits", "full-access"];
-    assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: null, supported, instanceId: "antigravity" }), { runtimeMode: "auto", runtimeFrom: "default" });
+    // Nothing says: full access (T3's built-in default), never auto, which Antigravity would run as auto-accept-edits.
+    assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: null, supported, instanceId: "antigravity" }), { runtimeMode: "full-access", runtimeFrom: "default" });
+    const fx = launchRuntimeMode({ flag: null, byDefault: null, supported: ["approval-required", "auto"], instanceId: "fx" });
+    assert.deepEqual([fx.runtimeMode, fx.runtimeFrom, Boolean(fx.warning)], ["auto", "default", true]);
+    // A worker a thread launches runs as that thread does, over T3's default; --runtime still wins.
+    const parent = { threadId: "th_1", runtimeMode: "full-access" };
+    const approval = { runtimeMode: "approval-required", from: "t3-project" };
+    assert.deepEqual(launchRuntimeMode({ flag: null, parent, byDefault: approval, supported, instanceId: "antigravity" }), { runtimeMode: "full-access", runtimeFrom: "parent" });
+    assert.deepEqual(launchRuntimeMode({ flag: "approval-required", parent, byDefault: null, supported }), { runtimeMode: "approval-required", runtimeFrom: "flag" });
+    // A Claude parent in auto: Antigravity has no auto, so the worker steps down to auto-accept-edits, as T3's own
+    // delegate_task does, and says so.
+    const fromAuto = launchRuntimeMode({ flag: null, parent: { threadId: "th_1", runtimeMode: "auto" }, byDefault: null, supported, instanceId: "antigravity" });
+    assert.deepEqual([fromAuto.runtimeMode, fromAuto.runtimeFrom], ["auto-accept-edits", "parent"]);
+    assert.match(fromAuto.warning, /antigravity does not offer runtime "auto"/);
     assert.deepEqual(launchRuntimeMode({ flag: null, byDefault: { runtimeMode: "full-access", from: "t3-settings" }, supported, instanceId: "antigravity" }), { runtimeMode: "full-access", runtimeFrom: "t3-settings" });
     assert.deepEqual(launchRuntimeMode({ flag: "approval-required", byDefault: { runtimeMode: "full-access", from: "t3-project" }, supported }), { runtimeMode: "approval-required", runtimeFrom: "flag" });
     const fitted = launchRuntimeMode({ flag: "auto", byDefault: null, supported, instanceId: "antigravity" });
     assert.deepEqual([fitted.runtimeMode, fitted.runtimeFrom, Boolean(fitted.warning)], ["auto-accept-edits", "flag", true]);
+  });
+
+  it("the launching thread: T3CODE_THREAD_ID, found among T3's threads (archived too) with a mode T3 knows", () => {
+    assert.equal(callingT3ThreadId({ T3CODE_THREAD_ID: " th_1 " }), "th_1");
+    assert.equal(callingT3ThreadId({ T3CODE_THREAD_ID: "  " }), null);
+    assert.equal(callingT3ThreadId({}), null);
+    const shell = {
+      threads: [{ id: "th_1", runtimeMode: "auto" }, { id: "th_2", runtimeMode: "everything" }],
+      archivedThreads: [{ id: "th_3", runtimeMode: "full-access" }],
+    };
+    assert.deepEqual(parentRuntimeMode(shell, "th_1"), { threadId: "th_1", runtimeMode: "auto" });
+    assert.deepEqual(parentRuntimeMode(shell, "th_3"), { threadId: "th_3", runtimeMode: "full-access" });
+    assert.equal(parentRuntimeMode(shell, "th_2"), null, "a mode T3 doesn't have");
+    assert.equal(parentRuntimeMode(shell, "th_9"), null, "a thread this T3 doesn't list");
+    assert.equal(parentRuntimeMode(shell, null), null, "not run from a T3 thread");
   });
 
   it("builds orchestration v2 shape", () => {
