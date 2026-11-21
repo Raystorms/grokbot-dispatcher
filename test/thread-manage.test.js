@@ -290,6 +290,23 @@ describe("answer / approve dispatch", () => {
     await assert.rejects(respondToApproval("tok", { threadId: "t1", decision: "accept", all: true, requestId: "ra" }, deps), /--request <id> or --all/);
   });
 
+  it("approve --all runs beforeDispatch before each answer: one that throws (a takeover partway) stops the rest", async () => {
+    const a2 = { ...approval, id: "rb", createdAt: "2026-10-21T09:00:02.000Z" };
+    const a1 = { ...approval, createdAt: "2026-10-21T09:00:01.000Z" };
+    const both = [...items, { type: "approval_request", requestId: "rb", requestKind: "command", options: [{ decision: "accept" }] }];
+    const { sent, deps } = fakeRpc({ runs: [], runtimeRequests: [a2, a1], turnItems: both });
+    let calls = 0;
+    const beforeDispatch = () => {
+      if (++calls === 2) throw Object.assign(new Error("The user has taken it over"), { code: "session-taken-over" });
+    };
+    await assert.rejects(respondToApproval("tok", { threadId: "t1", decision: "accept", all: true, beforeDispatch }, deps), (e) => e.code === "session-taken-over" && /answered before it: ra/.test(e.message));
+    assert.deepEqual(sent.map((c) => c.requestId), ["ra"], "the second was never sent");
+    // answer too: nothing sent when it throws.
+    const q = fakeRpc({ runs: [], runtimeRequests: [question], turnItems: items });
+    await assert.rejects(answerThreadQuestion("tok", { threadId: "t1", answer: "Blue", beforeDispatch: () => { throw new Error("taken over"); } }, q.deps), /taken over/);
+    assert.deepEqual(q.sent, []);
+  });
+
   it("checks again right before sending: answered in the app meanwhile → already answered, nothing sent", async () => {
     const answeredInApp = { ...question, status: "resolved", resolvedAt: "2026-10-21T09:00:00.000Z", answers: { q1: "red" } };
     const { sent, deps } = fakeRpc([
