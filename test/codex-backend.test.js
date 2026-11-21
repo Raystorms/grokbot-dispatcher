@@ -9,7 +9,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
-import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand } from "../lib/backend/codex/daemon.js";
+import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand, startDaemon } from "../lib/backend/codex/daemon.js";
 import { threadSandbox, turnSettings } from "../lib/backend/codex/sandbox.js";
 import { approveRequest, compactThread, launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
@@ -162,6 +162,16 @@ describe(`the Codex daemon connection (fixtures from codex ${CODEX_VERSION})`, (
 });
 
 describe("the Codex sandbox", () => {
+  it("starts the daemon without the T3 thread that ran the launch: no Codex thread runs in it", async () => {
+    const seen = [];
+    const run = async (_bin, args, opts) => (seen.push({ args, env: opts.env }), { stdout: "", stderr: "" });
+    await startDaemon({ env: { PATH: "/usr/bin", CODEX_HOME: "/Users/me/.codex", T3CODE_THREAD_ID: "th_1" }, run }).catch(() => {});
+    assert.deepEqual(seen[0].args, ["app-server", "daemon", "start"]);
+    assert.equal("T3CODE_THREAD_ID" in seen[0].env, false);
+    assert.equal(seen[0].env.PATH, "/usr/bin");
+    assert.equal(seen[0].env.CODEX_HOME, "/Users/me/.codex");
+  });
+
   it("full access: the danger-full-access sandbox and approval never, so nothing asks", () => {
     const s = turnSettings({ model: "gpt-6-luna", effort: "low", runtimeMode: "full-access" });
     assert.equal(s.approvalPolicy, "never");
