@@ -89,7 +89,7 @@ Others: `interrupt` (ends the run, keeps the session), `stop` (ends both; `runAc
 
 ## Taking over and handing back
 
-The user typing in a thread pauses it silently (`threads`, `read` show `takeover`; `read` has what they typed). When they say they have a thread, `takeover --bot <agent id> --thread <id>` at once (holds every wake); `handback --bot <agent id> --thread <id>` when they give it back (nothing in between is replayed); settling also ends it. While taken over (on `claude`/`codex` also paused), `send`, `answer`, `approve`, `next` etc. fail with `session-taken-over`: wait for handback; `--despite-takeover` if you must. On `codex`, give them `release.appLink` to continue in the ChatGPT app; `session-in-use` means they have it open there: wait or ask.
+The user typing in a thread pauses it silently (`threads`, `read` show `takeover`; `read` has what they typed). When they say they have a thread, `takeover --bot <agent id> --thread <id>` at once (holds every wake); `handback --bot <agent id> --thread <id>` when they give it back (nothing in between is replayed); settling also ends it. While taken over (`claude`/`codex`: also paused), `send`, `answer`, `approve`, `next` etc. fail with `session-taken-over`: wait for handback; T3: `--despite-takeover` if you must. On `codex`, give them `release.appLink` to continue in the ChatGPT app; `session-in-use` means they have it open there: wait or ask.
 
 ## Settling and reactivating
 

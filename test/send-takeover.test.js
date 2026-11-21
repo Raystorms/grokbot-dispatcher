@@ -59,8 +59,8 @@ function fakeBackend() {
       wait: async () => ({}),
     },
     requests: {
-      answer: async (_s, { threadId }) => (posted.push(["answer", threadId]), { requestId: "req_1" }),
-      approve: async (_s, { threadId }) => (posted.push(["approve", threadId]), { requestId: "req_2" }),
+      answer: async (_s, { threadId, beforeDispatch }) => (beforeDispatch?.(), posted.push(["answer", threadId]), { requestId: "req_1" }),
+      approve: async (_s, { threadId, beforeDispatch }) => (beforeDispatch?.(), posted.push(["approve", threadId]), { requestId: "req_2" }),
     },
     control: {
       interrupt: async (_s, threadId) => (posted.push(["interrupt", threadId]), {}),
@@ -136,6 +136,21 @@ describe("posting into a taken-over thread", () => {
         assert.deepEqual(fake.posted, [[name, THREAD], [name, THREAD]]);
       }));
   }
+
+  it("answer and approve hand the backend a check it runs right before each answer goes out", () =>
+    inHome(async (fake) => {
+      for (const name of ["answer", "approve"]) {
+        fake.backend.requests[name] = async (_s, { beforeDispatch }) => {
+          takeOver();
+          beforeDispatch();
+          fake.posted.push([name, THREAD]);
+          return { requestId: "req_x" };
+        };
+        await assert.rejects(COMMANDS[name]({}), refused);
+        updateTakeover(THREAD, () => null);
+      }
+      assert.deepEqual(fake.posted, []);
+    }));
 
   for (const name of ["send", "compact"]) {
     it(`${name} refuses a takeover that lands inside the backend, just before the message is dispatched`, () =>
@@ -248,7 +263,10 @@ describe("next on a taken-over finished thread", () => {
     inHome(async () => {
       takeOver();
       const order = [];
-      const out = await next({ values: values({ key: "n-1" }), flags: {}, lists: {} }, "next", { ...deps(order), readKey: () => ({ result: { ok: true, threadId: "th_next" } }) });
+      // Another command's key is not a replay: refused as usual.
+      await assert.rejects(next({ values: values({ key: "n-1" }), flags: {}, lists: {} }, "next", { ...deps(order), readKey: () => ({ command: "send", result: { ok: true } }) }), refused);
+      assert.deepEqual(order, []);
+      const out = await next({ values: values({ key: "n-1" }), flags: {}, lists: {} }, "next", { ...deps(order), readKey: () => ({ command: "launch", result: { ok: true, threadId: "th_next" } }) });
       assert.equal(out.threadId, "th_next");
       assert.deepEqual(order, ["launch"], "the launch replays; the taken-over thread is not settled");
       assert.ok(out.warnings.some((w) => /taken thread th_1 over/.test(w)));
