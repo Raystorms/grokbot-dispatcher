@@ -193,7 +193,13 @@ describe("next on a taken-over finished thread", () => {
     selectedBackend: "heldable",
     existsSync: () => true,
     organizeThread: async ({ thread, action }) => (order.push(`${action} ${thread}`), { threadId: thread, action }),
-    launch: async () => (order.push("launch"), await onLaunch?.(), { ok: true, threadId: "th_next" }),
+    launch: async (parsed) => {
+      order.push("launch");
+      // launch refuses a flag it doesn't know: next keeps its own to itself.
+      assert.equal(Object.hasOwn(parsed.flags, "despite-takeover"), false);
+      await onLaunch?.();
+      return { ok: true, threadId: "th_next" };
+    },
   });
   const values = (o = {}) => ({ bot: BOT_ID, thread: THREAD, title: "Next step", prompt: "Do the next step", ...o });
 
@@ -206,6 +212,9 @@ describe("next on a taken-over finished thread", () => {
       assert.deepEqual(order, []);
       await next({ values: values(), flags: { "despite-takeover": true }, lists: {} }, "next", deps(order));
       assert.deepEqual(order, ["launch", `settle ${THREAD}`]);
+      order.length = 0;
+      await next({ values: values({ branch: "feature-2" }), flags: { "despite-takeover": true }, lists: {} }, "next", deps(order));
+      assert.deepEqual(order, [`settle ${THREAD}`, "launch"]);
     }));
 
   it("taken over during the launch: launched, but the finished thread is left unsettled with a warning", () =>
@@ -216,6 +225,11 @@ describe("next on a taken-over finished thread", () => {
       assert.equal(out.settledThreadId, null);
       assert.ok(out.warnings.some((w) => /taken thread th_1 over/.test(w)));
     }));
+
+  it("--despite-takeover stays next's own: launch's flag check refuses it", async () => {
+    const { KNOWN_LAUNCH_FLAGS } = await import("../lib/cli/launch-check.js");
+    assert.equal(KNOWN_LAUNCH_FLAGS.has("despite-takeover"), false, "so next must not pass it on (the launch stub checks it doesn't)");
+  });
 
   it("--dry-run lists it as a takeover problem", () =>
     inHome(async () => {

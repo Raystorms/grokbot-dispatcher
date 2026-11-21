@@ -972,6 +972,22 @@ describe("Codex takeover", () => {
       await daemon.close();
     }
   });
+
+  it("a takeover that lands after the command's own check still stops the send and the compaction before the thread is loaded again", async () => {
+    await withHome(newHome(), async () => {
+      const threadId = threadIdOf(codexUuid(2));
+      recordSession({ bot: BOT, backend: "codex", threadId, sessionId: codexUuid(2), state: "idle" });
+      // The command checked before connecting; the user took the thread over (and the app has it) since.
+      updateTakeover(threadId, () => ({ bot: BOT, state: "taken-over", at: new Date().toISOString() }));
+      const conn = fakeConn({ "thread/resume": { thread: { status: { type: "idle" } } } });
+      await assert.rejects(sendPrompt({ bot: BOT }, threadId, "go on", {}, conn), (e) => e.code === "session-taken-over");
+      await assert.rejects(compactThread({ bot: BOT }, threadId, {}, conn), (e) => e.code === "session-taken-over");
+      assert.deepEqual(conn.sent.map((c) => c.method), [], "no thread/resume, nothing started");
+      // --despite-takeover goes ahead.
+      await sendPrompt({ bot: BOT }, threadId, "go on", { despiteTakeover: true }, conn);
+      assert.ok(conn.sent.some((c) => c.method === "turn/start"));
+    });
+  });
 });
 
 describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has loaded)", () => {
