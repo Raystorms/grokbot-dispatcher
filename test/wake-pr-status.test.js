@@ -11,7 +11,7 @@ import { RUN, flush, shell, projection, setup } from "./wake-helpers.js";
 const URL = `https://github.com/${REPO}/pull/7`;
 
 describe("wake PR status", () => {
-  it("reads the PR's state, mergeability and its required checks as one line", async () => {
+  it("reads the PR's state, head sha, mergeability and its required checks as one line", async () => {
     const gh = fakeCi({ checks: [check("build", "pass"), check("test", "fail"), check("docs", "pending")], required: ["build", "test"] });
     const out = await wakePrStatus(URL, { run: gh.run });
     assert.deepEqual(out, {
@@ -19,6 +19,7 @@ describe("wake PR status", () => {
       number: 7,
       state: "OPEN",
       mergeable: "MERGEABLE",
+      headSha: "a".repeat(40),
       checks: { passed: 1, failed: 1, pending: 0 },
       line: "PR #7 OPEN, mergeable, checks 1 passed, 1 failed, 0 pending",
     });
@@ -79,6 +80,28 @@ describe("wake PR status", () => {
     await plain.core.evaluate();
     await flush();
     assert.equal(plain.posts.length, 1);
+    assert.equal(asked, 0);
+  });
+});
+
+describe("a question wake carries the thread's PR status", () => {
+  it("as `pr`, since it has no result block; a thread without a PR asks for none", async () => {
+    const status = { url: "https://github.com/o/r/pull/9", number: 9, state: "OPEN", mergeable: "MERGEABLE", headSha: "a".repeat(40), checks: { passed: 1, failed: 0, pending: 0 }, line: "PR #9 OPEN, mergeable, checks 1 passed, 0 failed, 0 pending" };
+    const asking = (o = {}) => shell({ status: "running", activeRunId: RUN, latestRunCompletedAt: null, pendingBackgroundTasks: [], pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: "2026-10-23T09:20:00Z" }, ...o });
+    const { core, posts } = setup({ prStatusForWake: async () => status });
+    core.applyHttpSnapshot({ threads: [asking({ pullRequests: [{ url: "https://github.com/o/r/pull/9" }] })] });
+    await core.evaluate();
+    await flush();
+    const q = posts.find((p) => p.status === "question-pending");
+    assert.ok(q, "the question went out");
+    assert.deepEqual(q.pr, status);
+
+    let asked = 0;
+    const plain = setup({ prStatusForWake: async () => (asked++, status) });
+    plain.core.applyHttpSnapshot({ threads: [asking()] });
+    await plain.core.evaluate();
+    await flush();
+    assert.equal(Object.hasOwn(plain.posts.find((p) => p.status === "question-pending"), "pr"), false);
     assert.equal(asked, 0);
   });
 });

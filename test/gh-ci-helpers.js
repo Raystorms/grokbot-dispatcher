@@ -6,6 +6,9 @@ export const REPO = "example/app";
 export const HEAD = "a".repeat(40);
 export const NEW_HEAD = "b".repeat(40);
 export const MERGE_COMMIT = "c".repeat(40);
+/** The head GitHub's update-branch makes: a merge of the PR's head and the base's tip (BASE_TIP). */
+export const UPDATED_HEAD = "d".repeat(40);
+export const BASE_TIP = "e".repeat(40);
 
 /** A check as `gh pr checks --json` gives it. */
 export const check = (name, bucket, o = {}) => ({
@@ -36,10 +39,13 @@ export const pr = (o = {}) => ({
 /**
  * `state` is changed by the test between passes: `pr` (fields), `checks`, `required` (names, or [] for none),
  * `logs` (job id -> log text), `base` ({ sha: [{ name, conclusion }] }, newest first), `mergeError`, `rerunError`,
- * `allowed`. A merge makes the PR MERGED at its head.
+ * `allowed`, `updateBranchError`, `parents` (sha -> parent shas). A merge makes the PR MERGED at its head. An update-branch
+ * moves the head to UPDATED_HEAD, a merge commit of the old head and BASE_TIP (`updateBranchLag`: the head moves only
+ * on the next PR read after that many reads).
  */
 export function fakeCi(initial = {}) {
-  const state = { pr: pr(), checks: [], required: [], logs: {}, base: {}, allowed: ["merge", "squash", "rebase"], ...initial };
+  const state = { pr: pr(), checks: [], required: [], logs: {}, base: {}, allowed: ["merge", "squash", "rebase"], parents: {}, ...initial };
+  let pendingUpdate = null;
   const calls = [];
   const ok = (stdout) => ({ code: 0, stdout: typeof stdout === "string" ? stdout : JSON.stringify(stdout), stderr: "", timedOut: false, ms: 1 });
   const no = (stderr, code = 1) => ({ code, stdout: "", stderr, timedOut: false, ms: 1 });
@@ -47,7 +53,16 @@ export function fakeCi(initial = {}) {
     if (cmd !== "gh") return runProcess(cmd, args, opts);
     calls.push(args);
     const [a, b] = args;
-    if (a === "pr" && b === "view") return ok(state.pr);
+    if (a === "pr" && b === "view") {
+      if (pendingUpdate && pendingUpdate.lag-- <= 0) {
+        state.parents[UPDATED_HEAD] = [pendingUpdate.from, BASE_TIP];
+        state.pr = { ...state.pr, headRefOid: UPDATED_HEAD, mergeStateStatus: "CLEAN" };
+        pendingUpdate = null;
+      }
+      // Another PR number gets the same PR under that number (a second PR of a group).
+      const n = Number(args[2]);
+      return ok(Number.isInteger(n) && n !== state.pr.number ? { ...state.pr, number: n, url: `https://github.com/${REPO}/pull/${n}` } : state.pr);
+    }
     if (a === "pr" && b === "checks") {
       if (args.includes("--required")) {
         const req = state.checks.filter((c) => state.required.includes(c.name));
@@ -61,7 +76,14 @@ export function fakeCi(initial = {}) {
     }
     if (a === "run" && b === "rerun") return state.rerunError ? no(state.rerunError) : ok("");
     if (a === "api") {
-      const url = args[1];
+      const url = args.find((x) => /^repos\//.test(x)) ?? args[1];
+      if (/\/pulls\/\d+\/update-branch$/.test(url)) {
+        if (state.updateBranchError) return no(state.updateBranchError, 1);
+        pendingUpdate = { from: state.pr.headRefOid, lag: state.updateBranchLag ?? 0 };
+        return ok({ message: "Updating pull request branch." });
+      }
+      const commit = /\/commits\/([0-9a-f]{40})$/.exec(url);
+      if (commit) return ok(state.parents[commit[1]] ?? []);
       if (/\/commits\?sha=/.test(url)) return ok(Object.keys(state.base).map((sha) => ({ sha })));
       const m = /\/commits\/([0-9a-f]+)\/check-runs/.exec(url);
       if (m) {

@@ -2,7 +2,8 @@
 // yet goes out as the thread's final wake when T3 settles the thread at the same moment (its PR merged in the last
 // turn) or while the end is held (settle window, wake pool, wake group, pending work, background jobs), and so do ends
 // folded into a next wake that a settled thread never gets. A settled thread that was woken, or one the user runs a
-// turn in after it moved to the Settled section, stays quiet.
+// turn in after it moved to the Settled section, stays quiet. These run with `settledFinal: "send"` (the policy that
+// sends a settled thread's final wake); the default `"drop"` is tested in watcher-wake-filters.test.js.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
@@ -39,7 +40,7 @@ const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestR
  * A core on a fake clock under the default wake policy (`act`: a 45 s settle window, a 30 s pool), with its Settled
  * section in memory. `show(iso, ...threads)`: T3's stream shows those threads at `iso`, then the passes (and timers due).
  */
-function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given, settled: givenSettled, previousSeenAt, baseline = false, now = "2026-11-17T19:50:00.000Z" } = {}) {
+function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given, settled: givenSettled, previousSeenAt, baseline = false, now = "2026-11-17T19:50:00.000Z", wake = { settledFinal: "send" } } = {}) {
   const clock = { now: Date.parse(now) };
   const posts = [];
   const logs = [];
@@ -57,7 +58,7 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given,
     persist: () => {},
     // The store marks a thread Settled once the watcher moved it there (no bot reopen mark: a later unsettle is the user's).
     readTracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } } }),
+    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, wake: { CoreBot: wake } }),
     post: async (_e, payload) => {
       if (env.refuse) return { ok: false, status: 403, attempts: 1, permanent: true, error: "forbidden" };
       posts.push(payload);
@@ -203,9 +204,9 @@ describe("settled while the end is held", () => {
     );
   });
 
-  it("held for its wake group: the held member's end goes out as its final wake when it settles", async () => {
+  it("with groupMerges off, held for its wake group: the held member's end goes out as its final wake when it settles", async () => {
     const tracked = ["th_a", "th_b"].map((threadId) => ({ bot: "CoreBot", threadId, group: "ship" }));
-    const s = setup({ tracked });
+    const s = setup({ tracked, wake: { settledFinal: "send", groupMerges: false } });
     const t0 = "2026-11-17T20:00:00.000Z";
     await s.start(running("th_a", 1, t0), running("th_b", 1, t0));
     await s.show("2026-11-17T20:00:10.000Z", completed("th_a", 1, t0, "2026-11-17T20:00:10.000Z"));

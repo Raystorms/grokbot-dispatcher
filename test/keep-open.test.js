@@ -53,7 +53,7 @@ const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestR
  * `tracked[i].keepOpen` is the store's mark. `show(iso, ...threads)`: T3's stream shows those threads at `iso`, then
  * the passes (and timers due).
  */
-function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }], reopen = true, takenOver = false, now = "2026-11-17T19:50:00.000Z" } = {}) {
+function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }], reopen = true, takenOver = false, now = "2026-11-17T19:50:00.000Z", wake } = {}) {
   const clock = { now: Date.parse(now) };
   const posts = [];
   const logs = [];
@@ -75,7 +75,7 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }
     persistSettled: () => true,
     persist: () => {},
     readTracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } } }),
+    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake: { CoreBot: wake } } : {}) }),
     post: async (_e, payload) => {
       posts.push(payload);
       return { ok: true, status: 200, attempts: 1 };
@@ -208,7 +208,7 @@ describe("keep-open: T3 settles a marked thread on its PR's merge", () => {
   });
 
   it("without the mark (never set, or taken off with keep-open --off): it is left settled and moves to the Settled section", async () => {
-    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a" }] });
+    const s = setup({ tracked: [{ bot: "CoreBot", threadId: "th_a" }], wake: { settledFinal: "send" } });
     await s.start(running("th_a", 1, START));
     await s.show("2026-11-17T20:03:30.974Z", completed("th_a", 1, START, END, { settledAt: MERGED_AT }));
     await s.show("2026-11-17T20:03:34.000Z");

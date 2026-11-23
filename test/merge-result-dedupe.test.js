@@ -665,7 +665,8 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
   });
 
   it("never folds a failed merge (`not-merged`) into a thread's final wake: both wakes go out separately", async () => {
-    const w = pairedWorld({ ci: { checks: [check("build", "fail", { job: 201 })], required: ["build"] } });
+    // settledFinal send: the final wake goes out once the merge's own wake is delivered (the default drops it then).
+    const w = pairedWorld({ ci: { checks: [check("build", "fail", { job: 201 })], required: ["build"] }, wakeConfig: { [BOT]: { settledFinal: "send" } } });
     await w.in(async () => {
       upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "t3", worktreePath: path.join(w.home, "wt"), branch: "feature", prUrls: [pr().url] });
       await w.start(running(THREAD_ID, 1, "2026-11-03T08:50:00.000Z"));
@@ -1119,6 +1120,7 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
     let merging = false;
     const w = pairedWorld({
       ci: { checks: [check("build", "pass")], required: ["build"] },
+      wakeConfig: { [BOT]: { settledFinal: "send" } },
       wrapRun: (baseRun) => async (cmd, args, opts) => {
         if (cmd === "gh" && args[0] === "pr" && args[1] === "merge") {
           merging = true;
