@@ -374,7 +374,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
  * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
-function setup({ usageForWake, pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
+function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -390,7 +390,7 @@ function setup({ usageForWake, pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 8
     state: st,
     baseline: false,
     persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a", ...(threshold === undefined ? { pauseAt } : {}), ...(pauseAtWeekly !== undefined ? { pauseAtWeekly } : {}) }],
+    readTracked: () => [{ bot: "CoreBot", threadId: "a", ...(threshold === undefined ? { pauseAt } : {}), ...(pauseAtWeekly !== undefined ? { pauseAtWeekly } : {}), ...own() }],
     readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY }, ...(threshold !== undefined ? { pauseAt: { CoreBot: threshold } } : {}) }),
     post: async (entry, payload) => {
       posts.push(payload);
@@ -749,6 +749,32 @@ describe("low-usage pause: the watcher", () => {
     t.advance(PAUSE_CHECK_MS);
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "still paused");
+  });
+
+  it("picks up a threshold changed on the live thread (pause-at, send --pause-at) on its next look, running or paused", async () => {
+    // Running at 3% weekly: above the 2% default. Raised to 5% on the thread: paused on the next look.
+    let mine = {};
+    const t = setup({ pauseAt: 10, own: () => mine, percentLeft: () => 60, weeklyLeft: () => 3 });
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, []);
+    mine = { pauseAtWeekly: 5 };
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt], ["weekly", 5]);
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    // Paused until the weekly reset; the weekly threshold lowered back to 2% on the thread: resumed on the next look.
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "still under 5%");
+    mine = { pauseAtWeekly: 2 };
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_EARLY_MESSAGE]);
   });
 
   it("uses its own weekly threshold when the thread has one (--pause-at-weekly)", async () => {
