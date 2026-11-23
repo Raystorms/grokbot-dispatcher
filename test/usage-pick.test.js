@@ -15,12 +15,8 @@ import {
   DEFAULT_WEEKLY_WINDOW_MS,
   resolvePickConfig,
 } from "../lib/usage/pick-config.js";
-import {
-  computeWeeklyPace,
-  countWorkingThreads,
-  pickCandidate,
-  readWorkingThreads,
-} from "../lib/usage/pick.js";
+import { countWorkingThreads, pickCandidate, readWorkingThreads } from "../lib/usage/pick.js";
+import { computeWeeklyPace } from "../lib/usage/pick-evaluate.js";
 import { summarizeProvider } from "../lib/backend/t3/usage.js";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
