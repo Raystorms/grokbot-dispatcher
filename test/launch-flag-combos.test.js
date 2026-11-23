@@ -375,3 +375,33 @@ describe("pick from inside a thread", () => {
     assert.doesNotMatch(r.stdout, /example\.com|\.t3|Users/);
   });
 });
+
+describe("review round 2 fixes", () => {
+  it("settle --thread a b c settles all three, never only the first", () => {
+    assert.deepEqual(settleArgs(parseArgv(["settle", "--bot", BOT_ID, "--thread", "a", "b", "c"]), "settle").threads, ["a", "b", "c"]);
+  });
+
+  it("an instance named with --instance that can't run here is refused, not swapped for a self-review", () => {
+    assert.throws(
+      () => pickCandidate({ role: "review", instance: "codex", accounts: [claude(), codex({ authStatus: "unauthenticated" })], nowMs: NOW }),
+      (e) => e.code === "no-eligible-candidate" && /Instance "codex" can't review on this machine: signed out/.test(e.message),
+    );
+  });
+
+  it("no usage accounts read at all is not every instance missing: the usual fallback, not a self-review", async () => {
+    const picked = await pickReviewer({ backend: "t3" }, { readUsage: async () => ({ accounts: [] }), readLoad: async () => null, now: () => NOW });
+    assert.equal(picked.selfReview, undefined);
+    assert.equal(picked.fallback, true);
+  });
+
+  it("the loop says what to do when the pick command fails (a backend with no usage)", () => {
+    assert.match(reviewInstruction(), /If that command fails, review the diff yourself that round/);
+  });
+
+  it("a held launch: no --review given applies the default when it starts; one held before --review existed gets none", () => {
+    const held = (launchArgs) => parsedForHeld({ id: "h1", bot: BOT_ID, title: "t", prompt: "p", launchArgs }).values.review;
+    assert.equal(held({ worktree: true, reviewDefault: true }), undefined);
+    assert.equal(held({ worktree: true }), "off");
+    assert.equal(held({ worktree: true, review: "auto" }), "auto");
+  });
+});
