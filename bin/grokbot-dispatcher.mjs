@@ -2,7 +2,8 @@
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { commandHelp, commandHelpFor } from "../lib/cli/help.js";
 import { printJson, fail } from "../lib/cli/output.js";
-import { failureFields, HELP_HINT, runCommand } from "../lib/cli/run-command.js";
+import { failureFields, HELP_HINT } from "../lib/cli/failure.js";
+import { runCommand } from "../lib/cli/run-command.js";
 import { argsCutByCmd, cutArgsError, promptWarning, resolvePromptInput, takeShimEnv } from "../lib/cli/prompt-input.js";
 
 async function main() {

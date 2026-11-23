@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
-import { failureFields } from "../lib/cli/run-command.js";
+import { failureFields } from "../lib/cli/failure.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
