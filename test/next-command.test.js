@@ -77,6 +77,36 @@ describe("next", () => {
     assert.equal(out.settledThreadId, THREAD_ID);
   });
 
+  it("with a new --branch under the pause floor, holds without settling; with --no-pause there is no floor, so it settles first", async () => {
+    const lowUsage = {
+      launchWorker: {
+        supports: (what) => what === "usage",
+        usage: {
+          read: async () => ({
+            accounts: [
+              {
+                instanceId: "codex",
+                driver: "codex",
+                authStatus: "authenticated",
+                limitsAvailable: true,
+                windows: [{ id: "primary", kind: "session", usedPercent: 97, remainingPercent: 3, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }],
+              },
+            ],
+          }),
+        },
+      },
+      readNotifyConfig: () => null,
+      settings: {},
+    };
+    const held = fakes();
+    await next({ values: values({ branch: "feature-2", model: "gpt-5.1" }), flags: {}, lists: {} }, "next", { ...held.deps, ...lowUsage });
+    assert.equal(held.order[0], "launch", "3% left is under the 10% default: launch holds it, nothing settled first");
+    const off = fakes();
+    await next({ values: values({ branch: "feature-2", model: "gpt-5.1" }), flags: { "no-pause": true }, lists: {} }, "next", { ...off.deps, ...lowUsage });
+    assert.deepEqual(off.order, [`settle ${THREAD_ID}`, "launch"]);
+    assert.equal(off.launches[0].flags["no-pause"], true, "launch gets it too");
+  });
+
   it("leaves the finished thread unsettled when the launch fails", async () => {
     const f = fakes({ launchError: "T3 rejected launch" });
     await assert.rejects(() => next({ values: values(), flags: {}, lists: {} }, "next", f.deps), /T3 rejected launch/);
