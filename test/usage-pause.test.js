@@ -9,18 +9,38 @@ import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 // The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
-import { COMPACT_WAIT_MS, DEFAULT_PAUSE_AT, lowUsage, PAUSE_AT_PLAIN_MAX, parsePauseAt, PAUSE_CHECK_MS, PAUSE_MESSAGE, pauseView, RESUME_MARGIN_MS, RESUME_MESSAGE, resolvePauseAt, usageRecovered } from "../lib/usage/pause/policy.js";
-import { parseNotifyConfig, setBotPauseAt } from "../lib/state/notify-config.js";
+import {
+  COMPACT_WAIT_MS,
+  DEFAULT_PAUSE_AT,
+  DEFAULT_PAUSE_AT_WEEKLY,
+  lowUsage,
+  PAUSE_AT_PLAIN_MAX,
+  parsePauseAt,
+  PAUSE_CHECK_MS,
+  PAUSE_MESSAGE,
+  pauseView,
+  RESUME_EARLY_MESSAGE,
+  RESUME_MARGIN_MS,
+  RESUME_MESSAGE,
+  resolvePauseThresholds,
+  usageRecovered,
+} from "../lib/usage/pause/policy.js";
+import { windowScope } from "../lib/usage/windows.js";
+import { nextHint } from "../lib/wake/hints.js";
+import { parseNotifyConfig, readNotifyConfig, setBotPauseAt } from "../lib/state/notify-config.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 import { createPauseController } from "../lib/usage/pause/controller.js";
+import { runNotifyCommand } from "../lib/cli/commands/notify.js";
+import { withHome } from "./cli-env.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const START = Date.parse("2026-10-27T08:00:00.000Z");
 const RESET = "2026-10-27T13:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
 
-const usageBlock = (percentLeft, { resetsAt = RESET, expired = false } = {}) => ({
+const WEEKLY_RESET = "2026-11-01T00:00:00.000Z";
+const usageBlock = (percentLeft, { resetsAt = RESET, expired = false, weeklyLeft = 80 } = {}) => ({
   at: new Date(START).toISOString(),
   claude: {
     claudeAgent: {
@@ -29,7 +49,7 @@ const usageBlock = (percentLeft, { resetsAt = RESET, expired = false } = {}) => 
       minPercentLeft: expired ? null : percentLeft,
       windows: [
         { id: "five_hour", label: "Session", kind: "session", percentLeft, resetsAt, ...(expired ? { expired: true } : {}) },
-        { id: "seven_day", label: "Weekly", kind: "weekly", percentLeft: 80, resetsAt: "2026-11-01T00:00:00.000Z" },
+        { id: "seven_day", label: "Weekly", kind: "weekly", percentLeft: weeklyLeft, resetsAt: WEEKLY_RESET },
       ],
     },
   },
@@ -64,33 +84,87 @@ describe("low-usage pause: settings and usage", () => {
     assert.equal(parsePauseAt("90 LEFT"), 90);
   });
 
-  it("uses the thread's own threshold, else the bot's default (any case, incl. explicit null off), else dispatcher-wide default (10%, configurable)", () => {
-    const config = { pauseAt: { corebot: 25, quietbot: null } };
-    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: 10 }, config), 10);
-    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a", pauseAt: null }, config), null, "off at launch beats bot and dispatcher default");
-    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, config), 25);
-    assert.equal(resolvePauseAt({ bot: "QuietBot", threadId: "a" }, config), null, "notify pause-at --off beats dispatcher default");
-    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config), DEFAULT_PAUSE_AT, "defaults to 10% for every bot");
-    assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, undefined), DEFAULT_PAUSE_AT);
-    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: 18 }), 18, "dispatcher-wide defaultPauseAt override");
-    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: null }), null, "dispatcher-wide defaultPauseAt off");
-    assert.equal(resolvePauseAt({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: "off" }), null);
+  it("resolves the 5-hour and weekly thresholds each on its own: the thread's, else the bot's (any case, null = off), else settings.json, else 10% / 2%", () => {
+    const both = (t, config, settings) => {
+      const r = resolvePauseThresholds(t, config, settings);
+      return [r.session, r.weekly];
+    };
+    const config = { pauseAt: { corebot: 25, quietbot: null }, pauseAtWeekly: { corebot: 4, weeklyoffbot: null } };
+    assert.deepEqual([DEFAULT_PAUSE_AT, DEFAULT_PAUSE_AT_WEEKLY], [10, 2]);
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, undefined), [10, 2], "defaults: 10% on the 5-hour window, 2% on the weekly one");
+    assert.deepEqual(both({ bot: "CoreBot", threadId: "a", pauseAt: 15, pauseAtWeekly: 3 }, config), [15, 3]);
+    assert.deepEqual(both({ bot: "CoreBot", threadId: "a" }, config), [25, 4], "the bot's defaults");
+    assert.deepEqual(both({ bot: "CoreBot", threadId: "a", pauseAt: null }, config), [null, 4], "--pause-at off turns off the 5-hour side only");
+    assert.deepEqual(both({ bot: "CoreBot", threadId: "a", pauseAtWeekly: null }, config), [25, null], "--pause-at-weekly off turns off the weekly side only");
+    assert.deepEqual(both({ bot: "QuietBot", threadId: "a" }, config), [null, 2], "notify pause-at --off: the weekly side keeps its default");
+    assert.deepEqual(both({ bot: "WeeklyOffBot", threadId: "a" }, config), [10, null]);
+    // A single value kept before the split (a thread's --pause-at, a bot's notify pause-at) is the 5-hour one.
+    assert.deepEqual(both({ bot: "Other", threadId: "a", pauseAt: 10 }, {}), [10, 2], "a thread launched with --pause-at 10 gets the weekly default");
+    assert.deepEqual(both({ bot: "OldBot", threadId: "a" }, { pauseAt: { OldBot: 10 } }), [10, 2], "an existing notify pause-at 10 gets the weekly default");
+    // Dispatcher-wide, each on its own.
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: 18 }), [18, 2], "defaultPauseAt never sets the weekly one");
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAtWeekly: 5 }), [10, 5]);
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: null, defaultPauseAtWeekly: "off" }), [null, null]);
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: "off" }), [null, 2]);
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAtWeekly: 150 }), [10, 2], "an invalid one falls back to its default");
+    // Where each came from, for launch --dry-run.
+    assert.deepEqual(resolvePauseThresholds({ bot: "CoreBot", pauseAt: 15 }, config, { defaultPauseAtWeekly: 5 }).from, { session: "thread", weekly: "bot" });
+    assert.deepEqual(resolvePauseThresholds({ bot: "Other" }, config, { defaultPauseAtWeekly: 5 }).from, { session: "default", weekly: "settings" });
 
-    // Both `--pause-at off` and `--pause-at --off` parse cleanly.
+    // Both `--pause-at off` and `--pause-at --off` parse cleanly, and the weekly flag's the same way.
     assert.equal(parseArgv(["launch", "--pause-at", "--off"]).values["pause-at"], "off");
     assert.equal(parsePauseAt(parseArgv(["launch", "--pause-at", "--off"]).values["pause-at"]), null);
+    assert.equal(parseArgv(["launch", "--pause-at-weekly", "--off"]).values["pause-at-weekly"], "off");
+    assert.equal(parseArgv(["notify", "pause-at", "--bot", "CoreBot", "--weekly", "--off"]).values.weekly, "off");
+    assert.equal(parseArgv(["notify", "pause-at", "--bot", "CoreBot", "--weekly", "--off"]).flags.off, undefined, "the --off is the weekly one's");
+  });
+
+  it("applies the over-50 and <n>left rules to --pause-at-weekly too, named after its own flag", () => {
+    assert.equal(parsePauseAt("3", "--pause-at-weekly"), 3);
+    assert.equal(parsePauseAt("60left", "--pause-at-weekly"), 60);
+    assert.throws(() => parsePauseAt("98", "--pause-at-weekly"), (e) => e.code === "pause-at-ambiguous" && e.hint.startsWith("--pause-at-weekly 2"));
+    assert.throws(() => parsePauseAt("x", "--pause-at-weekly"), /Invalid --pause-at-weekly/);
   });
 
   it("keeps valid per-bot defaults and explicit null (off) from notify.json", () => {
-    const config = parseNotifyConfig(JSON.stringify({ bots: {}, pauseAt: { CoreBot: 20, OffBot: null, Bad: 150, Text: "10" } }));
+    const config = parseNotifyConfig(JSON.stringify({ bots: {}, pauseAt: { CoreBot: 20, OffBot: null, Bad: 150, Text: "10" }, pauseAtWeekly: { CoreBot: 3, OffBot: null, Bad: 0 } }));
     assert.deepEqual(config.pauseAt, { CoreBot: 20, OffBot: null });
+    assert.deepEqual(config.pauseAtWeekly, { CoreBot: 3, OffBot: null });
     const dir = mkdtempSync(path.join(tmpdir(), "gd-pause-cfg-"));
     try {
       const configFile = path.join(dir, "notify.json");
       assert.equal(setBotPauseAt("CoreBot", null, { configFile }), null);
-      assert.equal(resolvePauseAt({ bot: "CoreBot", threadId: "a" }, { pauseAt: { CoreBot: null } }), null);
+      assert.equal(resolvePauseThresholds({ bot: "CoreBot", threadId: "a" }, { pauseAt: { CoreBot: null } }).session, null);
+      // The weekly one is its own section; setting it leaves the 5-hour one as it was.
+      assert.equal(setBotPauseAt("corebot", 3, { configFile }, { weekly: true }), 3);
+      const read = readNotifyConfig({ configFile });
+      assert.deepEqual([read.pauseAt, read.pauseAtWeekly], [{ CoreBot: null }, { corebot: 3 }]);
+      assert.deepEqual(Object.values(resolvePauseThresholds({ bot: "CoreBot" }, read)).slice(0, 2), [null, 3]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("notify pause-at sets the 5-hour default, the weekly one (--weekly), or both, and lists both", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-pause-notify-"));
+    try {
+      await withHome(home, async () => {
+        const notify = (values, flags = {}) => runNotifyCommand("pause-at", { values: { bot: "CoreBot", ...values }, flags });
+        // The single form keeps its meaning: the 5-hour window's.
+        assert.deepEqual(Object.keys(await notify({ percent: "10" })).sort(), ["bot", "configPath", "ok", "pauseAt"]);
+        assert.equal((await notify({ weekly: "3" })).pauseAtWeekly, 3);
+        const both = await notify({ percent: "12" , weekly: "off" });
+        assert.deepEqual([both.pauseAt, both.pauseAtWeekly], [12, null]);
+        assert.equal((await notify({ weekly: "4" }, { off: true })).pauseAt, null, "--off is the 5-hour one's");
+        const listed = await runNotifyCommand("list", { values: {}, flags: {} });
+        assert.deepEqual([listed.pauseAt, listed.pauseAtWeekly], [{ CoreBot: null }, { CoreBot: 4 }]);
+        await assert.rejects(notify({}), /--weekly <1-99\|off>/);
+        await assert.rejects(notify({ weekly: "98" }), (e) => e.code === "pause-at-ambiguous" && e.hint.startsWith("--weekly 2"));
+        await assert.rejects(notify({ percent: "5", weekly: "x" }), /Invalid --weekly/);
+        assert.deepEqual((await runNotifyCommand("list", { values: {}, flags: {} })).pauseAt, { CoreBot: null }, "a refused call changes neither");
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -149,13 +223,70 @@ describe("low-usage pause: settings and usage", () => {
     assert.deepEqual(lowUsage(usageBlock(12), 20), {
       percentLeft: 12,
       resetAt: RESET,
-      windows: [{ id: "five_hour", label: "Session", kind: "session", percentLeft: 12, resetsAt: RESET }],
+      windows: [{ id: "five_hour", label: "Session", kind: "session", scope: "session", pauseAt: 20, percentLeft: 12, resetsAt: RESET }],
     });
     assert.equal(lowUsage(usageBlock(20), 20), null, "at the threshold is not below it");
     assert.equal(lowUsage(usageBlock(5, { expired: true }), 20), null, "a window past its reset doesn't count");
     assert.equal(lowUsage(usageBlock(5, { resetsAt: null }), 20).resetAt, null);
     assert.equal(lowUsage({ at: T0, error: "timeout" }, 20), null, "unknown usage never pauses");
     assert.equal(lowUsage({ ...usageBlock(5), self: { instanceId: "codex", provider: null } }, 20), null);
+  });
+});
+
+describe("low-usage pause: 5-hour and weekly thresholds", () => {
+  const TH = { session: 10, weekly: 2 };
+
+  it("judges the weekly window against the weekly threshold and the 5-hour one against the 5-hour threshold", () => {
+    // Today's case: weekly at 11% left keeps working (it is not under 2%), where one 10% threshold would have paused it.
+    assert.equal(lowUsage(usageBlock(60, { weeklyLeft: 11 }), TH), null);
+    assert.equal(lowUsage(usageBlock(60, { weeklyLeft: 5 }), TH), null, "5% weekly is above 2%");
+    assert.notEqual(lowUsage(usageBlock(60, { weeklyLeft: 5 }), 10), null, "a single number still applies to every window");
+    const weekly = lowUsage(usageBlock(60, { weeklyLeft: 1 }), TH);
+    assert.deepEqual(weekly.windows.map((w) => [w.id, w.scope, w.pauseAt]), [["seven_day", "weekly", 2]]);
+    assert.equal(weekly.resetAt, WEEKLY_RESET);
+    const session = lowUsage(usageBlock(9, { weeklyLeft: 11 }), TH);
+    assert.deepEqual(session.windows.map((w) => [w.id, w.scope, w.pauseAt]), [["five_hour", "session", 10]]);
+    assert.equal(session.resetAt, RESET);
+    // Both low: the weekly one decides the resume (the later reset) and comes first.
+    const bothLow = lowUsage(usageBlock(9, { weeklyLeft: 1 }), TH);
+    assert.deepEqual(bothLow.windows.map((w) => w.scope), ["weekly", "session"]);
+    assert.equal(bothLow.resetAt, WEEKLY_RESET);
+    assert.equal(bothLow.percentLeft, 1);
+    // A side turned off never pauses.
+    assert.equal(lowUsage(usageBlock(60, { weeklyLeft: 1 }), { session: 10, weekly: null }), null);
+    assert.equal(lowUsage(usageBlock(5), { session: null, weekly: 2 }), null);
+    assert.equal(lowUsage(usageBlock(5), { session: null, weekly: null }), null);
+    assert.equal(usageRecovered(usageBlock(60, { weeklyLeft: 11 }), TH), true);
+    assert.equal(usageRecovered(usageBlock(60, { weeklyLeft: 1 }), TH), false);
+  });
+
+  it("maps every provider's windows: the model mapping first, then the window's kind, then a weekly-looking id; anything else follows the 5-hour threshold", () => {
+    const scope = (w, instanceId, model) => windowScope(w, { instanceId, model });
+    assert.equal(scope({ id: "seven_day" }, "claudeAgent"), "weekly");
+    assert.equal(scope({ id: "five_hour" }, "claudeAgent"), "session");
+    assert.equal(scope({ id: "codex_pro:secondary", kind: "session" }, "codex"), "weekly", "the mapping wins over a kind");
+    assert.equal(scope({ id: "primary" }, "codex"), "session");
+    assert.equal(scope({ id: "gemini-weekly" }, "antigravity", "gemini-4-neon"), "weekly");
+    assert.equal(scope({ id: "3p-weekly" }, "antigravity", "claude-sonnet-5-5"), "weekly");
+    // No mapping (an instance the dispatcher has no table for): the kind, then the id.
+    assert.equal(scope({ id: "w1", kind: "weekly" }, "someProvider"), "weekly");
+    assert.equal(scope({ id: "weekly", kind: "session" }, "someProvider"), "session", "a stated kind wins over the id");
+    assert.equal(scope({ id: "pool-weekly" }, "someProvider"), "weekly");
+    assert.equal(scope({ id: "monthly", kind: "monthly" }, "someProvider"), "session", "a kind neither 5-hour nor weekly follows the 5-hour threshold");
+    assert.equal(scope({ id: "x" }, "someProvider"), "session");
+    const other = {
+      at: new Date(START).toISOString(),
+      someProvider: {
+        someProvider: {
+          windows: [
+            { id: "monthly", kind: "monthly", percentLeft: 8, resetsAt: "2026-11-20T00:00:00.000Z" },
+            { id: "w", kind: "weekly", percentLeft: 3, resetsAt: WEEKLY_RESET },
+          ],
+        },
+      },
+      self: { instanceId: "someProvider", provider: "someProvider" },
+    };
+    assert.deepEqual(lowUsage(other, TH).windows.map((w) => [w.id, w.scope, w.pauseAt]), [["monthly", "session", 10]]);
   });
 });
 
@@ -202,7 +333,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
  * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
-function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
+function setup({ pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -218,7 +349,7 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
     state: st,
     baseline: false,
     persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a", ...(threshold === undefined ? { pauseAt } : {}) }],
+    readTracked: () => [{ bot: "CoreBot", threadId: "a", ...(threshold === undefined ? { pauseAt } : {}), ...(pauseAtWeekly !== undefined ? { pauseAtWeekly } : {}) }],
     readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY }, ...(threshold !== undefined ? { pauseAt: { CoreBot: threshold } } : {}) }),
     post: async (entry, payload) => {
       posts.push(payload);
@@ -229,7 +360,7 @@ function setup({ pauseAt = 20, percentLeft = () => 12, dryRun = false, state, ta
     now: () => clock,
     usageForWake: async () => {
       if (usageGate?.promise) await usageGate.promise;
-      return usageBlock(percentLeft());
+      return usageBlock(percentLeft(), { weeklyLeft: weeklyLeft() });
     },
     fetchProjection: async () => {
       if (gate) await gate.promise;
@@ -412,7 +543,9 @@ describe("low-usage pause: the watcher", () => {
     assert.equal(wake.resetAt, RESET);
     assert.equal(wake.resumeAt, new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString());
     assert.equal(wake.pauseAt, 20);
+    assert.equal(wake.pauseWindow, "5-hour", "says which window tripped");
     assert.equal(wake.percentLeft, 12);
+    assert.deepEqual(wake.lowWindows, [{ window: "5-hour", id: "five_hour", label: "Session", percentLeft: 12, pauseAt: 20, resetsAt: RESET }]);
     assert.equal(wake.compacted, true);
     assert.equal(wake.result.runId, "run_1", "the result is the paused turn's");
     assert.equal(t.state.threads.a.key, "paused-low-usage:run_1");
@@ -430,6 +563,128 @@ describe("low-usage pause: the watcher", () => {
     assert.ok(t.recorded.length === 3, "every message the watcher sent is in the bot's sent log");
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.equal(t.dispatched.length, 3);
+  });
+
+  it("pauses on the weekly window only once it is under the weekly threshold, and says so in the wake", async () => {
+    let weekly = 11;
+    const t = setup({ pauseAt: 10, percentLeft: () => 60, weeklyLeft: () => weekly });
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, [], "11% weekly is above the 2% weekly default: keeps working");
+    weekly = 3;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, [], "still above 2%");
+    weekly = 1.5;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.deepEqual(t.state.pauses.a.thresholds, { session: 10, weekly: 2 });
+    assert.deepEqual(
+      t.logs.filter((l) => l.event === "pause-low-usage").map((l) => [l.pauseWindow, l.pauseAt, l.windowId]),
+      [["weekly", 2, "seven_day"]],
+    );
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    const wake = t.posts[0];
+    assert.equal(wake.status, "paused-low-usage");
+    assert.deepEqual([wake.pauseWindow, wake.pauseAt, wake.percentLeft, wake.resetAt], ["weekly", 2, 1.5, WEEKLY_RESET]);
+    assert.equal(nextHint(wake), `paused (weekly under 2%): resumes at ${wake.resumeAt}`);
+  });
+
+  it("uses its own weekly threshold when the thread has one (--pause-at-weekly)", async () => {
+    const t = setup({ pauseAt: 10, pauseAtWeekly: 15, percentLeft: () => 60, weeklyLeft: () => 11 });
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt], ["weekly", 15]);
+  });
+
+  it("a thread already running with a stored single threshold gets the split once the watcher restarts: its value is the 5-hour one", async () => {
+    // Launched with --pause-at 10 before the split: its record has only `pauseAt`.
+    let session = 60;
+    const t = setup({ pauseAt: 10, percentLeft: () => session, weeklyLeft: () => 11 });
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, [], "weekly 11% no longer pauses it");
+    session = 9;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "its 10% still applies to the 5-hour window");
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt], ["session", 10]);
+  });
+
+  it("resumes a thread an older version paused on a weekly window now at or above the weekly threshold, without waiting for the weekly reset", async () => {
+    // Kept by the version before the split: one threshold (10), a weekly window at 9% under it, resume at the weekly reset.
+    const weeklyResumeAt = new Date(Date.parse(WEEKLY_RESET) + RESUME_MARGIN_MS).toISOString();
+    const state = {
+      createdAt: T0,
+      threads: { a: { bot: "CoreBot", key: "paused-low-usage:run_1", status: "paused-low-usage", at: new Date(START).toISOString(), outcome: "sent" } },
+      pauses: {
+        a: {
+          bot: "CoreBot",
+          phase: "paused",
+          runId: "run_1",
+          pauseAt: 10,
+          instanceId: "claudeAgent",
+          percentLeft: 9,
+          resetAt: WEEKLY_RESET,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", percentLeft: 9, resetsAt: WEEKLY_RESET }],
+          askedAt: new Date(START - 3_600_000).toISOString(),
+          endedRunId: "run_1",
+          lastRunId: "run_2",
+          wakeKey: "paused-low-usage:run_1",
+          woken: true,
+          compacted: true,
+          resumeAt: weeklyResumeAt,
+        },
+      },
+      pauseAsked: { a: "run_1" },
+    };
+    const t = setup({ state, pauseAt: 10, percentLeft: () => 60, weeklyLeft: () => 9 });
+    await t.show(ended("run_2", "completed", START - 60_000));
+    assert.deepEqual(texts(t.dispatched), [RESUME_EARLY_MESSAGE], "9% weekly is above the 2% weekly threshold: resumed now");
+    assert.equal(t.state.pauses.a, undefined);
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-resumed").map((l) => l.early), [true]);
+  });
+
+  it("keeps an older weekly pause waiting while the weekly window is still under the new threshold, and waits for a sooner 5-hour reset when only that one is still low", async () => {
+    const weeklyResumeAt = new Date(Date.parse(WEEKLY_RESET) + RESUME_MARGIN_MS).toISOString();
+    const legacy = () => ({
+      createdAt: T0,
+      threads: { a: { bot: "CoreBot", key: "paused-low-usage:run_1", status: "paused-low-usage", at: new Date(START).toISOString(), outcome: "sent" } },
+      pauses: {
+        a: {
+          bot: "CoreBot",
+          phase: "paused",
+          runId: "run_1",
+          pauseAt: 10,
+          instanceId: "claudeAgent",
+          percentLeft: 1,
+          resetAt: WEEKLY_RESET,
+          windows: [{ id: "seven_day", label: "Weekly", kind: "weekly", percentLeft: 1, resetsAt: WEEKLY_RESET }],
+          endedRunId: "run_1",
+          lastRunId: "run_2",
+          wakeKey: "paused-low-usage:run_1",
+          woken: true,
+          compacted: true,
+          resumeAt: weeklyResumeAt,
+        },
+      },
+      pauseAsked: { a: "run_1" },
+    });
+    // Weekly still under 2%: it waits for the weekly reset, as before.
+    const still = setup({ state: legacy(), pauseAt: 10, percentLeft: () => 60, weeklyLeft: () => 1 });
+    await still.show(ended("run_2", "completed", START - 60_000));
+    assert.deepEqual(still.dispatched, []);
+    assert.equal(still.state.pauses.a.resumeAt, weeklyResumeAt);
+    // Weekly above 2% but the 5-hour window under 10%: it now waits only for the 5-hour reset.
+    const sooner = setup({ state: legacy(), pauseAt: 10, percentLeft: () => 5, weeklyLeft: () => 9 });
+    await sooner.show(ended("run_2", "completed", START - 60_000));
+    assert.deepEqual(sooner.dispatched, []);
+    assert.equal(sooner.state.pauses.a.resumeAt, new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString());
+    sooner.advance(Date.parse(RESET) + RESUME_MARGIN_MS - sooner.now());
+    await sooner.show(ended("run_2", "completed", START - 60_000));
+    assert.deepEqual(texts(sooner.dispatched), [RESUME_MESSAGE], "resumed at the 5-hour reset");
   });
 
   it("under the act policy, folds the pause wake into the resumed run's wake", async () => {

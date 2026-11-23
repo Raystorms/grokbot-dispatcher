@@ -315,6 +315,12 @@ describe("launch --dry-run and multi-problem validation", () => {
       assert.equal(createDry.json.workspaceStrategy.type, "existing_worktree");
       assert.equal(createDry.json.group, "ship");
       assert.equal(createDry.json.keepOpen, true);
+      assert.deepEqual(
+        createDry.json.pauseThresholds,
+        { session: 10, weekly: 2, from: { session: "default", weekly: "default" } },
+        "the thresholds it would run with: 10% on the 5-hour window, 2% on the weekly one",
+      );
+      assert.equal("pauseAt" in createDry.json, false, "no thread threshold given");
 
       // Verify NOTHING was created or mutated
       assert.equal(git(h.repo, "worktree", "list"), wtBefore, "no worktree created");
@@ -331,9 +337,12 @@ describe("launch --dry-run and multi-problem validation", () => {
         "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5", "--effort", "high",
         "--title", "Continue", "--prompt", "Carry on.",
         "--worktree", "--worktree-path", h.wt, "--branch", "feature/existing",
+        "--pause-at", "15", "--pause-at-weekly", "off",
       ], h.env);
       assert.equal(existingDry.code, 0, existingDry.stdout);
       assert.equal(existingDry.json.ok, true);
+      assert.deepEqual([existingDry.json.pauseAt, existingDry.json.pauseAtWeekly], [15, null]);
+      assert.deepEqual(existingDry.json.pauseThresholds, { session: 15, weekly: null, from: { session: "thread", weekly: "thread" } });
       assert.equal(existingDry.json.worktree.action, "use-existing");
       assert.equal(existingDry.json.branch, "feature/existing");
 

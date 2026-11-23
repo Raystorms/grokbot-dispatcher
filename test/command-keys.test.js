@@ -238,7 +238,7 @@ describe("command keys through send and launch", () => {
       assert.equal(first.ok, true);
       const again = await launch({ values, flags: {}, lists: {} });
       assert.equal(again.replayed, true);
-      for (const changed of [{ group: "ship2" }, { effort: "high" }, { "pause-at": "10" }]) {
+      for (const changed of [{ group: "ship2" }, { effort: "high" }, { "pause-at": "10" }, { "pause-at-weekly": "3" }]) {
         await assert.rejects(launch({ values: { ...values, ...changed }, flags: {}, lists: {} }), (e) => e.code === "command-key-reused", JSON.stringify(changed));
       }
       assert.deepEqual(fake.calls.map((c) => c[0]), ["launch"]);

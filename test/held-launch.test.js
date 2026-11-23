@@ -83,6 +83,26 @@ describe("pre-launch floor check and held launches", () => {
     assert.match(claudeBlocked.reason, /Held: antigravity\/claude-sonnet-5-5/);
   });
 
+  it("checkExplicitLaunchFloor holds each window to its own pause threshold: the 5-hour one (with --min-session) and the weekly one", () => {
+    const claude = account("claudeAgent", [win("five_hour", 60, isoIn(2 * HOUR_MS)), win("seven_day", 5, isoIn(3 * DAY_MS), { kind: "weekly" })]);
+    const check = (floor, minSession = null) => checkExplicitLaunchFloor({ accounts: [claude], instanceId: "claudeAgent", model: "opus", floor, minSession, nowMs: NOW });
+    assert.equal(check({ session: 10, weekly: 2 }).ok, true, "weekly 5% is above the 2% weekly threshold");
+    assert.equal(check(10).ok, false, "one number still applies to every window");
+    const weekly = check({ session: 10, weekly: 6 });
+    assert.deepEqual(weekly.blockedBy.map((b) => [b.windowId, b.floor]), [["seven_day", 6]]);
+    assert.equal(check({ session: 10, weekly: null }).ok, true, "weekly off");
+    const minSession = check({ session: null, weekly: 2 }, 70);
+    assert.deepEqual(minSession.blockedBy.map((b) => [b.windowId, b.floor]), [["five_hour", 70]], "--min-session is the 5-hour window's only");
+    assert.equal(check({ session: null, weekly: null }).ok, true);
+  });
+
+  it("replays a held launch's thresholds as <n>left, so one above 50 isn't refused", () => {
+    const parsed = parsedForHeld({ id: "hold_1", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { model: "opus", pauseAt: 70, pauseAtWeekly: null } });
+    assert.equal(parsed.values["pause-at"], "70left");
+    assert.equal(parsed.values["pause-at-weekly"], "off");
+    assert.equal("pause-at-weekly" in parsedForHeld({ id: "hold_2", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { pauseAt: 10 } }).values, false);
+  });
+
   it("launch holds --model auto when all candidates are below floor, holds explicit model below floor, and --force starts anyway", async () => {
     const launchedSpecs = [];
     const resetClaude = isoIn(2 * HOUR_MS);
