@@ -329,7 +329,7 @@ describe("launch --dry-run and multi-problem validation", () => {
       assert.equal(createDry.json.keepOpen, true);
       assert.deepEqual(
         createDry.json.pauseThresholds,
-        { session: 10, weekly: 1, from: { session: "default", weekly: "default" } },
+        { session: 10, weekly: 2, from: { session: "default", weekly: "default" } },
         "the thresholds it would run with: 10% on the 5-hour window, 2% on the weekly one",
       );
       assert.equal("pauseAt" in createDry.json, false, "no thread threshold given");

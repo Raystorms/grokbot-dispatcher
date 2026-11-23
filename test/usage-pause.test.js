@@ -100,29 +100,29 @@ describe("low-usage pause: settings and usage", () => {
     assert.equal(parsePauseAt("90 LEFT"), 90);
   });
 
-  it("resolves the 5-hour and weekly thresholds each on its own: the thread's, else the bot's (any case, null = off), else settings.json, else 10% / 1%", () => {
+  it("resolves the 5-hour and weekly thresholds each on its own: the thread's, else the bot's (any case, null = off), else settings.json, else 10% / 2%", () => {
     const both = (t, config, settings) => {
       const r = resolvePauseThresholds(t, config, settings);
       return [r.session, r.weekly];
     };
     const config = { pauseAt: { corebot: 25, quietbot: null }, pauseAtWeekly: { corebot: 4, weeklyoffbot: null } };
-    assert.deepEqual([DEFAULT_PAUSE_AT, DEFAULT_PAUSE_AT_WEEKLY], [10, 1]);
-    assert.deepEqual(both({ bot: "Other", threadId: "a" }, undefined), [10, 1], "defaults: 10% on the 5-hour window, 1% on the weekly one");
+    assert.deepEqual([DEFAULT_PAUSE_AT, DEFAULT_PAUSE_AT_WEEKLY], [10, 2]);
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, undefined), [10, 2], "defaults: 10% on the 5-hour window, 2% on the weekly one");
     assert.deepEqual(both({ bot: "CoreBot", threadId: "a", pauseAt: 15, pauseAtWeekly: 3 }, config), [15, 3]);
     assert.deepEqual(both({ bot: "CoreBot", threadId: "a" }, config), [25, 4], "the bot's defaults");
     assert.deepEqual(both({ bot: "CoreBot", threadId: "a", pauseAt: null }, config), [null, 4], "--pause-at off turns off the 5-hour side only");
     assert.deepEqual(both({ bot: "CoreBot", threadId: "a", pauseAtWeekly: null }, config), [25, null], "--pause-at-weekly off turns off the weekly side only");
-    assert.deepEqual(both({ bot: "QuietBot", threadId: "a" }, config), [null, 1], "notify pause-at --off: the weekly side keeps its default");
+    assert.deepEqual(both({ bot: "QuietBot", threadId: "a" }, config), [null, 2], "notify pause-at --off: the weekly side keeps its default");
     assert.deepEqual(both({ bot: "WeeklyOffBot", threadId: "a" }, config), [10, null]);
     // A single value kept before the split (a thread's --pause-at, a bot's notify pause-at) is the 5-hour one.
-    assert.deepEqual(both({ bot: "Other", threadId: "a", pauseAt: 10 }, {}), [10, 1], "a thread launched with --pause-at 10 gets the weekly default");
-    assert.deepEqual(both({ bot: "OldBot", threadId: "a" }, { pauseAt: { OldBot: 10 } }), [10, 1], "an existing notify pause-at 10 gets the weekly default");
+    assert.deepEqual(both({ bot: "Other", threadId: "a", pauseAt: 10 }, {}), [10, 2], "a thread launched with --pause-at 10 gets the weekly default");
+    assert.deepEqual(both({ bot: "OldBot", threadId: "a" }, { pauseAt: { OldBot: 10 } }), [10, 2], "an existing notify pause-at 10 gets the weekly default");
     // Dispatcher-wide, each on its own.
-    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: 18 }), [18, 1], "defaultPauseAt never sets the weekly one");
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: 18 }), [18, 2], "defaultPauseAt never sets the weekly one");
     assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAtWeekly: 5 }), [10, 5]);
     assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: null, defaultPauseAtWeekly: "off" }), [null, null]);
-    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: "off" }), [null, 1]);
-    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAtWeekly: 150 }), [10, 1], "an invalid one falls back to its default");
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAt: "off" }), [null, 2]);
+    assert.deepEqual(both({ bot: "Other", threadId: "a" }, config, { defaultPauseAtWeekly: 150 }), [10, 2], "an invalid one falls back to its default");
     // Where each came from, for launch --dry-run.
     assert.deepEqual(resolvePauseThresholds({ bot: "CoreBot", pauseAt: 15 }, config, { defaultPauseAtWeekly: 5 }).from, { session: "thread", weekly: "bot" });
     assert.deepEqual(resolvePauseThresholds({ bot: "Other" }, config, { defaultPauseAtWeekly: 5 }).from, { session: "default", weekly: "settings" });
@@ -446,7 +446,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
  * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
-function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
+function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false, pendingWork } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -459,6 +459,7 @@ function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, we
   const core = createWatcherCore({
     // Today's wake behaviour (every end at once, every unread wake re-sent) unless a test asks for `act`.
     wakeDefaults,
+    ...(pendingWork ? { pendingWork } : {}),
     state: st,
     baseline: false,
     persist: () => {},
@@ -684,19 +685,19 @@ describe("low-usage pause: the watcher", () => {
     let weekly = 11;
     const t = setup({ pauseAt: 10, percentLeft: () => 60, weeklyLeft: () => weekly });
     await t.show(running("run_1"));
-    assert.deepEqual(t.dispatched, [], "11% weekly is above the 1% weekly default: keeps working");
+    assert.deepEqual(t.dispatched, [], "11% weekly is above the 2% weekly default: keeps working");
+    weekly = 2.5;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, [], "still above 2%");
     weekly = 1.5;
     t.advance(PAUSE_CHECK_MS);
     await t.show(running("run_1"));
-    assert.deepEqual(t.dispatched, [], "still above 1%");
-    weekly = 0.5;
-    t.advance(PAUSE_CHECK_MS);
-    await t.show(running("run_1"));
     assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
-    assert.deepEqual(t.state.pauses.a.thresholds, { session: 10, weekly: 1 });
+    assert.deepEqual(t.state.pauses.a.thresholds, { session: 10, weekly: 2 });
     assert.deepEqual(
       t.logs.filter((l) => l.event === "pause-low-usage").map((l) => [l.pauseWindow, l.pauseAt, l.windowId]),
-      [["weekly", 1, "seven_day"]],
+      [["weekly", 2, "seven_day"]],
     );
     const endMs = t.now();
     await t.show(ended("run_1", "completed", endMs));
@@ -704,8 +705,8 @@ describe("low-usage pause: the watcher", () => {
     await t.show(ended("run_2", "completed", endMs + 30_000));
     const wake = t.posts[0];
     assert.equal(wake.status, "paused-low-usage");
-    assert.deepEqual([wake.pauseWindow, wake.pauseAt, wake.percentLeft, wake.resetAt], ["weekly", 1, 0.5, WEEKLY_RESET]);
-    assert.equal(nextHint(wake), `paused (weekly under 1%): resumes at ${wake.resumeAt}`);
+    assert.deepEqual([wake.pauseWindow, wake.pauseAt, wake.percentLeft, wake.resetAt], ["weekly", 2, 1.5, WEEKLY_RESET]);
+    assert.equal(nextHint(wake), `paused (weekly under 2%): resumes at ${wake.resumeAt}`);
   });
 
   it("the watcher asks the reader for unrounded usage: 1.5% weekly left pauses, and keeps a paused thread waiting", async () => {
@@ -762,13 +763,13 @@ describe("low-usage pause: the watcher", () => {
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.equal(t.posts[0].pauseWindow, "5-hour");
     assert.equal(t.state.pauses.a.resetAt, RESET);
-    // Weekly drops under 1% while it waits: it now waits for the weekly reset (later), not the 5-hour one.
+    // Weekly drops under 2% while it waits: it now waits for the weekly reset (later), not the 5-hour one.
     weekly = 0.5;
     t.advance(PAUSE_CHECK_MS);
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.equal(t.state.pauses.a.resetAt, WEEKLY_RESET);
     assert.deepEqual(t.state.pauses.a.windows.map((w) => w.id), ["seven_day", "five_hour"], "the deciding window first");
-    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt, t.state.pauses.a.percentLeft], ["weekly", 1, 0.5], "a wake sent from now on names the window it waits for");
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt, t.state.pauses.a.percentLeft], ["weekly", 2, 0.5], "a wake sent from now on names the window it waits for");
     assert.ok(t.logs.some((l) => l.event === "pause-rescheduled" && l.resetAt === WEEKLY_RESET));
     // The old 5-hour resume time passes: nothing is sent.
     t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
@@ -970,7 +971,7 @@ describe("low-usage pause: the watcher", () => {
   });
 
   it("picks up a threshold changed on the live thread (pause-at, send --pause-at) on its next look, running or paused", async () => {
-    // Running at 3% weekly: above the 1% default. Raised to 5% on the thread: paused on the next look.
+    // Running at 3% weekly: above the 2% default. Raised to 5% on the thread: paused on the next look.
     let mine = {};
     const t = setup({ pauseAt: 10, own: () => mine, percentLeft: () => 60, weeklyLeft: () => 3 });
     await t.show(running("run_1"));
@@ -1044,7 +1045,7 @@ describe("low-usage pause: the watcher", () => {
     };
     const t = setup({ state, pauseAt: 10, percentLeft: () => 60, weeklyLeft: () => 9 });
     await t.show(ended("run_2", "completed", START - 60_000));
-    assert.deepEqual(texts(t.dispatched), [RESUME_EARLY_MESSAGE], "9% weekly is above the 1% weekly threshold: resumed now");
+    assert.deepEqual(texts(t.dispatched), [RESUME_EARLY_MESSAGE], "9% weekly is above the 2% weekly threshold: resumed now");
     assert.equal(t.state.pauses.a, undefined);
     assert.deepEqual(t.logs.filter((l) => l.event === "pause-resumed").map((l) => l.reason), ["recovered"]);
   });
@@ -1085,7 +1086,7 @@ describe("low-usage pause: the watcher", () => {
     await sooner.show(ended("run_2", "completed", START - 60_000));
     assert.deepEqual(sooner.dispatched, []);
     assert.equal(sooner.state.pauses.a.resumeAt, new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString());
-    assert.deepEqual(sooner.state.pauses.a.windows.map((w) => [w.id, w.current]), [["five_hour", undefined], ["seven_day", false]], "the weekly window, above 1% now, is no longer low");
+    assert.deepEqual(sooner.state.pauses.a.windows.map((w) => [w.id, w.current]), [["five_hour", undefined], ["seven_day", false]], "the weekly window, above 2% now, is no longer low");
     assert.deepEqual([sooner.state.pauses.a.pauseWindow, sooner.state.pauses.a.percentLeft], ["session", 5]);
     sooner.advance(Date.parse(RESET) + RESUME_MARGIN_MS - sooner.now());
     await sooner.show(ended("run_2", "completed", START - 60_000));
@@ -1850,4 +1851,186 @@ describe("low-usage pause: the watcher", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  // A window already at 0% left (100% used) is below any threshold, whatever the turn is doing. Seen on a Claude thread with
+  // 10% / 1% (set on the thread): weekly usage reached 0% left while a subagent held its turn, the thread kept running, and it was asked only on
+  // its next run.
+  describe("a weekly window already at 0% left", () => {
+    const THRESHOLDS = { pauseAt: 10, pauseAtWeekly: 1, percentLeft: () => 60, weeklyLeft: () => 0 };
+    /** Work a turn handed off and still waits on (a subagent): holds the turn's wake while `held.on`. */
+    const heldWork = (held) => () => (held.on ? [{ kind: "task", awaited: true, description: "subagent" }] : []);
+
+    it("is below the threshold, read as raw usage (100% used) or as a number", async () => {
+      assert.deepEqual(lowUsage(claudeWindows(fiveHour(60), sevenDay(0)), { session: 10, weekly: 1 }).windows.map((w) => [w.id, w.scope, w.pauseAt, w.percentLeft]), [["seven_day", "weekly", 1, 0]]);
+      const provider = () => ({
+        driver: "claudeAgent",
+        auth: { status: "authenticated" },
+        usageLimits: {
+          checkedAt: new Date(START).toISOString(),
+          windows: [
+            { id: "five_hour", label: "Session", kind: "session", usedPercent: 40, resetsAt: RESET },
+            { id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 100, resetsAt: WEEKLY_RESET },
+          ],
+        },
+      });
+      const reader = createUsageReader({ read: async () => [usageAccount(provider(), "claudeAgent")], ttlMs: 0, now: () => START });
+      const t = setup({ pauseAt: 10, pauseAtWeekly: 1, usageForWake: reader.forWake });
+      await t.show(running("run_1"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "asked at once");
+      assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.percentLeft], ["weekly", 0]);
+    });
+
+    it("records a pause for a turn that ended while its usage was read, so the next run is asked as it starts", async () => {
+      const usageGate = {};
+      const t = setup({ ...THRESHOLDS, usageGate });
+      let open;
+      usageGate.promise = new Promise((r) => (open = r));
+      await t.glance(running("run_1"));
+      await t.glance(ended("run_1"));
+      open();
+      usageGate.promise = null;
+      await t.flush();
+      assert.deepEqual(t.dispatched, [], "nothing to ask: the turn is over");
+      assert.equal(t.state.pauses.a.phase, "armed");
+      assert.ok(t.logs.some((l) => l.event === "pause-armed" && l.reason === "turn-ended" && l.pauseWindow === "weekly"));
+      // A new run starts: asked in the pass that sees it, not on the next 30 s look.
+      await t.show(running("run_2"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+      assert.deepEqual([t.state.pauses.a.phase, t.state.pauses.a.runId, t.state.pauses.a.asked], ["asked", "run_2", "steer"]);
+    });
+
+    it("records a pause for a turn held for a subagent that is still running, shows it in read, and asks the next run", async () => {
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.deepEqual(t.dispatched, []);
+      assert.equal(t.state.pauses.a.phase, "armed", "recorded though no turn is running");
+      assert.ok(t.logs.some((l) => l.event === "pause-armed" && l.reason === "held-for-work"));
+      const dir = mkdtempSync(path.join(tmpdir(), "gd-pause-"));
+      try {
+        const file = path.join(dir, "notify-state.json");
+        writeNotifyState(t.state, { stateFile: file });
+        const view = pauseView("a", { stateFile: file });
+        assert.deepEqual([view.phase, view.pauseWindow, view.pauseAt, view.percentLeft], ["armed", "weekly", 1, 0], "read shows it");
+        assert.deepEqual(view.thresholds, { session: 10, weekly: 1 });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      // Looked at again before the next run: still recorded once, nothing sent.
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.logs.filter((l) => l.event === "pause-armed").length, 1);
+      assert.deepEqual(t.dispatched, []);
+      // The subagent's report starts the next run: it is asked, and the pause goes on as any.
+      await t.show(running("run_2"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+      held.on = false;
+      const endMs = t.now();
+      await t.show(ended("run_2", "completed", endMs));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+      assert.equal(t.state.pauses.a.phase, "compacting");
+      assert.equal(t.state.pauses.a.pauseWindow, "weekly");
+    });
+
+    it("holds nothing for an armed pause: the turn's own wake goes out as usual once the work is done", async () => {
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      assert.deepEqual(t.posts, [], "held for the subagent");
+      held.on = false;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.deepEqual(t.posts.map((p) => p.status), ["completed"]);
+      assert.equal(t.state.pauses.a.phase, "armed", "still recorded for the next run");
+    });
+
+    it("records a pause while a follow-up waits behind the running turn, and asks the follow-up once it runs", async () => {
+      const t = setup(THRESHOLDS);
+      // run_1 is running; run_2 (a follow-up) is already the latest.
+      await t.show(running("run_1", { latestRunId: "run_2" }));
+      assert.deepEqual(t.dispatched, [], "the ask would wrap up the running turn while the follow-up runs unasked");
+      assert.equal(t.state.pauses.a.phase, "armed");
+      assert.ok(t.logs.some((l) => l.event === "pause-armed" && l.reason === "run-queued"));
+      await t.show(running("run_2"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+      assert.deepEqual([t.state.pauses.a.phase, t.state.pauses.a.runId], ["asked", "run_2"]);
+    });
+
+    it("drops an armed pause once usage is back above the thresholds, so the next run is not asked", async () => {
+      let weekly = 0;
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, weeklyLeft: () => weekly, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      weekly = 40;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["recovered"]);
+      await t.show(running("run_2"));
+      assert.deepEqual(t.dispatched, []);
+    });
+
+    it("drops an armed pause once the threshold that tripped it is turned off", async () => {
+      let mine = {};
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, own: () => mine, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      mine = { pauseAtWeekly: null };
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["off"]);
+      await t.show(running("run_2"));
+      assert.deepEqual(t.dispatched, [], "weekly is off, the 5-hour window is fine");
+    });
+
+    it("keeps what read shows about an armed pause current", async () => {
+      let weekly = 0;
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, pauseAtWeekly: 3, weeklyLeft: () => weekly, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.percentLeft, 0);
+      weekly = 1.5;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.percentLeft, 1.5);
+      assert.equal(t.logs.filter((l) => l.event === "pause-armed").length, 1, "armed once");
+    });
+
+    it("looks at an armed pause's run once when the provider can't steer it: no repeated pause-not-asked", async () => {
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, steer: false, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      await t.show(running("run_2"));
+      for (let i = 0; i < 3; i++) {
+        t.advance(PAUSE_CHECK_MS);
+        await t.show(running("run_2"));
+      }
+      assert.deepEqual(t.dispatched, []);
+      assert.equal(t.logs.filter((l) => l.event === "pause-not-asked").length, 1, "once per run");
+      assert.equal(t.state.pauses.a, undefined, "nothing left to wait for: the pause ends with the run that can't be asked");
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["cannot-steer"]);
+    });
+
+    it("arms nothing for a turn that ended other than completed", async () => {
+      const t = setup(THRESHOLDS);
+      await t.glance(running("run_1"));
+      await t.show(ended("run_1", "failed"));
+      assert.equal(t.state.pauses.a, undefined);
+    });
+
+    it("leaves an idle thread alone, and records nothing in a dry run", async () => {
+      const idle = setup(THRESHOLDS);
+      await idle.show(ended("run_1"));
+      assert.equal(idle.state.pauses.a, undefined, "not busy, not held: no look at all");
+      const held = { on: true };
+      const dry = setup({ ...THRESHOLDS, dryRun: true, pendingWork: heldWork(held) });
+      await dry.show(ended("run_1"));
+      assert.equal(dry.state.pauses.a, undefined);
+      assert.ok(dry.logs.some((l) => l.event === "pause-dry-run"), "logged, as for a running turn");
+    });
+  });
+
 });
