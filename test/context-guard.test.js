@@ -57,6 +57,9 @@ describe("contextVerdict: only cold and large together refuse", () => {
     assert.equal(contextVerdict(info({ provider: "codex", lastActivityAt: minutesAgo(15), tokens: 120_000 }), g, NOW).refuse, true);
     assert.equal(contextVerdict(info({ provider: "claude", lastActivityAt: minutesAgo(15), tokens: 120_000 }), g, NOW).refuse, false);
     assert.equal(normalizeNotifyConfig({ bots: {}, contextGuard: { maxTokens: -1 } }).contextGuard, undefined);
+    // Under one token after flooring: the default, never "every thread is large".
+    assert.equal(normalizeNotifyConfig({ bots: {}, contextGuard: { maxTokens: 0.5 } }).contextGuard, undefined);
+    assert.equal(resolveContextGuard({ contextGuard: { maxTokens: 0.5 } }).maxTokens, DEFAULT_CONTEXT_MAX_TOKENS);
   });
 });
 
@@ -110,6 +113,13 @@ describe("T3: context.of from the thread projection", () => {
     ];
     const out = contextOfProjection(projection({ turns }));
     assert.deepEqual([out.tokens, out.tokensFrom, out.lastActivityAt], [125_000, "estimate", minutesAgo(129)]);
+  });
+
+  it("measures the thread's active provider conversation (a model change) over the latest run's", () => {
+    const p = projection({ contextUsage: { usedTokens: 250_000 } });
+    p.projection.thread = { activeProviderThreadId: "pt_0" };
+    const out = contextOfProjection(p);
+    assert.deepEqual([out.provider, out.tokens], ["codex", 1]);
   });
 
   it("knows no size from a turn a compaction came after", () => {
