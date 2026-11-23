@@ -28,7 +28,9 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 
 **Follow-ups and answering questions**
 - Send follow-ups; the output says where the message landed (started, steered into the running turn, queued, held or stuck). A second message while the bot's first is still queued can be folded into it (`send --fold`), so both run as one turn with one wake.
-- `batch --bot <id>` runs several commands with one `--bot` for every line that gives none.
+- `batch --bot <id>` runs several commands with one `--bot` for every line that gives none (listings included).
+- A launch that writes code (in a worktree or on a branch) carries the review loop: create the PR, review it with the reviewer `pick --role review` chooses for this computer (only one it can run, else Claude's `/code-review` in the thread), fix, at most 3 rounds, stop at "PR ready, review clean", never merge. `--review off` leaves it out, `--review auto` adds it anywhere.
+- `settle` (and `unsettle`, `archive`, `unarchive`) takes several threads in one call; `threads --active --compact` is a short list of the open ones, id first.
 - `read --role assistant` (or `--assistant-only`) returns the agent's replies only, and `--last 3 --role assistant` the last three of them; `read --settle` reads a finished thread and settles it in the same call.
 - `read` returns only what's new since the bot last looked, who wrote each message, and anything waiting: questions, approvals with a coarse risk hint, a plan ready for review.
 - Answer questions and approvals as separate commands, so answering a question can never approve something. Already-answered requests are detected and not answered twice.
@@ -80,7 +82,7 @@ The bot launches a review thread in a fresh worktree of its own:
 ```powershell
 grokbot-dispatcher launch --bot <bot-id> --bot-name CoreBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
   --title "Review PR 42" --prompt "I want a review of PR #42. Don't edit anything." `
-  --worktree --repo-path C:\Users\me\dev\myapp --skip-lfs
+  --worktree --repo-path C:\Users\me\dev\myapp --skip-lfs --review off
 ```
 
 A few minutes later the watcher wakes the bot's routine:

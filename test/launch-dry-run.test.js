@@ -17,6 +17,10 @@ import { checkSettleBlockers } from "../lib/backend/t3/settle-orphaned.js";
 import { launchThread } from "../lib/backend/codex/session-ops.js";
 import { buildLaunchKeySpec } from "../lib/cli/launch-check.js";
 import { run as next } from "../lib/cli/commands/next.js";
+import { splitCommandLine } from "../lib/cli/commands/batch.js";
+
+/** A batch line as argv (the words of a launch line, quotes taken off). */
+const splitArgs = (line) => splitCommandLine(line);
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
@@ -113,7 +117,7 @@ async function setupHarness({ threads = [], defaultRuntimeMode = "full-access" }
 }
 
 describe("launch --dry-run and multi-problem validation", () => {
-  it("regression 1: catches --skip-lfs with --worktree-path with an actionable fix (dry-run and real launch)", async () => {
+  it("--skip-lfs with --worktree-path: that worktree is used as it is (a warning when it has its LFS content); without --worktree still refused", async () => {
     const h = await setupHarness();
     try {
       const baseArgs = [
@@ -123,22 +127,30 @@ describe("launch --dry-run and multi-problem validation", () => {
         "--worktree", "--worktree-path", h.wt, "--branch", "feature/existing", "--skip-lfs",
       ];
       const dry = await cli([...baseArgs, "--dry-run"], h.env);
-      assert.equal(dry.code, 1);
-      assert.equal(dry.json.ok, false);
-      assert.equal(dry.json.dryRun, true);
-      assert.equal(dry.json.problems.length, 1);
-      assert.equal(dry.json.problems[0].check, "flags");
-      assert.match(dry.json.problems[0].error, /--skip-lfs can't be used with --worktree-path/);
-      assert.match(dry.json.problems[0].fix, /Drop --skip-lfs/);
+      assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+      assert.equal(dry.json.ok, true);
+      assert.equal(dry.json.worktree.action, "use-existing");
+      assert.equal(dry.json.skipLfs, undefined, "made with its LFS content: not a skip-LFS worktree");
+      assert.ok(dry.json.warnings.some((w) => w.includes("--skip-lfs changed nothing") && w.includes(h.wt)));
       assert.equal(existsSync(path.join(h.dataDir, "bots.json")), false, "dry-run writes no bots.json");
 
-      const seenAfterDry = h.seen.length;
-      assert.ok(seenAfterDry >= 1, "dry-run checked T3");
-      const real = await cli(baseArgs, h.env);
-      assert.equal(real.code, 1);
-      assert.equal(real.json.ok, false);
-      assert.match(real.json.error, /--skip-lfs can't be used with --worktree-path/);
-      assert.equal(h.seen.length, seenAfterDry, "only dry-run checked T3; real launch rejected before contacting T3");
+      // One grokbot-dispatcher made without LFS content: --skip-lfs says so, with no warning.
+      writeFileSync(
+        path.join(h.dataDir, `${BOT_ID}.worktrees.json`),
+        JSON.stringify({ worktrees: { [h.wt]: { skipLfs: true, updatedAt: "2026-10-01T00:00:00Z" } } }),
+      );
+      const recorded = await cli([...baseArgs, "--dry-run"], h.env);
+      assert.equal(recorded.code, 0, recorded.stdout + recorded.stderr);
+      assert.equal(recorded.json.skipLfs, true);
+      assert.equal(recorded.json.worktree.skipLfs, true);
+      assert.ok(!(recorded.json.warnings ?? []).some((w) => /--skip-lfs changed nothing/.test(w)));
+
+      const noWorktree = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot", "--project", "myapp", "--instance", "antigravity",
+        "--model", "claude-opus-5-5", "--title", "Fix", "--prompt", "Go", "--local", "--skip-lfs",
+      ], h.env);
+      assert.equal(noWorktree.code, 1);
+      assert.ok(noWorktree.json.problems.some((p) => /--skip-lfs needs --worktree/.test(p.error)));
     } finally {
       h.cleanup();
     }
@@ -227,7 +239,7 @@ describe("launch --dry-run and multi-problem validation", () => {
         "launch", "--bot", BOT_ID, "--bot-name", "CoreBot",
         "--project", "no-such-project", "--instance", "antigravity", "--model", "claude-opus-5-5", "--effort", "xhigh",
         "--title", "Fix all", "--prompt", "Go",
-        "--worktree", "--worktree-path", h.wt, "--skip-lfs",
+        "--worktree", "--worktree-path", h.wt, "--base", "origin/main",
       ];
 
       // Real launch reports all flag + model problems together without contacting T3 or touching git
@@ -237,7 +249,7 @@ describe("launch --dry-run and multi-problem validation", () => {
       assert.equal(real.json.code, "launch-invalid");
       assert.equal(real.json.problems.length, 3);
       assert.ok(real.json.problems.some((p) => /--worktree-path needs --branch/.test(p.error) && /feature\/existing/.test(p.fix)));
-      assert.ok(real.json.problems.some((p) => /--skip-lfs can't be used with --worktree-path/.test(p.error) && /Drop --skip-lfs/.test(p.fix)));
+      assert.ok(real.json.problems.some((p) => /--base can't be used with --worktree-path/.test(p.error) && /Drop --base/.test(p.fix)));
       assert.ok(real.json.problems.some((p) => /Invalid effort "xhigh"/.test(p.error) && /low \| medium \| high/.test(p.fix)));
       assert.equal(h.seen.length, 0, "real launch failed locally before contacting T3");
 
@@ -443,7 +455,8 @@ describe("next --dry-run", () => {
       assert.equal(newBr.json.worktree.branch, "feature/next-dry");
       assert.equal(git(h.repo, "branch", "--list", "feature/next-dry").trim(), "", "no branch created");
 
-      // next --dry-run catches --skip-lfs (inherited --worktree-path!) + bad --effort together
+      // next --dry-run: --skip-lfs with the inherited --worktree-path is no longer refused (that worktree is used as it
+      // is, and a warning says --skip-lfs changed nothing); a bad --effort still is
       const bad = await cli([
         "next", "--dry-run", "--bot", BOT_ID, "--thread", THREAD_ID,
         "--title", "Broken", "--prompt", "Try.", "--skip-lfs", "--effort", "xhigh",
@@ -451,8 +464,9 @@ describe("next --dry-run", () => {
       assert.equal(bad.code, 1);
       assert.equal(bad.json.ok, false);
       assert.equal(bad.json.dryRun, true);
-      assert.ok(bad.json.problems.some((p) => /--skip-lfs can't be used with --worktree-path/.test(p.error)));
+      assert.deepEqual(bad.json.problems.map((p) => p.check), ["effort"]);
       assert.ok(bad.json.problems.some((p) => /Invalid effort "xhigh"/.test(p.error)));
+      assert.ok(bad.json.warnings.some((w) => /--skip-lfs changed nothing/.test(w)));
     } finally {
       h.cleanup();
     }
@@ -493,7 +507,7 @@ describe("batch --dry-run and batch launch --dry-run steps", () => {
       const wtBefore = git(h.repo, "worktree", "list");
       const batchInput = [
         `settle --thread ${OTHER_THREAD_ID}`,
-        `launch --project myapp --instance antigravity --model claude-opus-5-5 --effort xhigh --title "Bad" --worktree --worktree-path "${h.wt}" --skip-lfs --prompt <<P1`,
+        `launch --project myapp --instance antigravity --model claude-opus-5-5 --effort xhigh --title "Bad" --worktree --worktree-path "${h.wt}" --base origin/main --prompt <<P1`,
         "Bad launch prompt",
         "P1",
         `launch --project myapp --instance antigravity --model gemini-4-neon --effort high --title "Good" --worktree --repo-path "${h.repo}" --branch feat/batch-dry --prompt <<P2`,
@@ -519,7 +533,7 @@ describe("batch --dry-run and batch launch --dry-run steps", () => {
       assert.equal(step2.ok, false);
       assert.equal(step2.dryRun, true);
       assert.equal(step2.problems.length, 3);
-      assert.ok(step2.problems.some((p) => /--skip-lfs can't be used with --worktree-path/.test(p.error)));
+      assert.ok(step2.problems.some((p) => /--base can't be used with --worktree-path/.test(p.error)));
       assert.ok(step2.problems.some((p) => /--worktree-path needs --branch/.test(p.error)));
       assert.ok(step2.problems.some((p) => /Invalid effort "xhigh"/.test(p.error)));
 
@@ -551,6 +565,88 @@ describe("batch --dry-run and batch launch --dry-run steps", () => {
       assert.equal(stepDry.json.ok, true);
       assert.equal(stepDry.json.steps[0].result.dryRun, true);
       assert.equal(stepDry.json.steps[0].result.workspaceStrategy.type, "root");
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe("flag combinations leads lost calls to (dry-run, fake T3)", () => {
+  /** A claudeAgent provider cache next to the harness's Antigravity one, with the models the pick tables name. */
+  function addClaudeCache(h) {
+    writeFileSync(
+      path.join(h.home, ".t3", "caches", "claudeAgent.json"),
+      JSON.stringify({ ...antigravityCache, instanceId: "claudeAgent", driver: "claudeAgent", models: antigravityCache.models.flatMap((m) => [m, { ...m, slug: m.slug === "claude-opus-5-5" ? "opus" : "sonnet" }]) }),
+    );
+  }
+
+  it("--model auto --difficulty <n> in launch --dry-run and in batch: the pick a real launch makes, its model checked", async () => {
+    const h = await setupHarness();
+    try {
+      addClaudeCache(h);
+      const line = `launch --project myapp --title Fix --prompt Go --model auto --difficulty 3 --worktree --repo-path "${h.repo}" --branch feat/auto`;
+      const res = await cli(["batch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot"], h.env, `${line}\n`);
+      assert.equal(res.code, 0, res.stdout + res.stderr);
+      const step = res.json.steps[0].result;
+      assert.deepEqual([step.ok, step.instance, step.instanceFrom, step.model, step.pick.difficulty], [true, "claudeAgent", "auto", "opus", 3]);
+      assert.equal(step.modelSelection.model, "opus");
+      // A batch step that isn't a dry run itself (the batch's --dry-run is) and the CLI's own launch --dry-run agree.
+      const alone = await cli(["launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot", ...splitArgs(line).slice(1)], h.env);
+      assert.equal(alone.code, 0, alone.stdout + alone.stderr);
+      assert.equal(alone.json.pick.instance, "claudeAgent");
+      // The review loop a code-writing launch appends, with the reviewer this machine can run (no Codex cache here).
+      assert.equal(alone.json.review.instance === "codex", false);
+      assert.ok(alone.json.review.reviewMethod);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("next --pr: prepared from the finished thread's repository (new branch or the thread's own); --worktree-path --pr checks the PR's head", async () => {
+    const h = await setupHarness();
+    try {
+      const other = path.join(h.root, "other");
+      git(h.root, "clone", "-q", path.join(h.root, "origin.git"), other);
+      for (const [k, v] of [["user.name", "Alex"], ["user.email", "alex@example.com"], ["commit.gpgsign", "false"]]) git(other, "config", k, v);
+      writeFileSync(path.join(other, "pr.txt"), "pr\n");
+      git(other, "add", ".");
+      git(other, "commit", "-qm", "pr");
+      git(other, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+      git(h.repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/grokbot-dispatcher/pr/7");
+      const botWt = path.join(h.root, `myapp-wt-${BOT_ID.slice(0, 8)}-1`);
+      git(h.repo, "worktree", "add", "-q", "-b", "pr-7", botWt, "refs/grokbot-dispatcher/pr/7");
+      h.shell.threads.push({ id: THREAD_ID, title: "CoreBot · PR", projectId: PROJECT_UUID, status: "idle", worktreePath: botWt });
+      setBotName(BOT_ID, "CoreBot", { botsFile: path.join(h.dataDir, "bots.json") });
+      upsertThread(
+        { bot: BOT_ID, threadId: THREAD_ID, backend: "t3", projectId: PROJECT_UUID, instanceId: "antigravity", model: "claude-opus-5-5", worktreePath: botWt, branch: "pr-7", title: "CoreBot · PR", createdAt: "2026-10-01T00:00:00Z" },
+        { dir: h.dataDir },
+      );
+      const nextDry = (...a) => cli(["next", "--dry-run", "--bot", BOT_ID, "--thread", THREAD_ID, "--title", "Next", "--prompt", "Go", ...a], h.env);
+      for (const [args, branch, newBranch] of [[["--pr", "7"], "pr-7", false], [["--pr", "7", "--branch", "pr-7-fix"], "pr-7-fix", true]]) {
+        const r = await nextDry(...args);
+        assert.equal(r.code, 0, r.stdout + r.stderr);
+        assert.deepEqual(r.json.reused, { from: botWt, branch, newBranch, pr: 7 });
+        assert.deepEqual(r.json.wouldSettle.when, "before-launch");
+        assert.equal(r.json.worktree.pr.number, 7);
+      }
+
+      // launch --worktree-path at the PR's head, with --pr: used as it is (it was refused).
+      const atHead = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "Fix", "--prompt", "Go", "--worktree", "--worktree-path", botWt, "--branch", "pr-7", "--pr", "7",
+      ], h.env);
+      assert.equal(atHead.code, 0, atHead.stdout + atHead.stderr);
+      assert.equal(atHead.json.worktree.action, "use-existing");
+      assert.equal(atHead.json.worktree.pr.number, 7);
+      // The worktree behind the PR's head: refused with the way that works.
+      git(botWt, "reset", "-q", "--hard", "HEAD~1");
+      const behind = await cli([
+        "launch", "--dry-run", "--bot", BOT_ID, "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+        "--title", "Fix", "--prompt", "Go", "--worktree", "--worktree-path", botWt, "--branch", "pr-7", "--pr", "7",
+      ], h.env);
+      assert.equal(behind.code, 1);
+      assert.equal(behind.json.code, "worktree-not-on-pr");
+      assert.match(behind.json.hint, /--repo-path <repo> --pr 7/);
     } finally {
       h.cleanup();
     }

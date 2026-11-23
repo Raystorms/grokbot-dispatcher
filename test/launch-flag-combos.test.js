@@ -1,0 +1,318 @@
+// Flag combinations leads lost calls to, made to work (or refused naming what works): next --attach and --pr,
+// settle of several threads, threads --active / --compact, the reviewer a machine can run (pick --role review) and the
+// review loop a code-writing launch appends (launch --review).
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { CAPABILITIES, registerBackend } from "../lib/backend/index.js";
+import { run as runLaunch } from "../lib/cli/commands/launch.js";
+import { run as runNext } from "../lib/cli/commands/next.js";
+import { run as runSettle, validateArgs as settleArgs } from "../lib/cli/commands/settle.js";
+import { compactThread, isActiveThread, run as runThreads } from "../lib/cli/commands/threads.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
+import { runCommand } from "../lib/cli/run-command.js";
+import { captureFailures, CommandFailure } from "../lib/cli/output.js";
+import { parsedForHeld } from "../lib/watcher/held-launch-watch.js";
+import { pickCandidate } from "../lib/usage/pick.js";
+import { parseReviewFlag, pickReviewer, reviewInstruction, reviewWanted, withReviewLoop } from "../lib/usage/review.js";
+import { setBotName } from "../lib/state/bots.js";
+import { upsertThread } from "../lib/state/thread-store.js";
+import { withHome } from "./cli-env.js";
+import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+
+const NOW = Date.parse("2026-11-20T12:00:00.000Z");
+const inHours = (h) => new Date(NOW + h * 3_600_000).toISOString();
+
+/** A usage account as the T3 backend reads it from a provider cache. */
+function account(instanceId, windows, extra = {}) {
+  return { instanceId, driver: instanceId, authStatus: "authenticated", limitsAvailable: true, limitsNotice: null, windows, ...extra };
+}
+const win = (id, remainingPercent, resetsAt) => ({ id, label: id, kind: "x", usedPercent: 100 - remainingPercent, remainingPercent, resetsAt });
+const claude = (extra) => account("claudeAgent", [win("five_hour", 80, inHours(2)), win("seven_day", 70, inHours(80))], extra);
+const codex = (extra) => account("codex", [win("primary", 90, inHours(2)), win("secondary", 95, inHours(80))], extra);
+const antigravity = (extra) => account("antigravity", [win("gemini-5h", 90, inHours(2)), win("gemini-weekly", 95, inHours(80))], extra);
+
+/** A home with a data folder. */
+function makeHome() {
+  const home = mkdtempSync(path.join(tmpdir(), "gd-combos-"));
+  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+  return home;
+}
+
+/** A stand-in backend `fake` (ids `fake_…`) that records each call; `groups` answer them. */
+function fakeBackend(groups = {}) {
+  const calls = [];
+  const record = (group, m) => async (session, ...args) => {
+    calls.push({ group, m, args });
+    return groups[group]?.[m]?.(...args) ?? {};
+  };
+  const backend = { name: "fake", connect: async () => ({}) };
+  for (const group of ["threads", "turns", "models", "organize"]) {
+    backend[group] = Object.fromEntries(CAPABILITIES[group].map((m) => [m, record(group, m)]));
+  }
+  backend.threads.owns = (_session, id) => String(id).startsWith("fake_");
+  backend.threads.resolveId = async (_session, raw) => (String(raw).startsWith("fake_") ? raw : `fake_${raw}`);
+  return { backend, calls };
+}
+
+describe("pick --role review takes only what this machine can run", () => {
+  it("skips an instance with no provider cache here, a disabled, uninstalled or signed-out one", () => {
+    for (const [codexAccount, reason] of [
+      [null, /codex\/gpt-6.2-sol \(not set up on this machine\)/],
+      [codex({ enabled: false }), /disabled on this machine/],
+      [codex({ installed: false }), /not installed on this machine/],
+      [codex({ authStatus: "unauthenticated" }), /signed out on this machine \(unauthenticated\)/],
+    ]) {
+      // Codex has the most slack, so it would win were it usable; Antigravity is not set up here either.
+      const accounts = [claude(), ...(codexAccount ? [codexAccount] : [])];
+      const picked = pickCandidate({ role: "review", accounts, nowMs: NOW });
+      assert.deepEqual([picked.instance, picked.model, picked.reviewMethod], ["claudeAgent", "opus", "/code-review"]);
+      assert.ok(picked.dropped.some((d) => d.instance === "codex" && reason.test(`${d.instance}/${d.model} (${d.reason})`)), JSON.stringify(picked.dropped));
+      assert.ok(picked.dropped.some((d) => d.instance === "antigravity" && /not set up on this machine/.test(d.reason)));
+    }
+    // All three usable: the usual pick by slack, unchanged.
+    const all = pickCandidate({ role: "review", accounts: [claude(), codex(), antigravity()], nowMs: NOW });
+    assert.equal(all.instance, "codex");
+  });
+
+  it("with no candidate usable here, the thread reviews its own work with /code-review", () => {
+    const picked = pickCandidate({ role: "review", accounts: [codex({ enabled: false })], nowMs: NOW });
+    assert.equal(picked.selfReview, true);
+    assert.deepEqual([picked.instance, picked.model, picked.reviewMethod], [null, null, "/code-review"]);
+    assert.match(picked.reason, /no role "review" candidate can run on this machine .*: the thread reviews its own work with \/code-review/);
+  });
+
+  it("a difficulty pick keeps its fallbacks as before (an instance with no cache is still the last resort)", () => {
+    const picked = pickCandidate({ difficulty: 3, accounts: [], nowMs: NOW });
+    assert.equal(picked.fallback, true);
+    assert.equal(picked.instance, "claudeAgent");
+  });
+});
+
+describe("the review loop", () => {
+  it("--review is auto or off; left out, a launch in a worktree or on a branch gets it", () => {
+    assert.equal(parseReviewFlag(undefined), null);
+    assert.equal(parseReviewFlag("AUTO"), "auto");
+    assert.throws(() => parseReviewFlag("codex"), /Invalid --review "codex" \(auto or off\)/);
+    assert.equal(reviewWanted(null, { values: {}, flags: { worktree: true } }), true);
+    assert.equal(reviewWanted(null, { values: { branch: "fix" }, flags: { local: true } }), true);
+    assert.equal(reviewWanted(null, { values: {}, flags: { local: true } }), false, "a question in the project checkout");
+    assert.equal(reviewWanted("off", { values: {}, flags: { worktree: true } }), false);
+    assert.equal(reviewWanted("auto", { values: {}, flags: { local: true } }), true);
+  });
+
+  it("names the reviewer and every step, up to PR ready without a merge", () => {
+    const text = reviewInstruction({ instance: "antigravity", model: "gemini-4-neon", effort: "medium", reviewMethod: "explicit review prompt" });
+    assert.match(text, /Create the PR/);
+    assert.match(text, /Review it with antigravity\/gemini-4-neon, medium effort via explicit review prompt\./);
+    assert.match(text, /at most 3 rounds/);
+    assert.match(text, /Stop early when a round flags only low-severity issues: fix those and don't review again/);
+    assert.match(text, /Stop at "PR ready, review clean"/);
+    assert.match(text, /Never merge the PR/);
+    assert.match(reviewInstruction({ instance: null, reviewMethod: "/code-review", selfReview: true }), /Review it with Claude's \/code-review, run in this thread\./);
+    assert.equal(withReviewLoop("Fix it.", { selfReview: true, reviewMethod: "/code-review" }).startsWith("Fix it.\n\nWhen the code is done"), true);
+  });
+
+  it("pickReviewer never fails: usage it can't read falls back to the thread's own /code-review", async () => {
+    const reviewer = await pickReviewer(null, { resolve: async () => Promise.reject(new Error("usage unreadable")) });
+    assert.equal(reviewer.selfReview, true);
+    assert.match(reviewer.reason, /usage unreadable/);
+    const picked = await pickReviewer(null, { readUsage: async () => ({ accounts: [claude()] }), readLoad: async () => null, now: () => NOW });
+    assert.deepEqual([picked.instance, picked.model, picked.reviewMethod], ["claudeAgent", "opus", "/code-review"]);
+  });
+
+  it("a held launch keeps --review for when it starts", () => {
+    const parsed = parsedForHeld({ id: "h1", bot: BOT_ID, title: "t", prompt: "p", launchArgs: { review: "off", worktree: true, repoPath: "/Users/me/app" } });
+    assert.equal(parsed.values.review, "off");
+  });
+});
+
+describe("launch --review (stand-in backend)", () => {
+  const fake = fakeBackend({
+    models: { validate: ({ model }) => ({ modelSelection: { instanceId: "inst", model }, warnings: [] }) },
+    turns: { launch: () => ({ threadId: "fake_new", projectId: "p", messageId: "m1", branch: "fix", attachments: [], resumed: false, workspaceStrategy: "local" }) },
+  });
+  let unregister;
+  before(() => {
+    unregister = registerBackend(fake.backend);
+  });
+  after(() => unregister());
+
+  const launchWith = (values = {}, flags = {}) =>
+    withHome(makeHome(), async () => {
+      process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
+      setBotName(BOT_ID, "CoreBot");
+      fake.calls.length = 0;
+      const out = await runLaunch(
+        { values: { bot: BOT_ID, project: "p", instance: "inst", model: "m", title: "Fix", prompt: "Fix the bug.", ...values }, flags, lists: {} },
+        "launch",
+        { resolveReviewer: async () => ({ role: "review", instance: "claudeAgent", model: "opus", reviewMethod: "/code-review", reason: "claudeAgent/opus: most slack" }) },
+      );
+      return { out, sent: fake.calls.find((c) => c.m === "launch").args[0].prompt };
+    });
+
+  it("a code-writing launch appends the loop with this machine's reviewer and says which in its output", async () => {
+    const { out, sent } = await launchWith({ branch: "fix" }, { local: true });
+    assert.deepEqual(out.review, { instance: "claudeAgent", model: "opus", reviewMethod: "/code-review", reason: "claudeAgent/opus: most slack" });
+    assert.ok(sent.startsWith("Fix the bug.\n\nWhen the code is done, finish with this review loop:"), sent);
+    assert.match(sent, /Review it with claudeAgent\/opus via \/code-review\./);
+  });
+
+  it("--review off, or a launch that writes no code, sends the prompt as given", async () => {
+    for (const [values, flags] of [[{ branch: "fix", review: "off" }, { local: true }], [{}, { local: true }]]) {
+      const { out, sent } = await launchWith(values, flags);
+      assert.equal(sent, "Fix the bug.");
+      assert.equal(out.review, undefined);
+    }
+    const asked = await launchWith({ review: "auto" }, { local: true });
+    assert.match(asked.sent, /review loop/);
+  });
+
+  it("a bad --review is refused before anything is sent", async () => {
+    await assert.rejects(launchWith({ review: "maybe" }, { local: true }), /Invalid --review "maybe"/);
+  });
+});
+
+describe("next: --attach and --pr", () => {
+  const WT = "/Users/me/dev/app-wt-CoreBot-1";
+  const record = { bot: BOT_ID, threadId: THREAD_ID, backend: "t3", projectId: PROJECT_UUID, instanceId: "codex", model: "gpt-5", worktreePath: WT, branch: "pr-7", state: "active" };
+  const deps = (order, launches) => ({
+    resolveThread: async () => ({ threadId: THREAD_ID }),
+    getThread: (id) => (id === THREAD_ID ? record : null),
+    selectedBackend: "t3",
+    existsSync: () => true,
+    organizeThread: async ({ thread, action }) => (order.push(`${action} ${thread}`), { threadId: thread, action }),
+    launch: async (parsed) => (order.push("launch"), launches.push(parsed), { ok: true, threadId: OTHER_THREAD_ID }),
+  });
+  const values = (o) => ({ bot: BOT_ID, thread: THREAD_ID, title: "Next", prompt: "Go on", ...o });
+
+  it("runCommand lets --attach through to next (it was refused as launch and send only)", async () => {
+    let got = null;
+    const parsed = parseArgv(["next", "--bot", BOT_ID, "--thread", "f00dcafe", "--attach", "/Users/me/shot.png"]);
+    await runCommand(parsed, { commands: { next: async (p) => ((got = p.lists.attach), { ok: true }) }, ensureThreadStore: () => {} });
+    assert.deepEqual(got, ["/Users/me/shot.png"]);
+    await assert.rejects(
+      captureFailures(() => runCommand(parseArgv(["read", "--bot", BOT_ID, "--attach", "/Users/me/shot.png"]), { commands: { read: async () => ({}) } })),
+      (e) => e instanceof CommandFailure && /--attach works with launch, next and send only/.test(e.message),
+    );
+  });
+
+  it("next passes --attach on to the launch", async () => {
+    const order = [];
+    const launches = [];
+    await runNext({ values: values(), flags: {}, lists: { attach: ["/Users/me/shot.png"] } }, "next", deps(order, launches));
+    assert.deepEqual(launches[0].lists.attach, ["/Users/me/shot.png"]);
+  });
+
+  it("--pr without --branch: launch prepares pr-<n> from the finished thread's repository, settling it first", async () => {
+    const order = [];
+    const launches = [];
+    const out = await runNext({ values: values({ pr: "8" }), flags: {}, lists: {} }, "next", deps(order, launches));
+    assert.deepEqual(order, [`settle ${THREAD_ID}`, "launch"]);
+    const l = launches[0];
+    assert.deepEqual([l.values["repo-path"], l.values.pr, l.values["worktree-path"], l.flags.worktree], [WT, "8", undefined, true]);
+    assert.deepEqual(out.reused, { from: WT, branch: "pr-8", newBranch: true, pr: 8 });
+  });
+
+  it("--pr of the pull request the finished thread worked on: its branch, brought to the PR's head by launch", async () => {
+    const order = [];
+    const launches = [];
+    const out = await runNext({ values: values({ pr: "#7" }), flags: {}, lists: {} }, "next", deps(order, launches));
+    assert.deepEqual(order, [`settle ${THREAD_ID}`, "launch"], "settled first: launch resumes its worktree");
+    assert.equal(launches[0].values["worktree-path"], undefined, "not taken as it is (that refused --pr)");
+    assert.deepEqual(out.reused, { from: WT, branch: "pr-7", newBranch: false, pr: 7 });
+  });
+
+  it("--pr with --base is refused before anything is settled", async () => {
+    const order = [];
+    await assert.rejects(runNext({ values: values({ pr: "8", base: "main" }), flags: {}, lists: {} }, "next", deps(order, [])), /use only one of --pr or --base/);
+    assert.deepEqual(order, []);
+  });
+});
+
+describe("settle several threads in one call", () => {
+  it("--thread given several times collects them (for the settle family only); ids after the command too", () => {
+    assert.deepEqual(parseArgv(["settle", "--bot", BOT_ID, "--thread", "a", "--thread", "b"]).lists.thread, ["a", "b"]);
+    assert.deepEqual(parseArgv(["settle", "--thread", "a"]).values.thread, "a", "once: a plain value, as before");
+    assert.equal(parseArgv(["send", "--thread", "a", "--thread", "b"]).values.thread, "b", "other commands unchanged");
+    assert.deepEqual(settleArgs(parseArgv(["archive", "--bot", BOT_ID, "a", "b", "a"]), "archive").threads, ["a", "b"]);
+    assert.deepEqual(settleArgs(parseArgv(["settle", "--bot", BOT_ID, "a"]), "settle").threads, ["a"]);
+  });
+
+  it("settles each, one failing not stopping the rest, and says which", async () => {
+    const fake = fakeBackend({
+      organize: {
+        settle: (id) => {
+          if (id === "fake_bad") throw Object.assign(new Error("Thread fake_bad is waiting on an approval"), { code: "provider-session-gone" });
+          return { settled: true };
+        },
+      },
+    });
+    const unregister = registerBackend(fake.backend);
+    try {
+      await withHome(makeHome(), async () => {
+        for (const id of ["fake_a", "fake_bad", "fake_c"]) upsertThread({ bot: BOT_ID, threadId: id, backend: "fake", title: "CoreBot · x", createdAt: "2026-11-01T00:00:00Z" });
+        const out = await runSettle(parseArgv(["settle", "--bot", BOT_ID, "--thread", "fake_a", "--thread", "fake_bad", "--thread", "fake_c"]), "settle");
+        assert.equal(out.ok, false);
+        assert.deepEqual([out.action, out.done, out.failed], ["settle", 2, 1]);
+        assert.deepEqual(out.results.map((r) => [r.thread, r.ok]), [["fake_a", true], ["fake_bad", false], ["fake_c", true]]);
+        assert.equal(out.results[1].code, "provider-session-gone");
+        assert.deepEqual(fake.calls.filter((c) => c.m === "settle").map((c) => c.args[0]), ["fake_a", "fake_bad", "fake_c"]);
+        // One thread: the output it always had.
+        const one = await runSettle(parseArgv(["settle", "--bot", BOT_ID, "--thread", "fake_a"]), "settle");
+        assert.equal(one.ok, true);
+        assert.equal(one.results, undefined);
+      });
+    } finally {
+      unregister();
+    }
+  });
+});
+
+describe("threads --active and --compact", () => {
+  it("--active keeps threads neither settled nor archived (live or in the store's Settled)", () => {
+    assert.equal(isActiveThread({ settled: false, archived: false, state: "active" }), true);
+    assert.equal(isActiveThread({ settled: true }), false);
+    assert.equal(isActiveThread({ archived: true }), false);
+    assert.equal(isActiveThread({ settled: false, state: "settled" }), false, "reopened by the user: settled for the bot");
+  });
+
+  it("--compact gives one short row per thread, its id first", () => {
+    const row = compactThread({
+      threadId: "fake_1", title: "CoreBot · Old", liveTitle: "CoreBot · Fix", status: "running", branch: "fix", group: "ship",
+      worktreePath: "/Users/me/dev/app-wt-CoreBot-1", model: "m", progress: { step: { title: "npm test" }, lastMessage: "…" },
+    });
+    assert.deepEqual(row, { id: "fake_1", title: "CoreBot · Fix", status: "running", branch: "fix", group: "ship", step: "npm test" });
+    assert.deepEqual(Object.keys(row)[0], "id");
+  });
+
+  it("threads --bot --active --compact lists the bot's open threads as id rows", async () => {
+    const fake = fakeBackend({
+      threads: {
+        list: () => [
+          { id: "fake_1", title: "CoreBot · Open", status: "idle", settled: false, archived: false },
+          { id: "fake_2", title: "CoreBot · Done", status: "idle", settled: true, archived: false },
+          { id: "fake_3", title: "CoreBot · Gone", status: "idle", settled: false, archived: true },
+        ],
+      },
+    });
+    const unregister = registerBackend(fake.backend);
+    try {
+      await withHome(makeHome(), async () => {
+        process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
+        for (const id of ["fake_1", "fake_2", "fake_3"]) upsertThread({ bot: BOT_ID, threadId: id, backend: "fake", title: "t", createdAt: "2026-11-01T00:00:00Z" });
+        const out = await runThreads({ values: { bot: BOT_ID }, flags: { active: true, compact: true } });
+        assert.deepEqual(out.threads, [{ id: "fake_1", title: "CoreBot · Open", status: "idle" }]);
+        const all = await runThreads({ values: { bot: BOT_ID }, flags: {} });
+        assert.equal(all.threads.length, 3, "without the flags, every thread as before");
+        assert.equal(all.threads[0].threadId, "fake_1");
+        const everyBot = await runThreads({ values: {}, flags: { active: true, compact: true } });
+        assert.deepEqual(everyBot.threads.map((t) => t.id), ["fake_1"]);
+      });
+    } finally {
+      unregister();
+    }
+  });
+});
