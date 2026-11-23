@@ -7,6 +7,7 @@ import { buildWakeResult } from "../lib/wake/result.js";
 import { wakeHints } from "../lib/wake/hints.js";
 import { check, fakeCi, pr, REPO } from "./gh-ci-helpers.js";
 import { RUN, flush, shell, projection, setup } from "./wake-helpers.js";
+import { RESEND_FIRST_MS } from "../lib/watcher/core/constants.js";
 
 const URL = `https://github.com/${REPO}/pull/7`;
 
@@ -103,6 +104,24 @@ describe("a question wake carries the thread's PR status", () => {
     await flush();
     assert.equal(Object.hasOwn(plain.posts.find((p) => p.status === "question-pending"), "pr"), false);
     assert.equal(asked, 0);
+  });
+
+  it("a re-send of the unread question reads the PR again, never the first wake's (review fix)", async () => {
+    let pending = 3;
+    const status = () => ({ url: "https://github.com/o/r/pull/9", number: 9, state: "OPEN", mergeable: "MERGEABLE", headSha: "a".repeat(40), checks: { passed: 3 - pending, failed: 0, pending }, line: "PR #9" });
+    const s = setup({ prStatusForWake: async () => status() });
+    const asking = shell({ status: "running", activeRunId: RUN, latestRunCompletedAt: null, pendingBackgroundTasks: [], pullRequests: [{ url: "https://github.com/o/r/pull/9" }], pendingRuntimeRequest: { id: "q1", kind: "user_input", createdAt: "2026-10-23T09:20:00Z" } });
+    s.core.applyHttpSnapshot({ threads: [asking] });
+    await s.core.evaluate();
+    await flush();
+    assert.equal(s.posts.at(-1).pr.checks.pending, 3);
+    pending = 0;
+    await s.tick(RESEND_FIRST_MS + 1000);
+    await s.core.evaluate();
+    await flush();
+    const again = s.posts.at(-1);
+    assert.equal(again.resend, 1);
+    assert.equal(again.pr.checks.pending, 0);
   });
 });
 

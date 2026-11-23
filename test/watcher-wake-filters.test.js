@@ -366,6 +366,33 @@ describe("wake filters: a thread the bot stopped (dropAfterStop)", () => {
     assert.equal(s.logs.some((l) => l.event === "stale-drop-undone"), false);
   });
 
+  it("off, it holds from the watcher's first pass: the marks read this pass's config (review fix)", async () => {
+    const s = setup({ wake: { dropAfterStop: false } });
+    s.tracked[0].botStoppedAt = at(-300);
+    // An end folded for the thread's next wake, kept across the restart: the first pass must keep it too.
+    s.state.foldedEnds = { [THREAD_ID]: [{ key: `completed:${run(1)}`, runId: run(1), status: "completed", at: at(-200) }] };
+    await s.start(completed(2, -50, -10));
+    await s.show(60);
+    await s.show(120);
+    assert.deepEqual(s.posts.map((p) => p.foldedEnds?.map((e) => e.runId)), [[run(1)]]);
+  });
+
+  it("a drop on the stop stands when the mark goes long after the stop, reopen time or not (review fix)", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
+    await s.show(100, running(2, 100));
+    await s.show(200, completed(2, 100, 200));
+    await s.show(300);
+    // `unsettle` took the mark off, and the lane's move back to Active cleared `reopenedAt` too.
+    delete s.tracked[0].botStoppedAt;
+    await s.show(1000);
+    await s.show(1100);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.logs.some((l) => l.event === "stale-drop-undone"), false);
+  });
+
   it("off: a later run's end goes out as before", async () => {
     const s = setup({ wake: { dropAfterStop: false } });
     await s.start(running(1, 0));
