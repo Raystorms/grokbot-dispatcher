@@ -48,7 +48,7 @@ describe("usage numbers: round1", () => {
     assert.ok(Object.is(round1(0.04), 0));
   });
 
-  it("empty and non-numeric input coerces the way arithmetic does: '' and null are 0, undefined is 0 (NaN), infinities stay", () => {
+  it("empty and non-numeric input coerces the way arithmetic does: '' and null are 0, undefined (NaN) comes out as 0, infinities stay", () => {
     assert.equal(round1(""), 0);
     assert.equal(round1(null), 0);
     assert.equal(round1(undefined), 0);
