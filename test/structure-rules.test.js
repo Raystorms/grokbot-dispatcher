@@ -10,6 +10,8 @@ import {
   ctxEdgeProblems,
   cycleProblems,
   cyclesIn,
+  docLayerProblems,
+  docNamesProblems,
   earlyPartReads,
   functionProblems,
   functionsIn,
@@ -205,5 +207,32 @@ describe("structure rules: inputs built to break them", () => {
 
     assert.deepEqual(partsAssigned("  ctx.delivery = createDelivery(ctx);\n    ctx.config = config;\n  ctx.evaluate = () => evaluate();\n"), ["delivery", "evaluate"]);
     assert.deepEqual(builtinsIn('import { a } from "./a.js";\n// import fs from "node:fs";\nimport fs from "node:fs";\nconst p = await import("path");\n'), ["node:fs", "path"]);
+  });
+
+  it("flags a doc naming a path or registry that is missing, one marked planned that now exists, and a layer table that drifted", () => {
+    const tree = { "lib/a.js": ["export const REG = {};", "export function go() {}", "export { late as LATER };", ""].join("\n"), "lib/dir/x.txt": "" };
+    const deps = {
+      exists: (rel) => rel in tree || Object.keys(tree).some((k) => k.startsWith(rel)),
+      readSource: (rel) => (/.js$/.test(rel) ? (tree[rel] ?? null) : null),
+      allSources: Object.values(tree),
+    };
+    const check = (doc) => docNamesProblems(doc, deps);
+    // Present: a file, a folder, an export, a pattern, prose that isn't a path.
+    assert.deepEqual(check("`lib/a.js` `lib/a.js#REG` `lib/a.js#go` `lib/a.js#LATER` `lib/dir/` `lib/<name>/x.js` `lib/*.js` `npm test` `COMMAND`"), []);
+    // Missing, or an export that isn't there.
+    assert.deepEqual(check("`lib/gone.js`"), ["lib/gone.js: named, but not in the tree (mark it (planned) if a later PR adds it)"]);
+    assert.deepEqual(check("`lib/a.js#NOPE`"), ["lib/a.js#NOPE: lib/a.js does not export NOPE"]);
+    assert.deepEqual(check("`lib/gone.js#REG`"), ["lib/gone.js#REG: named, but not in the tree (mark it (planned) if a later PR adds it)"]);
+    // Planned: fine while absent, a problem once it lands (the mark comes off).
+    assert.deepEqual(check("`lib/gone.js` (planned) `lib/gone.js#REG` (planned) `lib/a.js#NOPE` (planned) `GATES` (planned)"), []);
+    assert.deepEqual(check("`lib/a.js` (planned)"), ["lib/a.js: marked planned, but it is in the tree now; take the mark off"]);
+    assert.deepEqual(check("`lib/a.js#REG` (planned)"), ["lib/a.js#REG: marked planned, but it is in the tree now; take the mark off"]);
+    assert.deepEqual(check("`REG` (planned)"), ["REG: marked planned, but it is exported now; take the mark off"]);
+
+    const layers = (rows) => ["## The layers", "", "| Layer | Folders |", "|---|---|", ...rows.map((r) => `| ${r} | x |`), "", "## Next", "| `other` | y |"].join("\n");
+    assert.deepEqual(docLayerProblems(layers(["`a`", "`b`, `c`"]), ["a", "b", "c"]), []);
+    assert.equal(docLayerProblems(layers(["`a`", "`c`, `b`"]), ["a", "b", "c"]).length, 1);
+    assert.equal(docLayerProblems(layers(["`a`"]), ["a", "b"]).length, 1);
+    assert.deepEqual(docLayerProblems("# nothing", ["a"]), ["no 'The layers' section"]);
   });
 });

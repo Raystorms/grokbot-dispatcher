@@ -1,0 +1,51 @@
+# Extending the dispatcher
+
+Where each kind of addition goes. The rule is the same for all of them: **a new command, wake kind, usage provider, delivery gate or launch stage is its own file plus a row in its registry**, never a new branch inside an existing function ([standards.md](standards.md#code-and-modules)). The module map is [Source layout](reference.md#source-layout); the rules code is reviewed against are in [standards.md](standards.md); coding agents also read [AGENTS.md](../AGENTS.md).
+
+Not every registry is in the tree yet. A path or registry marked **(planned)** is not there today: its plan PR adds it, takes the mark off and fills in the row. Until then, put the code where the row's "today" column says. `test/structure.test.js` checks this page against the tree ([What the structure test checks](#what-the-structure-test-checks)), so a path named here without the mark has to exist, and a mark on something that now exists fails until it comes off.
+
+## Where each addition goes
+
+| Addition | Registry | Today | Also |
+|----------|----------|-------|------|
+| A command | `lib/cli/commands/index.js#COMMAND_MODULES` | One module `lib/cli/commands/<name>.js` exporting `run(parsed, cmd)`, and one row: the command's name and a loader for it. Several names may share a module. | `lib/cli/commands/index.js#WATCHER_COMMANDS` if it should start the watcher; its help text in `lib/cli/help.js`; any new error code in `lib/cli/output.js#KNOWN_ERROR_CODES`; the command in `docs/reference.md` and in `skills/grokbot-dispatcher/SKILL.md`. |
+| A wake kind | `lib/wake/kinds/` (planned) | A status constant in `lib/wake/statuses.js` whose JSDoc says whether it supersedes `completed`, whether a later `completed` still goes out, and how it re-sends; its `wakeReason` entry there; its builder, where its payload is made (`lib/watcher/` for a status of its own, `lib/watcher/core/planning.js` for a thread's); its hint in `lib/wake/hints.js`. | A row in the wake table in `docs/reference.md`; a line in `skills/grokbot-dispatcher-wake/SKILL.md`. Keep the wake key unique per run, or say in the JSDoc why it re-sends. |
+| A usage provider | `lib/usage/providers.js` (planned) | A backend's usage account is read through the contract's `usage` capability (`lib/backend/index.js`) and mapped to windows by `lib/usage/windows.js`; the pick in `lib/usage/pick.js` and the pick settings in `lib/usage/pick-config.js` take the providers they know. | The provider's windows in `config/pick.json`. |
+| A delivery gate | `GATES` (planned) | A check in `deliver` in `lib/watcher/core/delivery.js` that logs a `skip-*` and drops or holds the wake. Write the decision as a pure function in its own module under `lib/watcher/core/` that returns its result; `deliver` logs, records and sends. | A test with a table of inputs. A new `ctx.<part>` edge goes in the map in `test/structure.test.js` on purpose. |
+| A launch stage | `STAGES` (planned) | A step in `launch` in `lib/cli/commands/launch.js` (and the same check in `next` and in `lib/cli/launch-dry-run.js`). Logic launch, next and held launches share goes in `lib/usage/launch-gate.js` (planned), not in three copies. | The flag checks in `lib/cli/launch-check.js`; the dry run reports the stage. |
+| A notifier connector | `lib/notifiers/index.js#registerNotifier` | A file in `lib/notifiers/` with the connector's `type`; what webhook connectors share is `lib/notifiers/http.js`; its secret's shape goes in `lib/redact.js`. | A section under [Notifier connectors](reference.md#notifier-connectors) in `docs/reference.md`. A `grokbot` entry and its requests stay exactly as they are. |
+| A backend | `lib/backend/index.js#registerBackend` | A folder `lib/backend/<name>/` that implements the contract's capabilities and loads nothing from another backend's folder; its health read for `doctor` and setup goes through `lib/backend/status.js`. | [Worker backends](reference.md#worker-backends) and `docs/backends.md`. |
+
+Moving a module leaves nothing behind: change every importer and add the old path to `OLD_PATHS` in `test/backends.test.js`, which fails while anything exists there.
+
+## The layers
+
+A file imports from its own layer or below. Lowest first:
+
+| Layer | Folders |
+|-------|---------|
+| `leaf` | `lib/*.js`, `lib/backend/default.js`, `lib/backend/errors.js` (planned) |
+| `wake` | `lib/wake/` |
+| `usage` | `lib/usage/` |
+| `state` | `lib/state/` |
+| `worktree`, `repo`, `sessions`, `notifiers`, `tray` | `lib/worktree/`, `lib/repo/`, `lib/sessions/`, `lib/notifiers/`, `lib/tray/` (the services: they reach a backend only through its contract) |
+| `backend` | `lib/backend/<name>/`, one folder per backend |
+| `backend contract` | `lib/backend/index.js`, `lib/backend/status.js` |
+| `watcher/core` | `lib/watcher/core/` |
+| `watcher` | `lib/watcher/` |
+| `cli`, `setup-ui` | `lib/cli/`, `lib/setup-ui/` |
+| `bin` | `bin/`, `scripts/` |
+
+Two things cross the table on purpose: a service reaches a backend only through the contract, and code outside `lib/backend/` loads nothing from it but the contract and its leaves. A backend never loads another backend's folder. Shared code moves down a layer rather than being imported sideways or up. A new folder gets a row in the table in `test/structure.test.js` on purpose.
+
+## What the structure test checks
+
+`test/structure.test.js` runs these over the tree, with the checks themselves as pure functions in `test/structure-rules.js` (each fed an input built to break it in `test/structure-rules.test.js`). Every baseline in it is a ratchet: an entry that no longer applies fails until it is taken off, and a ceiling that went down fails until it comes down with it.
+
+- **Layers.** Every file is in a layer; every static and dynamic import goes down the table above, or is one of today's listed exceptions, each with its reason.
+- **No import cycles**, static or dynamic, beyond the listed two.
+- **Sizes.** A file stays under 400 lines and a named function under 150 (about 80 is the aim), except what is on the list at its current length; the list only shortens.
+- **`lib/watcher/core/` is pure**: it loads no `node:` built-in, reaches its other parts through `ctx` only along the edges the test lists, and takes no part off `ctx` while the factories run.
+- **This page.** Every repo path it names in backticks exists, unless it is marked **(planned)**; a `path#Name` names something that file exports; a planned path or registry is not in the tree yet; and the layer table above lists the test's layers in order. To name a path, write it in backticks. To name one that a later PR adds, put `(planned)` straight after its closing backtick, and the PR that adds it takes the mark off.
+
+To add a check (a registry's rows, a pinned order, a banned literal), write it in `test/structure-rules.js` so it returns a list of problems, add its table to `test/structure.test.js` with one test on the real tree, and one in `test/structure-rules.test.js` on an input that breaks it.

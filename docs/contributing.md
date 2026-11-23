@@ -16,7 +16,7 @@ Pull requests and pushes to `main` also run a public check (`scripts/privacy-sca
 
 - Coding agents working on the repo should read [AGENTS.md](../AGENTS.md).
 - The rules code is reviewed against are in [standards.md](standards.md).
-- The module map is in [Source layout](reference.md#source-layout).
+- The module map is in [Source layout](reference.md#source-layout); where each kind of addition (a command, a wake kind, a usage provider, a delivery gate, a launch stage) goes is in [EXTENDING.md](EXTENDING.md).
 - Docs: change [the reference](reference.md) first, then whichever of the other docs mentions the feature. See [Docs](standards.md#docs).
 
 ## License

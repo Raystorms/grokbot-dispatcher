@@ -6,13 +6,15 @@
  * test/structure-rules.js, fed inputs built to break them in test/structure-rules.test.js; the end of this file does
  * the same for the layer table.
  *
+ * docs/EXTENDING.md is held to the tree too: what it names exists (or is marked planned) and its layer table is this one.
+ *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
  * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
  * test/structure-rules.test.js on an input that breaks it.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
@@ -21,6 +23,8 @@ import {
   ctxEdgeProblems,
   cycleProblems,
   cyclesIn,
+  docLayerProblems,
+  docNamesProblems,
   earlyPartReads,
   functionProblems,
   functionsIn,
@@ -283,6 +287,22 @@ describe("structure: the real tree", () => {
 
   it("takes no core part off ctx while the factories run", () => {
     assert.deepEqual(CORE.flatMap((f) => earlyPartReads(f.rel, f.src, PARTS)), []);
+  });
+});
+
+describe("structure: docs/EXTENDING.md", () => {
+  const doc = readFileSync(path.join(root, "docs/EXTENDING.md"), "utf8");
+
+  it("names only paths and registries that exist, or are marked planned", () => {
+    const exists = (rel) => existsSync(path.join(root, rel));
+    const readSource = (rel) => (/\.m?js$/.test(rel) && exists(rel) && statSync(path.join(root, rel)).isFile() ? readFileSync(path.join(root, rel), "utf8") : null);
+    assert.deepEqual(docNamesProblems(doc, { exists, readSource, allSources: FILES.map((f) => f.src) }), []);
+    // It does name some, so the check is not passing on an empty scan.
+    assert.ok(doc.includes("`lib/cli/commands/index.js#COMMAND_MODULES`") && doc.includes("(planned)"), "the page names a registry and a planned one");
+  });
+
+  it("lists the layers of the table above, in order", () => {
+    assert.deepEqual(docLayerProblems(doc, LAYERS.map((l) => l.name)), []);
   });
 });
 
