@@ -446,7 +446,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
  * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
-function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
+function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false, pendingWork } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -459,6 +459,7 @@ function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, we
   const core = createWatcherCore({
     // Today's wake behaviour (every end at once, every unread wake re-sent) unless a test asks for `act`.
     wakeDefaults,
+    ...(pendingWork ? { pendingWork } : {}),
     state: st,
     baseline: false,
     persist: () => {},
@@ -1850,4 +1851,149 @@ describe("low-usage pause: the watcher", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  // A window already at 0% left (100% used) is below any threshold, whatever the turn is doing. Seen on a Claude thread with
+  // 10% / 1%: weekly usage reached 0% left while a subagent held its turn, the thread kept running, and it was asked only on
+  // its next run.
+  describe("a weekly window already at 0% left", () => {
+    const THRESHOLDS = { pauseAt: 10, pauseAtWeekly: 1, percentLeft: () => 60, weeklyLeft: () => 0 };
+    /** Work a turn handed off and still waits on (a subagent): holds the turn's wake while `held.on`. */
+    const heldWork = (held) => () => (held.on ? [{ kind: "task", awaited: true, description: "subagent" }] : []);
+
+    it("is below the threshold, read as raw usage (100% used) or as a number", async () => {
+      assert.deepEqual(lowUsage(claudeWindows(fiveHour(60), sevenDay(0)), { session: 10, weekly: 1 }).windows.map((w) => [w.id, w.scope, w.pauseAt, w.percentLeft]), [["seven_day", "weekly", 1, 0]]);
+      const provider = () => ({
+        driver: "claudeAgent",
+        auth: { status: "authenticated" },
+        usageLimits: {
+          checkedAt: new Date(START).toISOString(),
+          windows: [
+            { id: "five_hour", label: "Session", kind: "session", usedPercent: 40, resetsAt: RESET },
+            { id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 100, resetsAt: WEEKLY_RESET },
+          ],
+        },
+      });
+      const reader = createUsageReader({ read: async () => [usageAccount(provider(), "claudeAgent")], ttlMs: 0, now: () => START });
+      const t = setup({ pauseAt: 10, pauseAtWeekly: 1, usageForWake: reader.forWake });
+      await t.show(running("run_1"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "asked at once");
+      assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.percentLeft], ["weekly", 0]);
+    });
+
+    it("records a pause for a turn that ended while its usage was read, so the next run is asked as it starts", async () => {
+      const usageGate = {};
+      const t = setup({ ...THRESHOLDS, usageGate });
+      let open;
+      usageGate.promise = new Promise((r) => (open = r));
+      await t.glance(running("run_1"));
+      await t.glance(ended("run_1"));
+      open();
+      usageGate.promise = null;
+      await t.flush();
+      assert.deepEqual(t.dispatched, [], "nothing to ask: the turn is over");
+      assert.equal(t.state.pauses.a.phase, "armed");
+      assert.ok(t.logs.some((l) => l.event === "pause-armed" && l.reason === "turn-ended" && l.pauseWindow === "weekly"));
+      // A new run starts: asked in the pass that sees it, not on the next 30 s look.
+      await t.show(running("run_2"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+      assert.deepEqual([t.state.pauses.a.phase, t.state.pauses.a.runId, t.state.pauses.a.asked], ["asked", "run_2", "steer"]);
+    });
+
+    it("records a pause for a turn held for a subagent that is still running, shows it in read, and asks the next run", async () => {
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.deepEqual(t.dispatched, []);
+      assert.equal(t.state.pauses.a.phase, "armed", "recorded though no turn is running");
+      assert.ok(t.logs.some((l) => l.event === "pause-armed" && l.reason === "held-for-work"));
+      const dir = mkdtempSync(path.join(tmpdir(), "gd-pause-"));
+      try {
+        const file = path.join(dir, "notify-state.json");
+        writeNotifyState(t.state, { stateFile: file });
+        const view = pauseView("a", { stateFile: file });
+        assert.deepEqual([view.phase, view.pauseWindow, view.pauseAt, view.percentLeft], ["armed", "weekly", 1, 0], "read shows it");
+        assert.deepEqual(view.thresholds, { session: 10, weekly: 1 });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      // Looked at again before the next run: still recorded once, nothing sent.
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.logs.filter((l) => l.event === "pause-armed").length, 1);
+      assert.deepEqual(t.dispatched, []);
+      // The subagent's report starts the next run: it is asked, and the pause goes on as any.
+      await t.show(running("run_2"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+      held.on = false;
+      const endMs = t.now();
+      await t.show(ended("run_2", "completed", endMs));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+      assert.equal(t.state.pauses.a.phase, "compacting");
+      assert.equal(t.state.pauses.a.pauseWindow, "weekly");
+    });
+
+    it("holds nothing for an armed pause: the turn's own wake goes out as usual once the work is done", async () => {
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      assert.deepEqual(t.posts, [], "held for the subagent");
+      held.on = false;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.deepEqual(t.posts.map((p) => p.status), ["completed"]);
+      assert.equal(t.state.pauses.a.phase, "armed", "still recorded for the next run");
+    });
+
+    it("records a pause while a follow-up waits behind the running turn, and asks the follow-up once it runs", async () => {
+      const t = setup(THRESHOLDS);
+      // run_1 is running; run_2 (a follow-up) is already the latest.
+      await t.show(running("run_1", { latestRunId: "run_2" }));
+      assert.deepEqual(t.dispatched, [], "the ask would wrap up the running turn while the follow-up runs unasked");
+      assert.equal(t.state.pauses.a.phase, "armed");
+      assert.ok(t.logs.some((l) => l.event === "pause-armed" && l.reason === "run-queued"));
+      await t.show(running("run_2"));
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE]);
+      assert.deepEqual([t.state.pauses.a.phase, t.state.pauses.a.runId], ["asked", "run_2"]);
+    });
+
+    it("drops an armed pause once usage is back above the thresholds, so the next run is not asked", async () => {
+      let weekly = 0;
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, weeklyLeft: () => weekly, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      weekly = 40;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["recovered"]);
+      await t.show(running("run_2"));
+      assert.deepEqual(t.dispatched, []);
+    });
+
+    it("drops an armed pause once the threshold that tripped it is turned off", async () => {
+      let mine = {};
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, own: () => mine, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      mine = { pauseAtWeekly: null };
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["off"]);
+      await t.show(running("run_2"));
+      assert.deepEqual(t.dispatched, [], "weekly is off, the 5-hour window is fine");
+    });
+
+    it("leaves an idle thread alone, and records nothing in a dry run", async () => {
+      const idle = setup(THRESHOLDS);
+      await idle.show(ended("run_1"));
+      assert.equal(idle.state.pauses.a, undefined, "not busy, not held: no look at all");
+      const held = { on: true };
+      const dry = setup({ ...THRESHOLDS, dryRun: true, pendingWork: heldWork(held) });
+      await dry.show(ended("run_1"));
+      assert.equal(dry.state.pauses.a, undefined);
+    });
+  });
+
 });
