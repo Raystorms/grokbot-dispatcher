@@ -1985,6 +1985,33 @@ describe("low-usage pause: the watcher", () => {
       assert.deepEqual(t.dispatched, [], "weekly is off, the 5-hour window is fine");
     });
 
+    it("keeps what read shows about an armed pause current", async () => {
+      let weekly = 0;
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, pauseAtWeekly: 3, weeklyLeft: () => weekly, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.percentLeft, 0);
+      weekly = 1.5;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.percentLeft, 1.5);
+      assert.equal(t.logs.filter((l) => l.event === "pause-armed").length, 1, "armed once");
+    });
+
+    it("looks at an armed pause's run once when the provider can't steer it: no repeated pause-not-asked", async () => {
+      const held = { on: true };
+      const t = setup({ ...THRESHOLDS, steer: false, pendingWork: heldWork(held) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "armed");
+      await t.show(running("run_2"));
+      for (let i = 0; i < 3; i++) {
+        t.advance(PAUSE_CHECK_MS);
+        await t.show(running("run_2"));
+      }
+      assert.deepEqual(t.dispatched, []);
+      assert.equal(t.logs.filter((l) => l.event === "pause-not-asked").length, 1, "once per run");
+    });
+
     it("leaves an idle thread alone, and records nothing in a dry run", async () => {
       const idle = setup(THRESHOLDS);
       await idle.show(ended("run_1"));
@@ -1993,6 +2020,7 @@ describe("low-usage pause: the watcher", () => {
       const dry = setup({ ...THRESHOLDS, dryRun: true, pendingWork: heldWork(held) });
       await dry.show(ended("run_1"));
       assert.equal(dry.state.pauses.a, undefined);
+      assert.ok(dry.logs.some((l) => l.event === "pause-dry-run"), "logged, as for a running turn");
     });
   });
 
