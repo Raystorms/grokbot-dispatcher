@@ -12,6 +12,10 @@ import { staleReason } from "../lib/watcher/core/stale.js";
 import { withHints } from "../lib/wake/hints.js";
 import { NUDGE_MESSAGE } from "../lib/wake/policy.js";
 import { THREAD_ID } from "./fixtures.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 
 const T0 = "2026-10-23T09:00:00.000Z";
 const at = (sec) => new Date(Date.parse(T0) + sec * 1000).toISOString();
@@ -258,6 +262,20 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     await s.show(106);
     assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", true]]);
     assert.ok(s.logs.some((l) => l.event === "nudge-failed" && !/T3 is unreachable.*key/i.test(l.error)));
+    assert.equal(s.sentIds.length, 1, "the nudge's id stays recorded: one that landed after all never reads as the user typing");
+  });
+
+  it("a nudge is kept in the state file, so a restarted watcher never nudges the thread twice", async () => {
+    const s = setup();
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.equal(s.sends.length, 1);
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-nudge-"));
+    const stateFile = path.join(dir, "notify-state.json");
+    writeNotifyState(s.state, { stateFile });
+    assert.deepEqual(readNotifyState({ stateFile }).state.nudges, s.state.nudges);
   });
 
   it("off: the bot is woken at once, with earlyEnd and a hint to continue the thread", async () => {
@@ -283,13 +301,15 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
 });
 
 describe("wake filters: a thread the bot stopped (dropAfterStop)", () => {
-  it("a stale reason for any wake but a question or approval while the stop stands and nothing runs", () => {
+  it("a stale reason for a finished turn's wake while the stop stands, nothing runs and nobody wrote since", () => {
     const live = completed(2, 100, 200);
     const mark = { stoppedAt: at(30) };
     const item = (status, n = 2) => ({ key: `${status}:${run(n)}`, payload: { status, at: at(200) } });
     assert.equal(staleReason(item("completed"), live, mark), null, "without the filter, a later run's end isn't stale");
     assert.equal(staleReason(item("completed"), live, mark, { afterStop: true }), "stopped-thread");
-    assert.equal(staleReason(item("failed"), live, mark, { afterStop: true }), "stopped-thread");
+    assert.equal(staleReason(item("job-running"), live, mark, { afterStop: true }), "stopped-thread");
+    for (const status of ["failed", "interrupted", "stalled"]) assert.equal(staleReason(item(status), live, mark, { afterStop: true }), null, `a ${status} still wakes the bot`);
+    assert.equal(staleReason(item("completed"), { ...live, latestUserAuthoredMessageAt: at(90) }, mark, { afterStop: true }), null, "the user wrote after the stop: their run's end goes out");
     assert.equal(staleReason({ key: "question-pending:req_1", payload: { status: "question-pending", at: at(200) } }, live, mark, { afterStop: true }), null);
     assert.equal(staleReason(item("completed"), live, {}, { afterStop: true }), null, "no stop, nothing stale");
     assert.equal(staleReason(item("completed"), running(3, 300), mark, { afterStop: true }), null, "a run still going: the stop may have failed");
@@ -331,6 +351,14 @@ describe("wake filters: a settled thread's final wake (settledFinal)", () => {
     await s.show(200);
     assert.deepEqual(s.posts, []);
     assert.ok(s.logs.some((l) => l.event === "skip-settled-final" && l.status === "completed"));
+  });
+
+  it("drop, but the last turn failed: its final wake still goes out", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { status: "failed", settledAt: at(60) }));
+    await s.show(200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["failed", true]]);
   });
 
   it("drop, but a merge the bot queued still to report: the final wake goes out", async () => {

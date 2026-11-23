@@ -724,6 +724,50 @@ describe("merge-when-green retries a cancel and a race with the base once", () =
     });
   });
 
+  it("a second call while the base update is under way keeps it, so the merge GitHub made is still pinned (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), updateBranchLag: 1 } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      const out = await w.queue({ timeout: "240" });
+      assert.equal(out.updated, true);
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.outcome, w.wakes[0].merge.headSha], ["merged", UPDATED_HEAD]);
+    });
+  });
+
+  it("a merge past its timeout never updates the branch (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }) } });
+    await w.in(async () => {
+      await w.queue({ timeout: "30" });
+      w.tick(31 * MIN);
+      await w.watcher().pass();
+      assert.equal(w.gh.calls.filter((c) => c[0] === "api").length, 0);
+      assert.equal(w.wakes[0].merge.reason, "timeout");
+    });
+  });
+
+  it("--rerun-failed-once still re-runs a real failure after the automatic re-run of cancelled checks (review fix)", async () => {
+    const w = world({ ci: { checks: [cancelled("2026-11-03T08:59:00Z")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue({}, { "rerun-failed-once": true });
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.checks = [check("build", "fail", { run: 900, job: 901, extra: { completedAt: "2026-11-03T09:01:30Z" } })];
+      w.tick(2 * MIN);
+      await watcher.pass();
+      assert.deepEqual(w.gh.calls.filter((c) => c[0] === "run" && c[1] === "rerun").map((c) => c.includes("--failed")), [false, true]);
+      assert.equal(w.wakes.length, 0);
+    });
+  });
+
   it("someone else's push after the base update is still head-moved", async () => {
     const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), updateBranchLag: 99 } });
     await w.in(async () => {
