@@ -5,6 +5,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PICK_BLOCKED, resolvePickConfig } from "../lib/usage/pick-config.js";
 import { expandCandidates } from "../lib/usage/pick-accounts.js";
+import { checkExplicitLaunchFloor } from "../lib/usage/held-launches.js";
+import { filterWindowsForModel, windowsForModel } from "../lib/usage/windows.js";
 import { pickCandidate } from "../lib/usage/pick.js";
 import { run as pickCmd } from "../lib/cli/commands/pick.js";
 
@@ -121,12 +123,11 @@ describe("pick: blocked models", () => {
     assert.equal(otherProvider.instance, "claudeAgent");
   });
 
-  it("the defaults block gemini-4-hydrogen and Antigravity Opus, even in a tier that lists them; settings add to them", () => {
+  it("the defaults block gemini-4-hydrogen and Antigravity Opus, even in a tier that lists them; settings replace them", () => {
     assert.deepEqual(DEFAULT_PICK_BLOCKED, [{ model: "gemini-4-hydrogen" }, { provider: "antigravity", model: "claude-opus-5-5" }]);
-    const ag = account("antigravity", "antigravity", [win("3p-5h", 90, soon), win("3p-weekly", 99, halfWeek), win("gemini-5h", 90, soon), win("gemini-weekly", 99, halfWeek)]);
+    const ag = account("antigravity", "antigravity", [win("3p-5h", 90, soon), win("3p-weekly", 99, halfWeek), win("gemini-5h", 90, soon), win("gemini-weekly", 98, halfWeek)]);
     const settings = {
       pick: {
-        blocked: ["sonnet"],
         difficulties: {
           "1": [
             { instance: "antigravity", model: "claude-opus-5-5", sessionWindowId: "3p-5h", weeklyWindowId: "3p-weekly" },
@@ -137,14 +138,21 @@ describe("pick: blocked models", () => {
         },
       },
     };
-    const picked = pick({ difficulty: 1, accounts: [ag, claude("claudeAgent", 80, 40)], settings });
-    assert.deepEqual([picked.instance, picked.model], ["claudeAgent", "opus"]);
-    assert.equal(picked.dropped.filter((d) => /blocked/.test(d.reason)).length, 3);
+    const accounts = [ag, claude("claudeAgent", 80, 40)];
+    const picked = pick({ difficulty: 1, accounts, settings });
+    assert.deepEqual([picked.instance, picked.model], ["claudeAgent", "sonnet"]);
+    assert.equal(picked.dropped.filter((d) => /blocked/.test(d.reason)).length, 2);
+    // pick.blocked replaces the default list, as every other pick setting does: here it blocks only Sonnet.
+    const replaced = pick({ difficulty: 1, accounts, settings: { pick: { ...settings.pick, blocked: ["sonnet"] } } });
+    assert.deepEqual([replaced.instance, replaced.model], ["antigravity", "claude-opus-5-5"]);
+    // An empty list blocks nothing.
+    assert.deepEqual(resolvePickConfig({ pick: { blocked: [] } }).blocked, []);
   });
 
   it("drops blocked entries that aren't plain ids", () => {
     const cfg = resolvePickConfig({ pick: { blocked: ["opus\nx", "a@example.com", { model: "ok-model", provider: "bad provider" }, 7, "fine-model"] } });
-    assert.deepEqual(cfg.blocked.slice(DEFAULT_PICK_BLOCKED.length), [{ model: "fine-model" }]);
+    assert.deepEqual(cfg.blocked, [{ model: "fine-model" }]);
+    assert.deepEqual(resolvePickConfig({ pick: {} }).blocked, DEFAULT_PICK_BLOCKED, "no pick.blocked: the defaults");
   });
 });
 
@@ -172,6 +180,34 @@ describe("pick: the old single-account config shape", () => {
     assert.deepEqual(picked.explain.candidates.map((c) => c.instance), ["claudeAgent", "claude-work"]);
   });
 
+  it("a hand-listed entry keeps its own windows and review method over the copy another candidate made for it", () => {
+    const settings = {
+      pick: {
+        roles: {
+          review: [
+            { instance: "claudeAgent", model: "opus", sessionWindowId: "five_hour", weeklyWindowId: "seven_day", reviewMethod: "/code-review" },
+            { instance: "claude-team", model: "opus", sessionWindowId: "five_hour", weeklyWindowId: "seven_day_opus", reviewMethod: "explicit review prompt" },
+          ],
+        },
+      },
+    };
+    const team = account("claude-team", "claudeAgent", [win("five_hour", 80, soon), win("seven_day", 10, halfWeek), win("seven_day_opus", 90, halfWeek)]);
+    const picked = pick({ role: "review", accounts: [claude("claudeAgent", 80, 50), team], settings, explain: true });
+    assert.deepEqual([picked.instance, picked.reviewMethod, picked.pace.weeklyWindowId], ["claude-team", "explicit review prompt", "seven_day_opus"]);
+    assert.equal(picked.explain.candidates.length, 2);
+  });
+
+  it("--instance naming the tier's slot when only another account of it is here is refused with why, as before", () => {
+    assert.throws(
+      () => pick({ difficulty: 3, accounts: [claude("claude-work", 80, 80)], instance: "claudeAgent" }),
+      (e) => e.code === "no-eligible-candidate" && /claudeAgent\/opus \(not set up on this machine\)/.test(e.message),
+    );
+    assert.throws(
+      () => pick({ role: "review", accounts: [claude("claude-work", 80, 80)], instance: "claudeAgent" }),
+      (e) => e.code === "no-eligible-candidate" && /can't review on this machine: not set up/.test(e.message),
+    );
+  });
+
   it("one account per provider picks exactly as before", () => {
     const accounts = [claude("claudeAgent", 60, 55), codex(60, 40), account("antigravity", "antigravity", [win("gemini-5h", 60, soon), win("gemini-weekly", 80, halfWeek)])];
     const picked = pick({ role: "review", accounts });
@@ -182,6 +218,27 @@ describe("pick: the old single-account config shape", () => {
   it("expands nothing when usage lists no account of a provider (a backend that reads only its own)", () => {
     const entries = expandCandidates([{ instance: "claudeAgent", model: "opus" }, { instance: "codex", model: "gpt-6.2-sol" }], [codex(50, 50)]);
     assert.deepEqual(entries.map((e) => [e.candidate.instance, e.account?.instanceId ?? null]), [["claudeAgent", null], ["codex", "codex"]]);
+  });
+});
+
+describe("usage windows of a second account", () => {
+  it("map by the account's provider, so the floor and the low-usage pause judge the right windows", () => {
+    assert.equal(windowsForModel("claude-work", "opus"), null, "an unknown instance alone maps to nothing, as before");
+    assert.deepEqual(windowsForModel("claude-work", "opus", null, "claudeAgent").windowIds, ["five_hour", "seven_day"]);
+    assert.deepEqual(windowsForModel("claude-work", "opus", null, "claude").windowIds, ["five_hour", "seven_day"], "a wake usage block's provider key");
+    assert.deepEqual(windowsForModel("ag-2", "gemini-4-neon", null, "antigravity").windowIds, ["gemini-5h", "gemini-weekly"]);
+    assert.deepEqual(windowsForModel("second", "opus", resolvePickConfig({ pick: { accounts: { second: { provider: "claudeAgent" } } } })).windowIds, ["five_hour", "seven_day"]);
+    const ag2 = [win("gemini-5h", 50, soon), win("3p-5h", 2, soon), win("gemini-weekly", 50, halfWeek)];
+    assert.deepEqual(filterWindowsForModel(ag2, { instanceId: "ag-2", model: "gemini-4-neon", provider: "antigravity" }).map((w) => w.id), ["gemini-5h", "gemini-weekly"]);
+    const codex2 = [win("pro:primary", 50, soon), win("pro:secondary", 50, halfWeek)];
+    assert.equal(filterWindowsForModel(codex2, { instanceId: "codex-2", model: "gpt-6.2-sol", provider: "codex" }).length, 2);
+  });
+
+  it("an explicit launch on a second Claude account holds on its own 5-hour window with --min-session", () => {
+    const accounts = [claude("claude-work", 10, 80)];
+    const check = checkExplicitLaunchFloor({ accounts, instanceId: "claude-work", model: "opus", minSession: 20, nowMs: NOW });
+    assert.equal(check.ok, false);
+    assert.deepEqual(check.blockedBy.map((b) => [b.windowId, b.floor]), [["five_hour", 20]]);
   });
 });
 
@@ -207,6 +264,12 @@ describe("pick --explain", () => {
     assert.equal(work.slack, 20);
     assert.ok(candidates.some((c) => c.instance === "claude-old" && c.status === "dropped"));
     assert.doesNotMatch(JSON.stringify(out), /example\.com/);
+  });
+
+  it("shows an account left out in settings as not usable, with why", () => {
+    const picked = pick({ difficulty: 5, accounts: [claude("claudeAgent", 80, 50), claude("claude-old", 80, 90)], settings: { pick: { accounts: { "claude-old": { enabled: false } } } }, explain: true });
+    const old = picked.explain.accounts.find((a) => a.instance === "claude-old");
+    assert.deepEqual([old.usable, old.reason], [false, "left out in settings (pick.accounts)"]);
   });
 
   it("comes with a no-eligible-candidate error's details too", () => {
