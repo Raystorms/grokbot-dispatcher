@@ -353,6 +353,9 @@ describe("low-usage pause: 5-hour and weekly thresholds", () => {
     assert.equal(lowUsage(shown, TH), null, "which would read as not under 2%");
     const exact = await reader.forWake("claudeAgent", { exact: true });
     assert.equal(exact.claude.claudeAgent.windows[1].percentLeft, 1.5);
+    // Compared unrounded, reported to one decimal: 100 - 91.6 is 8.400000000000006.
+    const ragged = lowUsage(claudeWindows(fiveHour(100 - 91.6)), TH);
+    assert.deepEqual([ragged.percentLeft, ragged.windows[0].percentLeft], [8.4, 8.4]);
     assert.deepEqual(lowUsage(exact, TH).windows.map((w) => [w.id, w.percentLeft]), [["seven_day", 1.5]]);
   });
 
@@ -744,7 +747,8 @@ describe("low-usage pause: the watcher", () => {
     t.advance(PAUSE_CHECK_MS);
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.equal(t.state.pauses.a.resetAt, WEEKLY_RESET);
-    assert.deepEqual(t.state.pauses.a.windows.map((w) => w.id).sort(), ["five_hour", "seven_day"]);
+    assert.deepEqual(t.state.pauses.a.windows.map((w) => w.id), ["seven_day", "five_hour"], "the deciding window first");
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt], ["weekly", 2], "a wake sent from now on names the window it waits for");
     assert.ok(t.logs.some((l) => l.event === "pause-rescheduled" && l.resetAt === WEEKLY_RESET));
     // The old 5-hour resume time passes: nothing is sent.
     t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
@@ -769,6 +773,28 @@ describe("low-usage pause: the watcher", () => {
     late.advance(Date.parse(WEEKLY_RESET) + RESUME_MARGIN_MS - late.now());
     await late.show(ended("run_2", "completed", lateEnd + 30_000));
     assert.deepEqual(texts(late.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE]);
+  });
+
+  it("takes a reset read a little differently on each look for the same reset, not a new one", async () => {
+    let drift = 0;
+    const t = setup({ pauseAt: 10, usageForWake: async () => claudeWindows(fiveHour(5, new Date(Date.parse(RESET) + drift).toISOString()), sevenDay(50)) });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    for (let i = 0; i < 5; i++) {
+      drift += 1_000;
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_2", "completed", endMs + 30_000));
+    }
+    assert.equal(t.logs.some((l) => l.event === "pause-rescheduled"), false);
+    assert.equal(t.state.pauses.a.resetAt, RESET);
+    // A reset that really moved is taken.
+    drift = 3 * 3_600_000;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.state.pauses.a.resetAt, new Date(Date.parse(RESET) + drift).toISOString());
   });
 
   it("a pause with no reset time known takes one once a low window reports it", async () => {

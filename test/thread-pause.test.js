@@ -28,6 +28,7 @@ describe("pause-at: a live thread's thresholds", () => {
       const tracked = trackedThreads().find((t) => t.threadId === "th_own");
       assert.deepEqual([tracked.pauseAt, tracked.pauseAtWeekly], [15, 1]);
       assert.equal((await cmd({ percent: "15" })).changed, false, "already so");
+      assert.equal((await cmd({ percent: "15", weekly: "1" }, { reset: true })).changed, false, "--reset to the same values changes nothing");
       // --off is the 5-hour one's; the weekly one stays.
       const off = await cmd({}, { off: true });
       assert.deepEqual([off.pauseAt, off.pauseAtWeekly], [null, 1]);
