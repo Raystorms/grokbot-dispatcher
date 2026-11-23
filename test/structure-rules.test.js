@@ -130,6 +130,16 @@ describe("structure rules: inputs built to break them", () => {
     assert.deepEqual(functionsIn(["const m = {", "  get(key) {", "    return key;", "  },", "};"].join("\n")), [{ name: "get", line: 2, lines: 3 }]);
   });
 
+  it("measures functions assigned to a name or member and methods with an arrow default, and reads a regex after `if (…)`", () => {
+    const body = (n, pad = "  ") => Array.from({ length: n }, () => `${pad}x();`);
+    assert.deepEqual(functionsIn(["ws.onmessage = (event) => {", ...body(160), "};"].join("\n")), [{ name: "ws.onmessage", line: 1, lines: 162 }]);
+    assert.deepEqual(functionsIn(["flush = async () => {", ...body(160), "};"].join("\n")), [{ name: "flush", line: 1, lines: 162 }]);
+    const withDefault = ["const o = {", "  run(a, cb = () => {}) {", ...body(160, "    "), "  },", "};"].join("\n");
+    assert.deepEqual(functionsIn(withDefault), [{ name: "run", line: 2, lines: 162 }]);
+    const ifRegex = ["export function f(raw) {", "  if (raw) /`/.test(raw);", ...body(160), "}"].join("\n");
+    assert.deepEqual(functionsIn(ifRegex), [{ name: "f", line: 1, lines: 163 }]);
+  });
+
   it("flags a new ctx edge, a dropped one, a part read at creation, and a node: import in the core", () => {
     const parts = ["delivery", "folds", "evaluate"];
     const factory = (...body) => ["export function createX(ctx) {", ...body, "}"].join("\n");
@@ -146,10 +156,10 @@ describe("structure rules: inputs built to break them", () => {
     const commented = [{ rel: "lib/watcher/core/x.js", src: '// see ctx.delivery.deliver\n/* ctx.folds */\nlog("ctx.folds");\nctx.evaluate();\n' }];
     assert.deepEqual(ctxEdgeProblems(commented, parts, { "lib/watcher/core/x.js": ["evaluate"] }), []);
 
-    // Read at creation: destructured (on one line or several), through a member or a call, at any depth, or
-    // inside a callback that runs now.
+    const early = (name) => `x.js: createX reads ctx.${name} at creation, when it may not be assigned yet`;
     assert.deepEqual(earlyPartReads("x.js", src, parts), []);
-    const early = factory(
+    // Read at creation: destructured (on one line or several), through a member or a call, at any depth.
+    const now = factory(
       "  const { log, delivery } = ctx;",
       "  const f = ctx.folds",
       "  const {",
@@ -158,19 +168,31 @@ describe("structure rules: inputs built to break them", () => {
       "  if (ready) ctx.folds.reset();",
       "  const ids = ctx.delivery.list().map((x) => x.id);",
     );
-    assert.deepEqual(earlyPartReads("x.js", early, parts), [
-      "x.js: createX takes ctx.folds at creation, before it is assigned",
-      "x.js: createX takes ctx.folds at creation, before it is assigned",
-      "x.js: createX takes ctx.delivery at creation, before it is assigned",
-      "x.js: createX takes ctx.delivery at creation, before it is assigned",
-      "x.js: createX takes ctx.evaluate at creation, before it is assigned",
-    ]);
-    // Not at creation: inside a function, arrow or method it defines, or the target of an assignment.
+    assert.deepEqual(earlyPartReads("x.js", now, parts), [early("folds"), early("folds"), early("delivery"), early("delivery"), early("evaluate")]);
+    // Inside a callback that runs at once, or a function called where it is defined; in a ternary beside an arrow.
+    const callbacks = factory(
+      "  [a, b].forEach((t) => ctx.delivery.track(t));",
+      "  items.map(function (x) { return ctx.folds.get(x); });",
+      "  (() => {",
+      "    ctx.evaluate();",
+      "  })();",
+      "  const g = ok ? () => 1 : ctx.folds;",
+    );
+    assert.deepEqual(earlyPartReads("x.js", callbacks, parts), [early("delivery"), early("folds"), early("evaluate"), early("folds")]);
+    // A factory whose parameters run over lines is still checked.
+    const wrapped = ["export function createX(", "  ctx,", "  { a, b },", ") {", "  const { delivery } = ctx;", "}"].join("\n");
+    assert.deepEqual(earlyPartReads("x.js", wrapped, parts), [early("delivery")]);
+    // Not at creation: inside a function, arrow, method or timer callback it defines (an arrow's body running on over
+    // lines included), or the target of an assignment.
     const later = factory(
       "  const run = () => ctx.evaluate();",
       "  const other = (a) => {",
       "    return ctx.delivery.go(a);",
       "  };",
+      "  const g = (x) =>",
+      "    x",
+      "      .map(ctx.folds.get);",
+      "  setTimeout(() => ctx.folds.flush(), 10);",
       "  ctx.evaluate = () => go(); // ctx.delivery",
       "  function go() {",
       "    ctx.folds.reset();",

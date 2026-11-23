@@ -168,6 +168,10 @@ export function scanText(src) {
   let inClass = false;
   /** Index of the last non-space code character: whether a `/` after it starts a regex. */
   let prev = -1;
+  /** For each open paren, whether it opens an `if`/`while`/`for`/`with` head (a `/` after its `)` starts a regex). */
+  const parens = [];
+  /** Index of the last `)` that closed such a head. */
+  let headClose = -1;
   const blank = (c) => (c === "\n" ? "\n" : " ");
   const newline = () => {
     // A line comment, a string or a regex ends at the line's end (an unclosed one is a parse slip; recover here).
@@ -245,7 +249,7 @@ export function scanText(src) {
       const p = prev < 0 ? "" : src[prev];
       const doubled = (p === "+" || p === "-") && src[prev - 1] === p; // `a++ / 2` divides
       const keyword = /\b(?:return|typeof|case|in|of|delete|void|throw)$/.test(src.slice(Math.max(0, i - 10), i).trimEnd());
-      if (p === "" || keyword || (BEFORE_REGEX.has(p) && !doubled)) {
+      if (p === "" || keyword || (BEFORE_REGEX.has(p) && !doubled) || (p === ")" && prev === headClose)) {
         mode = "re";
         inClass = false;
         code.push(" ");
@@ -257,6 +261,8 @@ export function scanText(src) {
       code.push(" ");
       continue;
     }
+    if (c === "(") parens.push(/\b(?:if|while|for|with)\s*$/.test(src.slice(Math.max(0, i - 8), i)));
+    if (c === ")" && parens.pop()) headClose = i;
     if (exprs.length && c === "{") exprs[exprs.length - 1]++;
     if (exprs.length && c === "}") {
       if (exprs[exprs.length - 1] === 0) {
@@ -278,13 +284,17 @@ export const linesInText = (src) => scanText(src).inText;
 
 const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "with", "function", "return", "else", "do", "try", "typeof", "await", "new"]);
 const ID = "[A-Za-z_$][\\w$]*";
-/** The start of a named function: a declaration, a const/let bound to one, a method (getters too), or a property. */
+/**
+ * The start of a named function: a declaration, a const/let bound to one, a method (getters too), a property, or one
+ * assigned to a name or a member (`flush = () => {`, `ws.onmessage = (e) => {`, a class field).
+ */
 const FUNCTION_HEAD = new RegExp(
   [
     `^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(${ID})\\s*\\(`,
     `^(\\s*)(?:export\\s+)?(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
     `^(\\s*)(?:static\\s+)?(?:async\\s+)?(?:get\\s+|set\\s+)?\\*?(${ID})\\s*\\(`,
     `^(\\s*)(${ID})\\s*:\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
+    `^(\\s*)((?:${ID}\\.)*${ID})\\s*=\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
   ].join("|"),
 );
 /** A line that ends a function's head and opens its body: `) {`, `) => {`, `x => {`, `=> ({`. */
@@ -297,7 +307,8 @@ const BODY_OPEN = /(?:\)|=>)\s*\(?\{\s*$/;
  */
 export function functionsIn(src) {
   const lines = src.split(/\r?\n/);
-  const text = linesInText(src);
+  const { code, inText: text } = scanText(src);
+  const codeLines = code.split("\n");
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     if (text[i]) continue;
@@ -308,11 +319,24 @@ export function functionsIn(src) {
     const indent = groups[at].length;
     const name = groups[at + 1];
     if (KEYWORDS.has(name)) continue;
-    // A method's head takes no function: `foo(x, () => {` or `on("click", function () {` is a call taking a
-    // callback, not a function named foo.
     const method = at === 4;
+    if (method) {
+      // `name(…) {` is a method; `foo(x, () => {` or `on("click", function () {` is a call taking a callback, not
+      // a function named foo. Tell them apart by what follows the paren that `name(` opens.
+      const l = codeLines[i] ?? "";
+      const open = l.indexOf("(", indent + name.length);
+      let depth = 0;
+      let close = -1;
+      for (let k = open; k < l.length; k++) {
+        if (l[k] === "(") depth++;
+        else if (l[k] === ")" && --depth === 0) {
+          close = k;
+          break;
+        }
+      }
+      if (close >= 0 ? !/^\s*\{\s*$/.test(l.slice(close + 1)) : !/\(\s*$/.test(l)) continue;
+    }
     const takesCallback = (l) => l.includes("=>") || /\bfunction\b/.test(l);
-    if (method && takesCallback(lines[i])) continue;
     let inBody = BODY_OPEN.test(lines[i]);
     if (!inBody && /[;,]\s*$/.test(lines[i])) continue; // a one-line function or a call, no body block
     let end = -1;
@@ -430,9 +454,26 @@ function closing(code, at) {
   return code.length;
 }
 
+/** Index of the bracket that opens the one closing at `at` in `code` (strings and comments already blanked), or 0. */
+function opening(code, at) {
+  const close = code[at];
+  const open = { "}": "{", ")": "(", "]": "[" }[close];
+  let depth = 0;
+  for (let i = at; i >= 0; i--) {
+    if (code[i] === close) depth++;
+    else if (code[i] === open && --depth === 0) return i;
+  }
+  return 0;
+}
+
+/** Array methods that call their callback before they return. */
+const CALLS_NOW = /\.\s*(?:forEach|map|filter|some|every|find|findIndex|findLast|findLastIndex|flatMap|reduce|reduceRight|sort|toSorted)\s*\(\s*$/;
+
 /**
- * `code` (from scanText) with the body of every function defined in it blanked: arrow functions (a block or an
- * expression), `function` expressions and method shorthand. What is left runs when `code` runs, not later.
+ * `code` (from scanText) with the body of every function defined in it blanked, unless it runs right away: arrow
+ * functions (a block or an expression), `function` expressions and method shorthand are blanked; a callback passed
+ * to an array method that calls it at once (`forEach`, `map`, …) and a function called where it is defined
+ * (`(() => { … })()`) are kept. What is left runs when `code` runs.
  */
 export function withoutFunctionBodies(code) {
   const out = code.split("");
@@ -443,25 +484,58 @@ export function withoutFunctionBodies(code) {
     while (k < code.length && /\s/.test(code[k])) k++;
     return k;
   };
+  /** Where the arrow function whose `=>` is at `arrow` starts: its parameters (a list or one name). */
+  const arrowStart = (arrow) => {
+    let k = arrow - 1;
+    while (k >= 0 && /\s/.test(code[k])) k--;
+    if (code[k] === ")") return opening(code, k);
+    while (k > 0 && /[\w$]/.test(code[k - 1])) k--;
+    return k;
+  };
+  /** Whether the function spanning [start, end] is called right away: an array method's callback, or an IIFE. */
+  const runsNow = (start, end) => {
+    const before = code.slice(Math.max(0, start - 60), start).replace(/\basync\s*$/, "");
+    if (CALLS_NOW.test(before)) return true;
+    if (!/\(\s*$/.test(before)) return false;
+    const k = skipSpace(end + 1);
+    return code[k] === ")" && code[skipSpace(k + 1)] === "(";
+  };
+  /** The last index of the expression body of an arrow starting at `j`. */
+  const expressionEnd = (j) => {
+    let end = j;
+    let ternaries = 0;
+    while (end < code.length) {
+      const c = code[end];
+      if ("([{".includes(c)) {
+        end = closing(code, end) + 1;
+        continue;
+      }
+      if (c === "?" && (code[end + 1] === "?" || code[end + 1] === ".")) {
+        end += 2; // `??` and `?.` are no ternary
+        continue;
+      }
+      if (c === "?") ternaries++;
+      if (c === ":") {
+        if (ternaries === 0) break; // the `:` of a ternary the arrow sits in
+        ternaries--;
+      }
+      if (",;)]}".includes(c)) break;
+      // The body goes on over a line break only when the next line continues it (`.x`, `? a`, `&& b`, …).
+      if (c === "\n" && !/[.?:&|+\-*/%<>=]/.test(code[skipSpace(end)] ?? "")) break;
+      end++;
+    }
+    return end - 1;
+  };
   let i = 0;
   while (i < code.length) {
     if (code.startsWith("=>", i)) {
       const j = skipSpace(i + 2);
-      let end;
-      if (code[j] === "{") end = closing(code, j);
+      const end = code[j] === "{" ? closing(code, j) : expressionEnd(j);
+      if (runsNow(arrowStart(i), end)) i += 2;
       else {
-        // An expression body: up to the comma, semicolon or closing bracket that ends it (or its line's end).
-        end = j;
-        while (end < code.length) {
-          const c = code[end];
-          if ("([{".includes(c)) end = closing(code, end) + 1;
-          else if (",;)]}\n".includes(c)) break;
-          else end++;
-        }
-        end--;
+        wipe(i, end);
+        i = end + 1;
       }
-      wipe(i, end);
-      i = end + 1;
       continue;
     }
     const word = /^[A-Za-z_$][\w$]*/.exec(code.slice(i, i + 64));
@@ -475,6 +549,10 @@ export function withoutFunctionBodies(code) {
         const brace = paren < 0 ? -1 : skipSpace(closing(code, paren) + 1);
         if (brace >= 0 && code[brace] === "{") {
           const end = closing(code, brace);
+          if (isFunction && runsNow(i, end)) {
+            i = brace + 1;
+            continue;
+          }
           wipe(i, end);
           i = end + 1;
           continue;
@@ -489,10 +567,11 @@ export function withoutFunctionBodies(code) {
 }
 
 /**
- * Parts a core factory (`createX(ctx)`) reads off ctx while it is being created: anything in its body that runs then
- * (`const { delivery } = ctx`, `const d = ctx.delivery.deliver`, `ctx.folds.reset()`, at any depth, not inside a
- * function it defines). The parts are assigned after every factory has run, so what it reads is undefined. The target
- * of an assignment (`ctx.x = …`) is not a read.
+ * Parts a core factory (`createX(ctx)`, ctx its first parameter) reads off ctx while it is being created: anything in
+ * its body that runs then (`const { delivery } = ctx`, `const d = ctx.delivery.deliver`, `ctx.folds.reset()`, a
+ * `forEach` callback; at any depth, but not inside a function it defines for later). The parts are assigned one by
+ * one as their factories return (index.js), so a part read at creation may not exist yet; rather than track that
+ * order, the check allows no such read. The target of an assignment (`ctx.x = …`) is not a read.
  */
 export function earlyPartReads(rel, src, parts) {
   const partSet = new Set(parts);
@@ -500,10 +579,14 @@ export function earlyPartReads(rel, src, parts) {
   const codeLines = code.split("\n");
   const out = [];
   for (const f of functionsIn(src)) {
-    if (!isFactory(f.name) || !/\(\s*ctx\b/.test(codeLines[f.line - 1])) continue;
-    const body = withoutFunctionBodies(codeLines.slice(f.line, f.line + f.lines - 2).join("\n"));
+    if (!isFactory(f.name)) continue;
+    // The head may run over lines; it ends at the line that opens the body.
+    let headEnd = f.line - 1;
+    while (headEnd < f.line + f.lines - 2 && !BODY_OPEN.test(codeLines[headEnd])) headEnd++;
+    if (!/^[^(]*\(\s*ctx\b/.test(codeLines.slice(f.line - 1, headEnd + 1).join("\n"))) continue;
+    const body = withoutFunctionBodies(codeLines.slice(headEnd + 1, f.line + f.lines - 2).join("\n"));
     const flag = (name) => {
-      if (partSet.has(name)) out.push(`${rel}: ${f.name} takes ctx.${name} at creation, before it is assigned`);
+      if (partSet.has(name)) out.push(`${rel}: ${f.name} reads ctx.${name} at creation, when it may not be assigned yet`);
     };
     for (const m of body.matchAll(/\bctx\s*\??\.\s*(\w+)(\s*=(?![=>]))?/g)) if (!m[2]) flag(m[1]);
     for (const m of body.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b(?!\s*\??\.)/g)) for (const n of destructured(m[1])) flag(n);
