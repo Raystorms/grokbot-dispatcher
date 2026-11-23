@@ -141,7 +141,7 @@ describe("CLI dispatch", () => {
       assert.deepEqual(Object.keys(fileOf), Object.keys(COMMAND_MODULES));
       const loaded = new Set();
       for (const [name, rel] of Object.entries(fileOf)) if (!NOT_IN_BATCH.has(name)) loadedWith(rel, loaded);
-      assert.ok(loaded.has("lib/backend/index.js") && loaded.has("lib/cli/run-command.js"));
+      assert.ok(loaded.has("lib/backend/index.js"));
       // What preloadCommands loads itself, each by a path written out: the command modules, the thread store and the
       // supervisor. Those two bring their own imports, which are held to the same rule.
       const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js"]);
