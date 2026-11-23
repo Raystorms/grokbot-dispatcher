@@ -4,7 +4,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,11 +53,16 @@ const REFUSALS = [
 describe("a command a backend can't do", () => {
   it("prints the same failure JSON through the CLI: ok false, the reason, the code, exit 1", async () => {
     const home = homeWithSessions();
-    for (const { backend, thread, command, error } of REFUSALS) {
-      const env = cliEnv(home, { GROKBOT_DISPATCHER_BACKEND: backend });
-      const out = await runCli([command, "--bot", BOT_ID, "--bot-name", "CoreBot", "--thread", thread, "--name", "x"], env);
-      assert.equal(out.code, 1, `${backend} ${command}`);
-      assert.equal(out.stdout, `${JSON.stringify({ ok: false, error, code: "unsupported-capability" })}\n`, `${backend} ${command}`);
+    try {
+      for (const { backend, thread, command, error } of REFUSALS) {
+        const env = cliEnv(home, { GROKBOT_DISPATCHER_BACKEND: backend });
+        const out = await runCli([command, "--bot", BOT_ID, "--bot-name", "CoreBot", "--thread", thread, "--name", "x"], env);
+        assert.equal(out.code, 1, `${backend} ${command}`);
+        assert.equal(out.stdout, `${JSON.stringify({ ok: false, error, code: "unsupported-capability" })}
+`, `${backend} ${command}`);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
