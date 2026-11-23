@@ -714,7 +714,8 @@ describe("low-usage pause: the watcher", () => {
     });
     // No cache between reads here, so each look sees the usage as the test sets it.
     const reader = createUsageReader({ read: async () => [usageAccount(provider(), "claudeAgent")], ttlMs: 0, now: () => START });
-    const t = setup({ pauseAt: 10, usageForWake: reader.forWake });
+    let mine = {};
+    const t = setup({ pauseAt: 10, own: () => mine, usageForWake: reader.forWake });
     await t.show(running("run_1"));
     assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "1.5% is under the 2% weekly threshold");
     assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.percentLeft], ["weekly", 1.5]);
@@ -727,11 +728,17 @@ describe("low-usage pause: the watcher", () => {
     t.advance(PAUSE_CHECK_MS);
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
-    // 2.4% is at or above 2%: resumed.
+    // 2.4% is at or above 2%, but by itself, before the weekly reset: it would only go under again on the next run.
     weeklyUsed = 97.6;
     t.advance(PAUSE_CHECK_MS);
     await t.show(ended("run_2", "completed", endMs + 30_000));
-    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_EARLY_MESSAGE]);
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "an unchanged threshold waits for the reset");
+    // The weekly threshold lowered to 1% (pause-at --weekly 1): resumed on the next look.
+    weeklyUsed = 98.5;
+    mine = { pauseAtWeekly: 1 };
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_EARLY_MESSAGE], "1.5% is at or above a 1% threshold");
   });
 
   it("during a 5-hour pause, a weekly window that goes low moves the resume to its reset, and the 5-hour reset itself checks usage first", async () => {
@@ -1422,6 +1429,22 @@ describe("low-usage pause: the watcher", () => {
     t.advance(PAUSE_CHECK_MS * 2);
     await t.show(running("run_2"));
     assert.deepEqual(t.dispatched.map((c) => c.dispatchMode), [{ type: "steer_active", targetRunId: "run_2" }]);
+  });
+
+  it("turned off before its ask went out (pause-at --no-pause), the pause ends: nothing is asked, compacted or resumed", async () => {
+    let mine = {};
+    const t = setup({ failAsks: 1, own: () => mine });
+    await t.show(running("run_1"));
+    assert.equal(t.dispatched.length, 0, "the first attempt failed");
+    mine = { pauseAt: null, pauseAtWeekly: null };
+    t.advance(60_000);
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, [], "the retry isn't sent");
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["off"]);
+    assert.equal(t.state.pauses.a, undefined);
+    t.advance(PAUSE_CHECK_MS * 2);
+    await t.show(running("run_1"));
+    assert.deepEqual(t.dispatched, [], "nor asked again: both thresholds are off");
   });
 
   it("never steers the ask into a later run: a retry after the asked run ended ends the pause instead", async () => {
