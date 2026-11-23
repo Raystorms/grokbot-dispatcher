@@ -5,6 +5,10 @@
     "short": 10
   },
   "tieWindowPercent": 7,
+  "blocked": [
+    "gemini-4-hydrogen",
+    { "provider": "antigravity", "model": "claude-opus-5-5" }
+  ],
   "difficulties": {
     "5": [
       {

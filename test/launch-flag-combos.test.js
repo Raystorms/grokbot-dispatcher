@@ -87,7 +87,7 @@ describe("pick --role review takes only what this machine can run", () => {
     assert.match(picked.reason, /no role "review" candidate can run on this machine .*: the thread reviews its own work with \/code-review/);
   });
 
-  it("a difficulty pick keeps its fallbacks as before (an instance with no cache is still the last resort)", () => {
+  it("with no usage read at all, a difficulty pick still falls back to its first candidate", () => {
     const picked = pickCandidate({ difficulty: 3, accounts: [], nowMs: NOW });
     assert.equal(picked.fallback, true);
     assert.equal(picked.instance, "claudeAgent");
@@ -113,7 +113,8 @@ describe("the review loop", () => {
     assert.match(text, /as its `reviewWith` says \(usage changes during a run, so pick again every round\)/);
     assert.match(text, /at most 3 rounds/);
     assert.match(text, /Stop early when a round flags only low-severity issues: fix those and don't review again/);
-    assert.match(text, /Stop at "PR ready, review clean"/);
+    assert.match(text, /right before calling the PR ready, run the full test suite once on the final commit and report the commit sha, the pass\/fail counts, and which failures are shared with main/);
+    assert.match(text, /5\. Stop at "PR ready, review clean"/);
     assert.match(text, /Never merge the PR/);
     assert.equal(withReviewLoop("Fix it.").startsWith("Fix it.\n\nWhen the code is done"), true);
   });
