@@ -14,6 +14,17 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 - **Tests.** Assert on exported APIs and observable behaviour, not state-file layout. Read stored data back through the module's reader; a direct state read needs a comment saying why.
 - **Docs.** `docs/reference.md` is the canonical detail. `README.md` is a short, non-technical landing page; the rest of the user docs are `docs/install.md`, `docs/features.md`, `docs/backends.md` and `docs/bot-setup.md` (what the bot installing it follows), with `docs/contributing.md` for contributors and `skills/grokbot-dispatcher/SKILL.md` (the main bot skill) and `skills/grokbot-dispatcher-wake/SKILL.md` (the small one a bot loads on a watcher wake) as the generic bot skills. Change `docs/reference.md` first, then whichever of the others mentions the feature, and update its module map when modules move. Keep both skills generic: no personal preferences, names, machines or paths. The wake skill stays small (`test/docs-links.test.js` caps it); a new wake status goes there, a new command in the main skill. Every relative link and anchor must resolve (`test/docs-links.test.js`).
 
+## Structure
+
+- **Layers.** Leaves (`lib/*.js`, `backend/default.js`, `backend/errors.js`) → `wake`, `usage` → `state` → `worktree`, `repo`, `sessions`, `notifiers`, `tray` → `backend/<name>` → the backend contract (`backend/index.js`, `backend/status.js`) → `watcher/core` → `watcher` → `cli`, `setup-ui`. Import only downward; the services and everything outside `lib/backend/` reach a backend only through the contract and its leaves, and a backend never loads another's folder; `test/structure.test.js` holds the table and its few exceptions, each with a reason.
+- **No import cycles**, static or dynamic. Shared code goes down a layer, not sideways.
+- **`lib/watcher/core/` is pure**: no `node:` imports, all I/O through `deps`. A new `ctx.<part>` edge is added to the test's map on purpose.
+- **Decide, then act.** Keep decisions (gates, phase changes, holds) in pure functions that return a result; the caller logs, records and sends.
+- **One copy.** Before writing a helper, look in `lib/text.js`, `lib/process-util.js` and `lib/json-store.js`, and, once they land, `lib/usage/numbers.js` and `lib/backend/errors.js`. Logic shared by launch, next and held launches goes in `lib/usage/launch-gate.js` (planned).
+- **Size.** A file stays under 400 lines; only the files already over it (the test's baseline) may be, and each says why in an `Over 400 lines: …` note at its top. A function stays under about 80 lines. The size baseline only goes down.
+- **Stores** live in `lib/state/`, one file each.
+- **Extending.** A new command, wake kind, usage provider, delivery gate or launch stage is a file plus a row in its registry (`COMMAND_MODULES` today; `lib/wake/kinds/`, `lib/usage/providers.js`, `GATES` and `STAGES` as they land), never a new branch inside an existing function. `docs/EXTENDING.md` (planned) will say where each goes.
+
 ## Working on a change (coding agents)
 
 - **Branches.** Branch from `origin/main` and merge the latest `origin/main` into your branch before opening the PR, and again if main moves before you finish. Never force-push or rewrite history.

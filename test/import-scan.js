@@ -42,16 +42,35 @@ const STATIC_LOAD = /(?:\b(?:import|export)\b[^"'`;()]*?\bfrom\s*|\bimport\s*)([
  * `import("x")` ones out: what the module loads before any of its code runs.
  */
 export function loadsIn(src, rel, { dynamic = true } = {}) {
-  return [...withoutComments(src).matchAll(dynamic ? ANY_LOAD : STATIC_LOAD)]
-    .map((m) => m[2])
+  return specifiersIn(src, { dynamic })
     .filter((spec) => spec.startsWith("."))
     .map((spec) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
+}
+
+/** Every specifier a module loads, as written (relative paths, packages and node: builtins alike), outside comments. */
+export function specifiersIn(src, { dynamic = true } = {}) {
+  return [...withoutComments(src).matchAll(dynamic ? ANY_LOAD : STATIC_LOAD)].map((m) => m[2]);
+}
+
+/**
+ * `import { a, b as c } from "x"` -> [{ from, names }] (names as exported, `from` resolved against the folder `rel`
+ * is in; any quotes, outside comments), plus what the module takes from an `import("x")` (dynamicImportsIn:
+ * `const { a } = await import("x")`, `(await import("x")).a`).
+ */
+export function importsIn(src, rel) {
+  return [
+    ...[...withoutComments(src).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?(["'`])([^"'`]+)\2/g)].map((m) => ({
+      from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[3])),
+      names: (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean),
+    })),
+    ...dynamicImportsIn(src, rel),
+  ];
 }
 
 /**
  * The names a module takes from the modules it loads with `import("x")`, outside comments:
  * `const { a, b: c } = await import("x")` (a, b) and `(await import("x")).a` (a). `[{ from, names }]`, as
- * importsOf gives them for static imports; one taken any other way (whole, as `const m = await import("x")`, or
+ * importsIn gives them for static imports; one taken any other way (whole, as `const m = await import("x")`, or
  * through `.then`) has no names, which the guards that go by name refuse (test/backends.test.js).
  */
 export function dynamicImportsIn(src, rel) {
