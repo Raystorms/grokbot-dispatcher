@@ -405,3 +405,42 @@ describe("review round 2 fixes", () => {
     assert.equal(held({ worktree: true, review: "auto" }), "auto");
   });
 });
+
+describe("review round 3 fixes", () => {
+  const WT = "/Users/me/dev/app-wt-CoreBot-1";
+  const record = { bot: BOT_ID, threadId: THREAD_ID, backend: "t3", projectId: PROJECT_UUID, instanceId: "codex", model: "gpt-5", worktreePath: WT, branch: "feature", state: "active" };
+  const base = (order, extra = {}) => ({
+    resolveThread: async () => ({ threadId: THREAD_ID }),
+    getThread: (id) => (id === THREAD_ID ? record : null),
+    selectedBackend: "t3",
+    existsSync: () => true,
+    organizeThread: async ({ thread, action }) => (order.push(`${action} ${thread}`), { threadId: thread, action }),
+    launch: async () => (order.push("launch"), { ok: true, threadId: OTHER_THREAD_ID }),
+    ...extra,
+  });
+  const values = (o) => ({ bot: BOT_ID, thread: THREAD_ID, title: "Next", prompt: "Go on", ...o });
+
+  it("next --skip-lfs makes a gone worktree again without LFS content, and records it so", async () => {
+    const order = [];
+    let asked = null;
+    const marks = [];
+    await runNext({ values: values(), flags: { "skip-lfs": true }, lists: {} }, "next", base(order, {
+      existsSync: () => false,
+      ensureThreadWorktree: async (_w, rec, deps) => ((asked = deps.skipLfs), { path: rec.worktreePath, branch: rec.branch, from: "local" }),
+      setWorktreeSkipLfs: (bot, p, on) => marks.push([bot, p, on]),
+    }));
+    assert.equal(asked, true);
+    assert.deepEqual(marks, [[BOT_ID, WT, true]]);
+  });
+
+  it("next with a bad --review is refused before a new --branch settles anything", async () => {
+    const order = [];
+    await assert.rejects(runNext({ values: values({ branch: "feature-2", review: "yes" }), flags: {}, lists: {} }, "next", base(order)), /Invalid --review "yes"/);
+    assert.deepEqual(order, []);
+  });
+
+  it("one thread given twice is one thread: the one-thread output", () => {
+    assert.deepEqual(settleArgs(parseArgv(["settle", "--bot", BOT_ID, "--thread", "a", "--thread", "a"]), "settle").threads, ["a"]);
+    assert.deepEqual(settleArgs(parseArgv(["settle", "--bot", BOT_ID, "--thread", "a", "a"]), "settle").threads, ["a"]);
+  });
+});
