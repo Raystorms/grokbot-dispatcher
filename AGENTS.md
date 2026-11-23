@@ -16,14 +16,14 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 
 ## Structure
 
-- **Layers.** Leaves (`lib/*.js`) → `wake`, `usage` → `state` → `worktree`, `repo`, `sessions`, `notifiers` → `backend/<name>` → `watcher/core` → `watcher` → `cli`, `setup-ui`. Import only downward; `test/structure.test.js` holds the table and its few exceptions, each with a reason.
+- **Layers.** Leaves (`lib/*.js`, `backend/default.js`) → `wake`, `usage` → `state` → `worktree`, `repo`, `sessions`, `notifiers`, `tray` → `backend/<name>` → the backend contract (`backend/index.js`, `backend/status.js`) → `watcher/core` → `watcher` → `cli`, `setup-ui`. Import only downward; the services and everything outside `lib/backend/` reach a backend only through the contract, and a backend never loads another's folder; `test/structure.test.js` holds the table and its few exceptions, each with a reason.
 - **No import cycles**, static or dynamic. Shared code goes down a layer, not sideways.
 - **`lib/watcher/core/` is pure**: no `node:` imports, all I/O through `deps`. A new `ctx.<part>` edge is added to the test's map on purpose.
 - **Decide, then act.** Keep decisions (gates, phase changes, holds) in pure functions that return a result; the caller logs, records and sends.
-- **One copy.** Before writing a helper, look in `lib/text.js`, `lib/usage/numbers.js`, `lib/process-util.js`, `lib/json-store.js` and `lib/backend/errors.js`. Logic shared by launch, next and held launches lives in `lib/usage/launch-gate.js`.
-- **Size.** A file stays under 400 lines or says why at its top; a function stays under about 80 lines. The size baseline only goes down.
+- **One copy.** Before writing a helper, look in `lib/text.js`, `lib/process-util.js` and `lib/json-store.js`, and, once they land, `lib/usage/numbers.js` and `lib/backend/errors.js`. Logic shared by launch, next and held launches goes in `lib/usage/launch-gate.js` (planned).
+- **Size.** A file stays under 400 lines; only the files already over it (the test's baseline) may be, and each says why in an `Over 400 lines: …` note at its top. A function stays under about 80 lines. The size baseline only goes down.
 - **Stores** live in `lib/state/`, one file each.
-- **Extending.** A new command, wake kind, usage provider, delivery gate or launch stage is a file plus a row in its registry (`COMMAND_MODULES`, `lib/wake/kinds/`, `lib/usage/providers.js`, `GATES`, `STAGES`), never a new branch inside an existing function. `docs/EXTENDING.md` says where each goes.
+- **Extending.** A new command, wake kind, usage provider, delivery gate or launch stage is a file plus a row in its registry (`COMMAND_MODULES` today; `lib/wake/kinds/`, `lib/usage/providers.js`, `GATES` and `STAGES` as they land), never a new branch inside an existing function. `docs/EXTENDING.md` (planned) will say where each goes.
 
 ## Working on a change (coding agents)
 

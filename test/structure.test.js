@@ -192,6 +192,7 @@ const FUNCTION_CEILINGS = {
   "lib/cli/commands/launch.js#launch": 511, // PR 16
   "lib/cli/commands/next.js#run": 223, // PR 25
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
+  "lib/cli/help.js#commandHelp": 387, // PR 24 (one template literal of help text)
   "lib/cli/launch-check.js#checkLaunchFlags": 247,
   "lib/cli/launch-dry-run.js#runLaunchDryRun": 352, // PR 25
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
@@ -304,6 +305,9 @@ describe("structure: inputs built to break it", () => {
   it("walks a long import chain without overflowing", () => {
     const graph = new Map(Array.from({ length: 50_000 }, (_, i) => [i, new Set(i < 49_999 ? [i + 1] : [0])]));
     assert.equal(cyclesIn(graph)[0].length, 50_000);
+    // Two loops of numbered nodes: the result's sort takes nodes that aren't strings.
+    const two = new Map([[1, [2]], [2, [1]], [3, [4]], [4, [3]]]);
+    assert.deepEqual(cyclesIn(two).map((c) => c.length), [2, 2]);
   });
 
   it("flags a banned edge, a backend reaching another's folder, and a stale exception", () => {
@@ -385,6 +389,21 @@ describe("structure: inputs built to break it", () => {
     assert.match(functionProblems([{ rel: "lib/x.js", src }], { ceilings: { "lib/x.js#inner": 162, "lib/x.js#method": 153, "lib/x.js#gone": 200 } })[0], /gone/);
   });
 
+  it("measures a function holding a multi-line template, skips a `function () {` callback, and tells same-named ones apart", () => {
+    // 160 lines of template text at no indent, each with a `${…}` holding a nested template and braces.
+    const textLine = (i) => "text " + i + " ${a ? `x` : { b: 1 }.b} // not a comment";
+    const tpl = ["export function help() {", "  return `", ...Array.from({ length: 160 }, (_, i) => textLine(i)), "`;", "}"];
+    assert.deepEqual(functionsIn(tpl.join("\n")), [{ name: "help", line: 1, lines: 164 }]);
+    const handler = ['byId("go").addEventListener("click", function () {', '  run("}");', "});"].join("\n");
+    assert.deepEqual(functionsIn(handler), []);
+    const big = (name) => [`  ${name}() {`, ...Array.from({ length: 151 }, () => "    x();"), "  },"];
+    const twice = ["const a = {", ...big("open"), "};", "const b = {", ...big("open"), "};"].join("\n");
+    assert.deepEqual(functionProblems([{ rel: "lib/x.js", src: twice }], { ceilings: {} }), [
+      "lib/x.js#open: 153 lines, over 150; split it",
+      "lib/x.js#open~2: 153 lines, over 150; split it",
+    ]);
+  });
+
   it("flags a new ctx edge, a dropped one, a part taken at creation, and a node: import in the core", () => {
     const parts = ["delivery", "folds", "evaluate"];
     const src = [
@@ -409,6 +428,14 @@ describe("structure: inputs built to break it", () => {
       "x.js: takes ctx.delivery at creation, before it is assigned",
       "x.js: takes ctx.folds at creation, before it is assigned",
     ]);
+    const early = ["  const deliver = ctx.delivery.deliver", "  ctx.folds.reset()", "  const later = () => ctx.evaluate();", "  ctx.evaluate = () => go(); // ctx.delivery"].join("\n");
+    assert.deepEqual(earlyPartReads("x.js", early, parts), [
+      "x.js: takes ctx.delivery at creation, before it is assigned",
+      "x.js: takes ctx.folds at creation, before it is assigned",
+    ]);
+    // Only code counts: an edge named in a comment is no edge.
+    const commented = [{ rel: "lib/watcher/core/x.js", src: "// see ctx.delivery.deliver\n/* ctx.folds */\nctx.evaluate();\n" }];
+    assert.deepEqual(ctxEdgeProblems(commented, parts, { "lib/watcher/core/x.js": ["evaluate"] }), []);
     assert.deepEqual(partsAssigned("  ctx.delivery = createDelivery(ctx);\n    ctx.config = config;\n  ctx.evaluate = () => evaluate();\n"), ["delivery", "evaluate"]);
     assert.deepEqual(builtinsIn('import { a } from "./a.js";\n// import fs from "node:fs";\nimport fs from "node:fs";\nconst p = await import("path");\n'), ["node:fs", "path"]);
   });

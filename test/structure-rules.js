@@ -4,7 +4,7 @@
  * passes. A new check (a registry, a banned literal) is one more function here and one more `it` there.
  */
 import { builtinModules } from "node:module";
-import { specifiersIn } from "./import-scan.js";
+import { specifiersIn, withoutComments } from "./import-scan.js";
 
 /** Lines in a file's text, counted as `wc -l` does. */
 export const lineCount = (src) => (src === "" ? 0 : src.split("\n").length - (src.endsWith("\n") ? 1 : 0));
@@ -100,7 +100,7 @@ export function cyclesIn(graph) {
     }
   };
   for (const v of graph.keys()) if (!idx.has(v)) visit(v);
-  return out.sort((a, b) => a[0].localeCompare(b[0]));
+  return out.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
 }
 
 /** Cycles not on `allowed` (each a sorted list of modules), and allowed ones that are gone. */
@@ -164,14 +164,91 @@ const FUNCTION_HEAD = new RegExp(
 const BODY_OPEN = /(?:\)|=>)\s*\{\s*$/;
 
 /**
+ * For each line of `src`, whether it starts inside a template literal, a string or a block comment: such a line is
+ * text, not code, so its indentation says nothing about where a function ends. Reads strings, comments, regex
+ * literals and `${…}` inside templates (nested templates too).
+ */
+export function linesInText(src) {
+  const out = [false];
+  /** Brace depth of each `${…}` the scan is inside, innermost last. */
+  const exprs = [];
+  let mode = "code"; // code | line | block | sq | dq | tpl | re
+  let inClass = false;
+  /** The last non-space character outside text: decides whether a `/` starts a regex or divides. */
+  let prev = "";
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    const n = src[i + 1];
+    if (c === "\n") {
+      if (mode === "line") mode = "code";
+      out.push(mode !== "code" && mode !== "re");
+      continue;
+    }
+    if (mode === "line") continue;
+    if (mode === "block") {
+      if (c === "*" && n === "/") {
+        mode = "code";
+        i++;
+      }
+      continue;
+    }
+    if (mode === "sq" || mode === "dq") {
+      if (c === "\\") i++;
+      else if (c === (mode === "sq" ? "'" : '"')) mode = "code";
+      continue;
+    }
+    if (mode === "re") {
+      if (c === "\\") i++;
+      else if (c === "[") inClass = true;
+      else if (c === "]") inClass = false;
+      else if (c === "/" && !inClass) mode = "code";
+      continue;
+    }
+    if (mode === "tpl") {
+      if (c === "\\") i++;
+      else if (c === "`") mode = "code";
+      else if (c === "$" && n === "{") {
+        exprs.push(0);
+        mode = "code";
+        i++;
+      }
+      continue;
+    }
+    // code
+    if (c === "/" && n === "/") mode = "line";
+    else if (c === "/" && n === "*") {
+      mode = "block";
+      i++;
+    } else if (c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev) || /\b(?:return|typeof|case)$/.test(src.slice(Math.max(0, i - 8), i).trimEnd()))) {
+      mode = "re";
+      inClass = false;
+    } else if (c === "'") mode = "sq";
+    else if (c === '"') mode = "dq";
+    else if (c === "`") mode = "tpl";
+    else if (c === "{" && exprs.length) exprs[exprs.length - 1]++;
+    else if (c === "}" && exprs.length) {
+      if (exprs[exprs.length - 1] === 0) {
+        exprs.pop();
+        mode = "tpl";
+      } else exprs[exprs.length - 1]--;
+    }
+    if (mode === "code" && !/\s/.test(c)) prev = c;
+    else if (mode !== "code") prev = "x";
+  }
+  return out;
+}
+
+/**
  * The named functions in `src` and their length in lines, head to closing brace, read by indentation (the code is
- * formatted, so a body's closing brace sits at its head's indent). `[{ name, line, lines }]`; anonymous callbacks are
- * not counted.
+ * formatted, so a body's closing brace sits at its head's indent; lines inside templates, strings and comments are
+ * skipped). `[{ name, line, lines }]`; anonymous callbacks are not counted.
  */
 export function functionsIn(src) {
   const lines = src.split(/\r?\n/);
+  const text = linesInText(src);
   const out = [];
   for (let i = 0; i < lines.length; i++) {
+    if (text[i]) continue;
     const m = FUNCTION_HEAD.exec(lines[i]);
     if (!m) continue;
     const groups = m.slice(1);
@@ -179,21 +256,23 @@ export function functionsIn(src) {
     const indent = groups[at].length;
     const name = groups[at + 1];
     if (KEYWORDS.has(name)) continue;
-    // A method's head never has an arrow: `foo(x, () => {` is a call taking a callback, not a function named foo.
+    // A method's head takes no function: `foo(x, () => {` or `on("click", function () {` is a call taking a
+    // callback, not a function named foo.
     const method = at === 4;
-    if (method && lines[i].includes("=>")) continue;
+    const takesCallback = (l) => l.includes("=>") || /\bfunction\b/.test(l);
+    if (method && takesCallback(lines[i])) continue;
     let inBody = BODY_OPEN.test(lines[i]);
     if (!inBody && /[;,]\s*$/.test(lines[i])) continue; // a one-line function or a call, no body block
     let end = -1;
     for (let j = i + 1; j < lines.length; j++) {
       const l = lines[j];
-      if (!l.trim()) continue;
+      if (!l.trim() || text[j]) continue;
       const li = l.length - l.trimStart().length;
       if (li > indent) continue;
       if (li < indent) break;
       if (!inBody) {
         // A head that runs over lines (params on their own lines) ends at this indent with `) {` or `}) => {`.
-        if (BODY_OPEN.test(l) && /^\s*[)}]/.test(l) && !(method && l.includes("=>"))) {
+        if (BODY_OPEN.test(l) && /^\s*[)}]/.test(l) && !(method && takesCallback(l))) {
           inBody = true;
           continue;
         }
@@ -211,17 +290,20 @@ export function functionsIn(src) {
 export const isFactory = (name) => /^create[A-Z]/.test(name);
 
 /**
- * Function sizes against the ratchet. `files` is `[{ rel, src }]`; `ceilings` is `{ "rel#name": lines }`. A function
- * over `maxLines` (factories aside) must have a ceiling and be at exactly it, as sizeProblems does for files.
+ * Function sizes against the ratchet. `files` is `[{ rel, src }]`; `ceilings` is `{ "rel#name": lines }`, and
+ * `rel#name~2` for a second function of that name. A function over `maxLines` (factories aside) must have a ceiling and be at exactly it, as sizeProblems does for files.
  */
 export function functionProblems(files, { ceilings, maxLines = 150 }) {
   const out = [];
   const seen = new Map();
   for (const { rel, src } of files) {
+    const count = new Map();
     for (const f of functionsIn(src)) {
+      // Two functions of one name in a file are told apart by order: `name`, then `name~2`, …
+      const nth = (count.get(f.name) ?? 0) + 1;
+      count.set(f.name, nth);
       if (isFactory(f.name)) continue;
-      const key = `${rel}#${f.name}`;
-      seen.set(key, Math.max(seen.get(key) ?? 0, f.lines));
+      seen.set(`${rel}#${f.name}${nth > 1 ? `~${nth}` : ""}`, f.lines);
     }
   }
   for (const [key, n] of seen) {
@@ -250,11 +332,12 @@ export function partsAssigned(src) {
   return [...src.matchAll(/^ {2}ctx\.(\w+)\s*=(?!=)/gm)].map((m) => m[1]);
 }
 
-/** The names `src` reads off `ctx`: `ctx.x` and `const { x } = ctx`. */
+/** The names `src` reads off `ctx`, outside comments: `ctx.x` and `const { x } = ctx`. */
 export function ctxNamesIn(src) {
+  const code = withoutComments(src);
   const names = new Set();
-  for (const m of src.matchAll(/\bctx\??\.(\w+)/g)) names.add(m[1]);
-  for (const m of src.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b(?!\s*\.)/g)) {
+  for (const m of code.matchAll(/\bctx\??\.(\w+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b(?!\s*\.)/g)) {
     for (const n of m[1].split(",")) {
       const name = n.trim().split(/\s*[:=]\s*/)[0];
       if (name) names.add(name);
@@ -285,20 +368,30 @@ export function ctxEdgeProblems(files, parts, expected) {
 }
 
 /**
- * Parts a factory takes out of ctx while it is being created (`const { delivery } = ctx` or `const d = ctx.delivery`
- * in the factory's own body). They are assigned after the factories run, so what it takes is undefined.
+ * Parts a factory reads off ctx while it is being created: in a statement of the factory's own body (two-space indent),
+ * `const { delivery } = ctx`, `const d = ctx.delivery.deliver`, `ctx.folds.reset()`. The parts are assigned after
+ * every factory has run, so what it reads is undefined. A statement that only defines a function (`=>`, `function`)
+ * reads ctx later, when it is called, and the target of an assignment (`ctx.x = …`) is not a read.
  */
 export function earlyPartReads(rel, src, parts) {
   const partSet = new Set(parts);
+  const lines = src.split(/\r?\n/);
+  const text = linesInText(src);
   const out = [];
-  for (const m of src.matchAll(/^ {2}(?:const|let|var)\s+\{([^{}]*)\}\s*=\s*ctx\s*;/gm)) {
-    for (const n of m[1].split(",")) {
-      const name = n.trim().split(/\s*[:=]\s*/)[0];
-      if (partSet.has(name)) out.push(`${rel}: takes ctx.${name} at creation, before it is assigned`);
+  const flag = (name) => {
+    if (partSet.has(name)) out.push(`${rel}: takes ctx.${name} at creation, before it is assigned`);
+  };
+  lines.forEach((line, i) => {
+    if (text[i] || !/^ {2}\S/.test(line)) return;
+    const code = withoutComments(line);
+    const destructure = /^ {2}(?:const|let|var)\s+\{([^{}]*)\}\s*=\s*ctx\s*;?\s*$/.exec(code);
+    if (destructure) {
+      for (const n of destructure[1].split(",")) flag(n.trim().split(/\s*[:=]\s*/)[0]);
+      return;
     }
-  }
-  for (const m of src.matchAll(/^ {2}(?:const|let|var)\s+\w+\s*=\s*ctx\.(\w+)\s*;/gm)) {
-    if (partSet.has(m[1])) out.push(`${rel}: takes ctx.${m[1]} at creation, before it is assigned`);
-  }
+    const read = code.replace(/^ {2}ctx\.\w+\s*=(?!=)/, "");
+    if (/=>|\bfunction\b/.test(read)) return;
+    for (const m of read.matchAll(/\bctx\??\.(\w+)/g)) flag(m[1]);
+  });
   return out;
 }
