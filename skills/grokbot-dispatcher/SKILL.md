@@ -102,7 +102,7 @@ The user typing in a thread pauses it silently (`threads`, `read` show `takeover
 ## Usage limits and compacting
 
 - A thread that stops on the account's usage limit resumes at the reset on its own (**auto-resume**, on by default). Don't schedule its restart (no routines). `auto-resume --bot <agent id> --thread <id> --off` opts a thread out; without `--off` it is back on.
-- Graceful pause: 10% left on the 5-hour window, 2% weekly (`launch`/`send --pause-at` / `--pause-at-weekly <n|off>`, `pause-at --thread <id>`, `notify pause-at --percent <n>` / `--weekly <n>`): wraps up, compacts, resumes on reset. `--no-pause` (or `launch --force`) turns both off.
+- Graceful pause: 10% left on the 5-hour window, 1% weekly (`launch`/`send --pause-at` / `--pause-at-weekly <n|off>`, `pause-at --thread <id>`, `notify pause-at --percent <n>` / `--weekly <n>`): wraps up, compacts, resumes on reset. `--no-pause` (or `launch --force`) turns both off.
 - `usage` (and a wake's `usage` block) shows percent left and resets; `pick --difficulty <1-5>` (or `pick --role review`) picks by weekly pace slack and load (no `--bot` needed). On `claude`, `auto-resume`, `usage` and `pick` fail with `unsupported-capability`.
 - `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns, e.g. before a long follow-up. It refuses while a run or an approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
 

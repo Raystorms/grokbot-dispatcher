@@ -20,7 +20,7 @@ describe("pause-at: a live thread's thresholds", () => {
   it("sets the 5-hour and weekly thresholds on the thread, shows them, and --reset gives it the defaults back", async () => {
     await withStore(async (calls) => {
       const shown = await cmd({});
-      assert.deepEqual(shown, { ok: true, threadId: "th_own", pauseThresholds: { session: 10, weekly: 2, from: { session: "default", weekly: "default" } } });
+      assert.deepEqual(shown, { ok: true, threadId: "th_own", pauseThresholds: { session: 10, weekly: 1, from: { session: "default", weekly: "default" } } });
       const set = await cmd({ percent: "15", weekly: "1" });
       assert.deepEqual([set.pauseAt, set.pauseAtWeekly, set.changed], [15, 1, true]);
       assert.deepEqual(set.pauseThresholds, { session: 15, weekly: 1, from: { session: "thread", weekly: "thread" } });
@@ -37,7 +37,7 @@ describe("pause-at: a live thread's thresholds", () => {
       assert.deepEqual(weeklyOff.pauseThresholds, { session: null, weekly: null, from: { session: "thread", weekly: "thread" } });
       const reset = await cmd({}, { reset: true });
       assert.equal(Object.hasOwn(reset, "pauseAt") || Object.hasOwn(reset, "pauseAtWeekly"), false);
-      assert.deepEqual(reset.pauseThresholds, { session: 10, weekly: 2, from: { session: "default", weekly: "default" } });
+      assert.deepEqual(reset.pauseThresholds, { session: 10, weekly: 1, from: { session: "default", weekly: "default" } });
       assert.equal(Object.hasOwn(getThread("th_own"), "pauseAt"), false, "the fields go");
       assert.deepEqual([(await cmd({ weekly: "3" }, { reset: true })).pauseAtWeekly, getThread("th_own").pauseAt], [3, undefined], "--reset, then the new one");
       assert.deepEqual(calls, [], "nothing is sent to the thread");
