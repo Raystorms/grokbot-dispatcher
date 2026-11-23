@@ -22,6 +22,8 @@ import {
   RESUME_EARLY_MESSAGE,
   RESUME_MARGIN_MS,
   RESUME_MESSAGE,
+  RESUME_OFF_MESSAGE,
+  BLOCKER_GONE_MS,
   resolvePauseThresholds,
   blockersKnown,
   pauseRecovered,
@@ -296,7 +298,8 @@ describe("low-usage pause: 5-hour and weekly thresholds", () => {
     // `pause-at --weekly off`: the weekly window holds it no more, read or not.
     assert.equal(blockersKnown(sessionOnly, weeklyPause, { session: 10, weekly: null }), true);
     assert.equal(pauseRecovered(sessionOnly, weeklyPause, { session: 10, weekly: null }), true);
-    assert.equal(pauseRecovered(claudeWindows(), weeklyPause, { session: 10, weekly: null }), true, "nothing read that is under a threshold");
+    assert.equal(pauseRecovered(claudeWindows(), weeklyPause, { session: 10, weekly: null }), false, "a read with no window says nothing of the 5-hour one, still on");
+    assert.equal(pauseRecovered({ at: T0, error: "timeout" }, weeklyPause, { session: 10, weekly: null }), false, "nor does a read that failed");
     assert.equal(pauseRecovered(claudeWindows(fiveHour(5)), weeklyPause, { session: 10, weekly: null }), false, "but a known window under its own still holds it");
     assert.equal(pauseRecovered({ at: T0, error: "timeout" }, weeklyPause, { session: null, weekly: null }), true, "no threshold on at all: nothing to wait for");
     // A pause kept before the split (no scope on its windows) is classified as the check would now.
@@ -748,7 +751,7 @@ describe("low-usage pause: the watcher", () => {
     await t.show(ended("run_2", "completed", endMs + 30_000));
     assert.equal(t.state.pauses.a.resetAt, WEEKLY_RESET);
     assert.deepEqual(t.state.pauses.a.windows.map((w) => w.id), ["seven_day", "five_hour"], "the deciding window first");
-    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt], ["weekly", 2], "a wake sent from now on names the window it waits for");
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.pauseAt, t.state.pauses.a.percentLeft], ["weekly", 2, 1], "a wake sent from now on names the window it waits for");
     assert.ok(t.logs.some((l) => l.event === "pause-rescheduled" && l.resetAt === WEEKLY_RESET));
     // The old 5-hour resume time passes: nothing is sent.
     t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
@@ -858,8 +861,64 @@ describe("low-usage pause: the watcher", () => {
     mine = { pauseAtWeekly: null };
     t.advance(PAUSE_CHECK_MS);
     await t.show(ended("run_2", "completed", endMs + 30_000));
-    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE]);
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_OFF_MESSAGE], "says the pause was turned off, not that usage recovered");
     assert.equal(t.state.pauses.a, undefined);
+  });
+
+  it("after the threshold that held it is turned off, still waits on a usage read that failed while another threshold is on", async () => {
+    let read = claudeWindows(fiveHour(60), sevenDay(1));
+    let mine = {};
+    const t = setup({ pauseAt: 10, own: () => mine, usageForWake: async () => read });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    mine = { pauseAtWeekly: null };
+    read = { at: new Date(START).toISOString(), error: "timeout" };
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "a failed read is no evidence the 5-hour window is fine");
+    read = claudeWindows(fiveHour(4));
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "nor a 5-hour window under its threshold");
+    // The 5-hour window under 10% took the pause over (its reset, sooner): once it is back, usage did recover.
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.resetAt], ["session", RESET]);
+    read = claudeWindows(fiveHour(40));
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_EARLY_MESSAGE]);
+  });
+
+  it("with no reset time known, takes a window that held the pause as gone once it has been missing from every read for a while", async () => {
+    let read = claudeWindows(fiveHour(60), sevenDay(1, null));
+    const t = setup({ pauseAt: 10, usageForWake: async () => read });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts[0].resumeAt, null);
+    read = claudeWindows(fiveHour(60));
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.ok(t.state.pauses.a.blockersMissingSince, "missing since this read");
+    // Back for a read: the clock starts again.
+    read = claudeWindows(fiveHour(60), sevenDay(1, null));
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.state.pauses.a.blockersMissingSince, undefined);
+    read = claudeWindows(fiveHour(60));
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    t.advance(BLOCKER_GONE_MS - PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "not yet");
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE]);
+    assert.equal(t.logs.filter((l) => l.event === "pause-blocker-gone").length, 1);
   });
 
   it("does not end a weekly pause early on a usage read that shows only the 5-hour window", async () => {
@@ -961,7 +1020,7 @@ describe("low-usage pause: the watcher", () => {
     await t.show(ended("run_2", "completed", START - 60_000));
     assert.deepEqual(texts(t.dispatched), [RESUME_EARLY_MESSAGE], "9% weekly is above the 2% weekly threshold: resumed now");
     assert.equal(t.state.pauses.a, undefined);
-    assert.deepEqual(t.logs.filter((l) => l.event === "pause-resumed").map((l) => l.early), [true]);
+    assert.deepEqual(t.logs.filter((l) => l.event === "pause-resumed").map((l) => l.reason), ["recovered"]);
   });
 
   it("keeps an older weekly pause waiting while the weekly window is still under the new threshold, and waits for a sooner 5-hour reset when only that one is still low", async () => {
@@ -999,6 +1058,8 @@ describe("low-usage pause: the watcher", () => {
     await sooner.show(ended("run_2", "completed", START - 60_000));
     assert.deepEqual(sooner.dispatched, []);
     assert.equal(sooner.state.pauses.a.resumeAt, new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString());
+    assert.deepEqual(sooner.state.pauses.a.windows.map((w) => [w.id, w.current]), [["five_hour", undefined], ["seven_day", false]], "the weekly window, above 2% now, is no longer low");
+    assert.deepEqual([sooner.state.pauses.a.pauseWindow, sooner.state.pauses.a.percentLeft], ["session", 5]);
     sooner.advance(Date.parse(RESET) + RESUME_MARGIN_MS - sooner.now());
     await sooner.show(ended("run_2", "completed", START - 60_000));
     assert.deepEqual(texts(sooner.dispatched), [RESUME_MESSAGE], "resumed at the 5-hour reset");

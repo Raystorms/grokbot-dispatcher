@@ -74,6 +74,7 @@ describe("send --pause-at / --pause-at-weekly", () => {
       assert.deepEqual([out.pauseAt, out.pauseAtWeekly], [8, null]);
       assert.deepEqual(out.pauseThresholds, { session: 8, weekly: null, from: { session: "thread", weekly: "thread" } });
       assert.deepEqual(own("th_own"), [8, null]);
+      assert.equal(Object.hasOwn(out, "pauseChanged"), false);
       assert.deepEqual(calls, [["send", "th_own"]]);
       // A send without them leaves them, and says nothing of them.
       const plain = await send({ values: { bot: BOT_ID, thread: "th_own", prompt: "More." }, flags: {}, lists: {} });
@@ -103,6 +104,11 @@ describe("send --pause-at / --pause-at-weekly", () => {
       assert.deepEqual([replay.replayed, replay.pauseAtWeekly], [true, 4]);
       assert.equal(getThread("th_own").pauseAtWeekly, 4);
       assert.equal(calls.filter((c) => c[0] === "send").length, 1, "sent once");
+      // The key's saved output never carries thresholds: a replay without the flags shows none (they may have changed since).
+      await send({ values: { bot: BOT_ID, thread: "th_own", prompt: "Three.", key: "k2", "pause-at": "9" }, flags: {}, lists: {} });
+      const bare = await send({ values: { bot: BOT_ID, thread: "th_own", prompt: "Three.", key: "k2" }, flags: {}, lists: {} });
+      assert.equal(bare.replayed, true);
+      assert.equal(Object.hasOwn(bare, "pauseThresholds") || Object.hasOwn(bare, "pauseAt"), false);
     });
   });
 });
