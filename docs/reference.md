@@ -1470,7 +1470,7 @@ grokbot-dispatcher pick --difficulty 2 --min-session 25
 
 ## Source layout
 
-Where the code lives, for anyone changing it. The rules it is held to are in [standards.md](standards.md). A moved module leaves nothing behind at its old path (`test/backends.test.js` checks), so look for a module by the paths below.
+Where the code lives, for anyone changing it. The rules it is held to are in [standards.md](standards.md). A moved module leaves nothing behind at its old path (`test/backends.test.js` checks), so look for a module by the paths below. Which folder may import which, and the size baseline, are held by `test/structure.test.js` ([standards.md](standards.md#code-and-modules)).
 
 | Path | What it holds |
 |------|---------------|

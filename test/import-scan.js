@@ -42,10 +42,29 @@ const STATIC_LOAD = /(?:\b(?:import|export)\b[^"'`;()]*?\bfrom\s*|\bimport\s*)([
  * `import("x")` ones out: what the module loads before any of its code runs.
  */
 export function loadsIn(src, rel, { dynamic = true } = {}) {
-  return [...withoutComments(src).matchAll(dynamic ? ANY_LOAD : STATIC_LOAD)]
-    .map((m) => m[2])
+  return specifiersIn(src, { dynamic })
     .filter((spec) => spec.startsWith("."))
     .map((spec) => path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
+}
+
+/** Every specifier a module loads, as written (relative paths, packages and node: builtins alike), outside comments. */
+export function specifiersIn(src, { dynamic = true } = {}) {
+  return [...withoutComments(src).matchAll(dynamic ? ANY_LOAD : STATIC_LOAD)].map((m) => m[2]);
+}
+
+/**
+ * `import { a, b as c } from "x"` -> [{ from, names }] (names as exported, `from` resolved against the folder `rel`
+ * is in), plus what the module takes from an `import("x")` (dynamicImportsIn: `const { a } = await import("x")`,
+ * `(await import("x")).a`).
+ */
+export function importsIn(src, rel) {
+  return [
+    ...[...src.matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?"([^"]+)"/g)].map((m) => ({
+      from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2])),
+      names: (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean),
+    })),
+    ...dynamicImportsIn(src, rel),
+  ];
 }
 
 /**

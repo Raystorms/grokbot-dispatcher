@@ -26,7 +26,7 @@ import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
-import { dynamicImportsIn, loadsIn } from "./import-scan.js";
+import { dynamicImportsIn, importsIn, loadsIn } from "./import-scan.js";
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
@@ -426,17 +426,8 @@ describe("the t3 backend through the contract (fake T3)", () => {
 describe("commands and the watcher reach T3 only through the contract", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const read = (rel) => readFileSync(path.join(root, rel), "utf8");
-  /**
-   * `import { a, b as c } from "x"` -> [{ from, names }] (names as exported), and what the module takes from an
-   * `import("x")` (dynamicImportsIn: `const { a } = await import("x")`, `(await import("x")).a`).
-   */
-  const importsOf = (rel) => [
-    ...[...read(rel).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?"([^"]+)"/g)].map((m) => ({
-      from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2])),
-      names: (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean),
-    })),
-    ...dynamicImportsIn(read(rel), rel),
-  ];
+  /** What `rel` imports and the names it takes (importsIn in test/import-scan.js). */
+  const importsOf = (rel) => importsIn(read(rel), rel);
 
   it("sees the names a module takes from a module it loads when it runs", () => {
     const src = [
