@@ -132,6 +132,22 @@ describe("T3: context.of from the thread projection", () => {
     assert.equal(contextOfProjection(projection({ turns })).tokens, 260_000);
   });
 
+  it("takes what a compaction left, the compaction's own call included, from the thread's items", () => {
+    // The /compact run's own provider turn read the whole old context; the compaction item (in turnItems) ends after
+    // that turn started and says what it left.
+    const turns = [{ id: "t1", providerThreadId: "pt_1", ordinal: 1, startedAt: minutesAgo(121), completedAt: minutesAgo(120), tokenUsage: { usedTokens: 260_000, updatedAt: minutesAgo(120) } }];
+    const p = projection({ turns, contextUsage: { usedTokens: 260_000 } });
+    p.projection.turnItems = [{ type: "compaction", status: "completed", completedAt: minutesAgo(120), afterTokenCount: 30_000 }];
+    assert.deepEqual([contextOfProjection(p).tokens, contextOfProjection(p).tokensFrom], [30_000, "estimate"]);
+    delete p.projection.turnItems[0].afterTokenCount;
+    assert.equal(contextOfProjection(p).tokens, null);
+  });
+
+  it("redacts the first prompt and last reply it hands over", () => {
+    const items = [{ position: 1, item: { type: "user_message", text: "use token 0123456789abcdef0123456789abcdef" } }];
+    assert.ok(!contextOfProjection(projection({ items })).firstPrompt.includes("0123456789abcdef0123456789abcdef"));
+  });
+
   it("counts a running run as warm, and knows nothing of a thread with no usage", () => {
     assert.equal(contextOfProjection(projection({ runStatus: "running", contextUsage: { usedTokens: 300_000 } })).active, true);
     assert.equal(contextOfProjection(projection({ runStatus: "queued", contextUsage: { usedTokens: 300_000 } })).active, true);
@@ -183,6 +199,7 @@ describe("Claude Code: a transcript longer than the tail read", () => {
       writeFileSync(file, text);
       const out = readTranscriptContext({ sessionId: "s", file, tailMax: 4000 });
       assert.deepEqual([out.firstPrompt, out.lastReply, out.tokens], ["The real task", "Done.", 230_002]);
+
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
