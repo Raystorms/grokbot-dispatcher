@@ -113,17 +113,48 @@ describe("pick: which accounts a provider's candidate reaches", () => {
   });
 
   it("copies a candidate onto another account only when that account offers the model, as its usage lists it", () => {
-    const work = claude("claude-work", 80, 90, { models: ["claude-sonnet-5-5", "sonnet"] });
-    const picked = pick({ difficulty: 5, accounts: [claude("claudeAgent", 80, 50), work] });
+    const opus = ["claude-opus-5-5", "opus"];
+    const sonnet = ["claude-sonnet-5-5", "sonnet"];
+    const main = claude("claudeAgent", 80, 50, { models: [opus, sonnet] });
+    const work = claude("claude-work", 80, 90, { models: [sonnet] });
+    const picked = pick({ difficulty: 5, accounts: [main, work] });
     assert.equal(picked.instance, "claudeAgent");
     assert.ok(picked.dropped.some((d) => d.instance === "claude-work" && d.model === "opus" && d.reason === "model not offered on this account"));
-    assert.equal(pick({ difficulty: 1, accounts: [claude("claudeAgent", 80, 50), work] }).instance, "claude-work", "it does offer sonnet");
+    assert.equal(pick({ difficulty: 1, accounts: [main, work] }).instance, "claude-work", "it does offer sonnet");
+    // A name the source account's list doesn't resolve either says nothing: the copy is kept.
+    const bare = claude("claudeAgent", 80, 50, { models: [["claude-opus-5-5"]] });
+    const workBare = claude("claude-work", 80, 90, { models: [["claude-opus-5-5"]] });
+    assert.equal(pick({ difficulty: 5, accounts: [bare, workBare] }).instance, "claude-work");
   });
 
-  it("T3's usage lists each instance's models by slug and alias", () => {
-    const summary = summarizeProvider({ driver: "claudeAgent", models: [{ slug: "claude-opus-5-5", aliases: ["Opus"] }, { slug: "claude-fable-5", aliases: null }] }, "claudeAgent");
-    assert.deepEqual(summary.models, ["claude-opus-5-5", "opus", "claude-fable-5"]);
+  it("T3's usage lists each instance's models as id groups: id, slug and aliases", () => {
+    const summary = summarizeProvider({ driver: "claudeAgent", models: [{ slug: "claude-opus-5-5", aliases: ["Opus"] }, { id: "claude-fable-5", aliases: null }] }, "claudeAgent");
+    assert.deepEqual(summary.models, [["claude-opus-5-5", "opus"], ["claude-fable-5"]]);
     assert.equal(summarizeProvider({ driver: "codex", models: [] }, "codex").models, undefined);
+  });
+
+  it("a list naming two accounts of one provider is taken as written: nothing copied between them", () => {
+    const settings = {
+      pick: {
+        roles: {
+          review: [
+            { instance: "claudeAgent", model: "opus", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" },
+            { instance: "claude-work", model: "sonnet", effort: "low", sessionWindowId: "w5", weeklyWindowId: "w7" },
+          ],
+        },
+      },
+    };
+    const accounts = [claude("claudeAgent", 80, 50), account("claude-work", "claudeAgent", [win("w5", 80, soon), win("w7", 90, halfWeek)])];
+    const { explain } = pick({ role: "review", accounts, settings, explain: true });
+    assert.deepEqual(explain.candidates.map((c) => `${c.instance}/${c.model}`), ["claudeAgent/opus", "claude-work/sonnet"]);
+  });
+
+  it("an account whose auth check failed (error) is a coding pick's last resort, not dropped; a review still skips it", () => {
+    const probeFailed = claude("claudeAgent", 80, 50, { authStatus: "error" });
+    const coding = pick({ difficulty: 5, accounts: [probeFailed] });
+    assert.deepEqual([coding.instance, coding.fallback], ["claudeAgent", true]);
+    assert.match(coding.reason, /auth check failed/);
+    assert.equal(pick({ role: "review", accounts: [probeFailed] }).selfReview, true);
   });
 
   it("an explicit accountsComplete is taken as given, even with no accounts", () => {
@@ -147,6 +178,15 @@ describe("pick: blocked models", () => {
     // A review falls back to the thread's own review rather than a blocked model.
     const review = pick({ role: "review", accounts: [accounts[0]], settings: { pick: { blocked: ["opus"] } } });
     assert.equal(review.selfReview, true);
+  });
+
+  it("blocks a model by any id the account knows it by", () => {
+    const main = claude("claudeAgent", 80, 90, { models: [["claude-opus-5-5", "opus"]] });
+    const ag = account("antigravity", "antigravity", [win("gemini-5h", 50, soon), win("gemini-weekly", 30, halfWeek)]);
+    const settings = { pick: { blocked: [{ model: "claude-opus-5-5", provider: "claudeAgent" }] } };
+    const blocked = pick({ difficulty: 5, accounts: [main, claude("claude-work", 80, 90), ag], settings });
+    assert.equal(blocked.instance, "antigravity", "opus is blocked on both Claude accounts, the copy by its source's ids");
+    assert.equal(blocked.dropped.filter((d) => d.model === "opus" && /blocked/.test(d.reason)).length, 2);
   });
 
   it("an entry can block a model on one provider or one account only", () => {
