@@ -105,14 +105,26 @@ describe("T3: context.of from the thread projection", () => {
   it("estimates the size from the last turn's token usage when T3 reports none", () => {
     const turns = [
       { id: "t1", providerThreadId: "pt_1", ordinal: 1, completedAt: minutesAgo(140), tokenUsage: { usedTokens: 90_000, updatedAt: minutesAgo(140) } },
-      { id: "t2", providerThreadId: "pt_1", ordinal: 2, completedAt: minutesAgo(130), tokenUsage: { usedTokens: 0, inputTokens: 10_000, cachedInputTokens: 200_000, outputTokens: 5_000, updatedAt: minutesAgo(129) } },
+      // T3 counts cached input inside inputTokens: never added twice.
+      { id: "t2", providerThreadId: "pt_1", ordinal: 2, completedAt: minutesAgo(130), tokenUsage: { usedTokens: 0, inputTokens: 120_000, cachedInputTokens: 110_000, outputTokens: 5_000, updatedAt: minutesAgo(129) } },
     ];
     const out = contextOfProjection(projection({ turns }));
-    assert.deepEqual([out.tokens, out.tokensFrom, out.lastActivityAt], [215_000, "estimate", minutesAgo(129)]);
+    assert.deepEqual([out.tokens, out.tokensFrom, out.lastActivityAt], [125_000, "estimate", minutesAgo(129)]);
+  });
+
+  it("knows no size from a turn a compaction came after", () => {
+    const turns = [{ id: "t1", providerThreadId: "pt_1", ordinal: 1, completedAt: minutesAgo(140), tokenUsage: { usedTokens: 260_000, updatedAt: minutesAgo(140) } }];
+    const items = [
+      { position: 1, item: { type: "user_message", text: "Fix it" } },
+      { position: 2, item: { type: "compaction", status: "completed", completedAt: minutesAgo(120) } },
+    ];
+    assert.equal(contextOfProjection(projection({ turns, items })).tokens, null);
+    assert.equal(contextOfProjection(projection({ turns })).tokens, 260_000);
   });
 
   it("counts a running run as warm, and knows nothing of a thread with no usage", () => {
     assert.equal(contextOfProjection(projection({ runStatus: "running", contextUsage: { usedTokens: 300_000 } })).active, true);
+    assert.equal(contextOfProjection(projection({ runStatus: "queued", contextUsage: { usedTokens: 300_000 } })).active, true);
     assert.deepEqual([contextOfProjection(projection()).tokens, contextOfProjection(projection()).tokensFrom], [null, null]);
   });
 });
@@ -139,6 +151,31 @@ describe("Claude Code: context.of from the transcript", () => {
       { ...user("u2", "s1", minutesAgo(150), "Summary of the conversation so far"), isCompactSummary: true },
     ];
     assert.equal(transcriptContext(records).tokens, null);
+  });
+});
+
+describe("Claude Code: a transcript longer than the tail read", () => {
+  it("takes the first prompt from the file's start", async () => {
+    const { readTranscriptContext } = await import("../lib/backend/claude/transcript.js");
+    const dir = mkdtempSync(path.join(os.tmpdir(), "gd-transcript-"));
+    try {
+      const file = path.join(dir, "s.jsonl");
+      const line = (r) => `${JSON.stringify(r)}
+`;
+      let text = line({ type: "user", uuid: "u0", parentUuid: null, timestamp: minutesAgo(300), message: { content: "The real task" } });
+      let parent = "u0";
+      for (let i = 1; i <= 40; i++) {
+        text += line({ type: "assistant", uuid: `a${i}`, parentUuid: parent, timestamp: minutesAgo(300 - i), message: { content: [{ type: "text", text: "x".repeat(200) }], usage: { input_tokens: 1, cache_read_input_tokens: 230_000, output_tokens: 1 } } });
+        text += line({ type: "user", uuid: `u${i}`, parentUuid: `a${i}`, timestamp: minutesAgo(300 - i), message: { content: `Carry on ${i}` } });
+        parent = `u${i}`;
+      }
+      text += line({ type: "assistant", uuid: "last", parentUuid: parent, timestamp: minutesAgo(200), message: { content: [{ type: "text", text: "Done." }], usage: { input_tokens: 1, cache_read_input_tokens: 230_000, output_tokens: 1 } } });
+      writeFileSync(file, text);
+      const out = readTranscriptContext({ sessionId: "s", file, tailMax: 4000 });
+      assert.deepEqual([out.firstPrompt, out.lastReply, out.tokens], ["The real task", "Done.", 230_002]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -173,6 +210,7 @@ function fakeBackend(state) {
       of: async (_s, threadId) => {
         calls.push(["context", threadId]);
         if (state.contextError) throw new Error("unreachable");
+        if (state.contextHangs) return new Promise(() => {});
         return state.context;
       },
     },
@@ -202,6 +240,7 @@ async function inHome(context, fn, { config } = {}) {
       setBotName(BOT_ID, "CoreBot");
       if (config) writeFileSync(notifyConfigPath(), JSON.stringify(config));
       upsertThread({ bot: BOT_ID, threadId: "th_1", backend: "contexty", title: "CoreBot · Fix", branch: "fix/login", prUrls: ["https://github.com/example/app/pull/7"], createdAt: new Date().toISOString() });
+      upsertThread({ bot: "GuideBot", threadId: "th_2", backend: "contexty", title: "GuideBot · Other", branch: "other", createdAt: new Date().toISOString() });
       return await fn(fake, state);
     });
   } finally {
@@ -211,7 +250,7 @@ async function inHome(context, fn, { config } = {}) {
 }
 
 const cold = () => ({ provider: "claude", active: false, lastActivityAt: new Date(Date.now() - 2 * 3600_000).toISOString(), tokens: 260_000, tokensFrom: "reported", firstPrompt: "Fix the login bug", lastReply: "Pushed the fix." });
-const sendTo = (flags = {}, values = {}) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Carry on", ...values }, flags, lists: {} });
+const sendTo = (flags = {}, values = {}, deps = {}) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Carry on", ...values }, flags, lists: {} }, "send", deps);
 
 describe("send into a cold, large thread", () => {
   it("refuses with context-cold-large, sends nothing, and writes the handoff for next", () =>
@@ -263,5 +302,33 @@ describe("send into a cold, large thread", () => {
       const out = await sendTo({ "force-context": true }, { key: "ctx-1" });
       assert.equal(out.landed, "started");
       assert.equal(out.replayed, undefined);
+    }));
+
+  it("gives no next for another bot's thread, which next can't replace", () =>
+    inHome(cold(), async (fake) => {
+      const err = await sendTo({ "any-thread": true }, { thread: "th_2" }).then(
+        () => assert.fail("sent"),
+        (e) => e,
+      );
+      assert.equal(err.code, "context-cold-large");
+      assert.equal(failureFields(err).next, undefined);
+      assert.match(err.message, /isn't this bot's thread/);
+      assert.ok(failureFields(err).handoff.file);
+      assert.deepEqual(fake.calls.map((c) => c[0]), ["context"]);
+    }));
+
+  it("refuses a thread the user has taken over as such first, with --key too", () =>
+    inHome(cold(), async (fake) => {
+      const { updateTakeover } = await import("../lib/state/takeover-store.js");
+      updateTakeover("th_1", () => ({ bot: BOT_ID, state: "taken-over", since: new Date().toISOString(), at: new Date().toISOString() }));
+      await assert.rejects(sendTo({}, { key: "ctx-2" }), (e) => e.code === "session-taken-over");
+      assert.deepEqual(fake.calls.filter((c) => c[0] === "context"), []);
+    }));
+
+  it("lets the send go on when the reading takes too long", () =>
+    inHome(cold(), async (_fake, state) => {
+      state.contextHangs = true;
+      const out = await sendTo({}, {}, { contextGuard: { timeoutMs: 50 } });
+      assert.equal(out.landed, "started");
     }));
 });
