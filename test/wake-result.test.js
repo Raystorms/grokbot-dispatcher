@@ -7,13 +7,11 @@ import { formatLogLine } from "../lib/watcher/logger.js";
 import { withTimeout } from "../lib/timeouts.js";
 import {
   buildWakeResult,
-  cutText,
   headCommit,
   pullRequestUrls,
   RESULT_PR_MAX,
-  RESULT_TEXT_MAX,
-  RESULT_TEXT_MAX_BYTES,
 } from "../lib/wake/result.js";
+import { cutText, RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
 import { T_DONE, at, MIN, RUN, flush, shell, projection, setup, BS, timed } from "./wake-helpers.js";
 
 describe("watcher: result block in the wake", () => {

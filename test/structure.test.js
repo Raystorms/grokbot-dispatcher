@@ -152,7 +152,7 @@ const FILE_CEILINGS = {
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 745,
   "lib/usage/pause/controller.js": 556,
-  "lib/usage/pick.js": 513,
+  "lib/usage/pick.js": 505,
   "lib/watcher/core/delivery.js": 1098,
   "lib/watcher/core/finals.js": 436,
   "lib/watcher/core/groups.js": 562,

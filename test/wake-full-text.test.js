@@ -13,9 +13,8 @@ import {
   OPTION_MAX,
   QUESTION_MAX,
   questionBlock,
-  RESULT_TEXT_MAX,
-  RESULT_TEXT_MAX_BYTES,
 } from "../lib/wake/result.js";
+import { RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
 import { toWake } from "../lib/wake/format.js";
 import { READ_REASONS } from "../lib/wake/hints.js";
 import { claimHookEvents, HOOK_EVENT_MAX_BYTES, HOOK_MESSAGE_MAX, writeHookEvent } from "../lib/sessions/hook-events.js";
