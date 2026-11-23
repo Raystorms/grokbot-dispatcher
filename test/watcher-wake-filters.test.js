@@ -43,10 +43,11 @@ const running = (n, startSec, o = {}) => shell({ status: "running", latestRunId:
 const completed = (n, startSec, endSec, o = {}) => shell({ latestRunId: run(n, o.id), latestRunStartedAt: at(startSec), latestRunCompletedAt: at(endSec), ...o });
 const queued = (n, o = {}) => shell({ status: "queued", latestRunId: run(n, o.id), latestRunStartedAt: null, latestRunCompletedAt: null, ...o });
 
-/** A turn's items: a message, then (`early`) a step with nothing after it. */
+/** A turn's items: a message, then (`early`) a step with nothing after it; T3 ends every turn with a `checkpoint` item. */
 const turn = (n, { early = false, id = THREAD_ID } = {}) => [
   { position: n * 10, item: { id: `m${n}`, type: "assistant_message", runId: run(n, id), text: early ? "Let me fetch the docs." : `Run ${n} done.` } },
   ...(early ? [{ position: n * 10 + 1, item: { id: `c${n}`, type: "command_execution", runId: run(n, id), command: "curl https://example.com/docs" } }] : []),
+  { position: n * 10 + 2, item: { id: `k${n}`, type: "checkpoint", runId: run(n, id) } },
 ];
 
 /**
@@ -191,6 +192,10 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     const p = (items) => ({ visibleTurnItems: items });
     assert.equal(endedMidStep(p(turn(1, { early: true })), run(1)), true);
     assert.equal(endedMidStep(p(turn(1)), run(1)), false);
+    // The fixture ends every turn with T3's checkpoint item, which is no step: message → checkpoint is a finished turn,
+    // step → checkpoint is still mid-step.
+    assert.equal(turn(1).at(-1).item.type, "checkpoint");
+    assert.equal(turn(1, { early: true }).at(-1).item.type, "checkpoint");
     // An empty message after the step says nothing; thinking doesn't count either.
     const empty = [...turn(1, { early: true }), { item: { type: "reasoning", runId: run(1), text: "hmm" } }, { item: { type: "assistant_message", runId: run(1), text: "  " } }];
     assert.equal(endedMidStep(p(empty), run(1)), true);
