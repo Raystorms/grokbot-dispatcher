@@ -593,3 +593,59 @@ export function earlyPartReads(rel, src, parts) {
   }
   return out;
 }
+
+/** The repo's top-level folders a doc may name a path under. */
+const DOC_ROOTS = /^(?:bin|config|docs|lib|scripts|skills|test)\//;
+
+/** Whether `src` exports `name`: `export const|let|var|function|async function|class name`, or `export { name }`. */
+export const exportsName = (src, name) =>
+  new RegExp(String.raw`\bexport\s+(?:async\s+)?(?:const|let|var|function\*?|class)\s+${name}\b`).test(src) ||
+  [...src.matchAll(/\bexport\s*\{([^}]*)\}/g)].some((m) => m[1].split(",").some((part) => part.trim().split(/\s+as\s+/).pop() === name));
+
+/**
+ * What a doc names that the tree has to back. Every backtick span that is a repo path (under bin, config, docs, lib,
+ * scripts, skills or test; a span with a placeholder such as `<name>` or `*` is a pattern, left alone) must exist,
+ * and `path#Name` must name something that file exports. A span with ` (planned)` straight after its closing
+ * backtick is the opposite: the path must not exist yet, and a `path#Name` must not be exported yet, so the PR that
+ * adds it has to take the mark off. A bare registry name in capitals marked the same way (`GATES` (planned)) must
+ * be exported nowhere. `exists(rel)` and `readSource(rel)` read the tree (`readSource` returns null for a missing or
+ * non-code file); `allSources` is every code file's text.
+ */
+export function docNamesProblems(doc, { exists, readSource, allSources }) {
+  const out = [];
+  for (const m of doc.matchAll(/`([^`\n]+)`( \(planned\))?/g)) {
+    const [, span, mark] = m;
+    const planned = Boolean(mark);
+    if (/^[A-Z][A-Z0-9_]+$/.test(span)) {
+      if (planned && allSources.some((src) => exportsName(src, span))) out.push(`${span}: marked planned, but it is exported now; take the mark off`);
+      continue;
+    }
+    const [rel, name] = span.split("#");
+    if (!DOC_ROOTS.test(rel) || /[<>*\s]/.test(rel) || (name !== undefined && !/^\w+$/.test(name))) continue;
+    if (!planned) {
+      if (!exists(rel)) out.push(`${span}: named, but not in the tree (mark it (planned) if a later PR adds it)`);
+      else if (name !== undefined) {
+        const src = readSource(rel);
+        if (src === null || !exportsName(src, name)) out.push(`${span}: ${rel} does not export ${name}`);
+      }
+    } else if (exists(rel) && (name === undefined || (readSource(rel) !== null && exportsName(readSource(rel), name)))) {
+      out.push(`${span}: marked planned, but it is in the tree now; take the mark off`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The layer table in a doc's "The layers" section against the code's: the names in the first column, in order (a row
+ * may hold several, comma-separated), must be exactly `names`.
+ */
+export function docLayerProblems(doc, names) {
+  const section = /^## The layers\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(doc)?.[1];
+  if (section === undefined) return ["no 'The layers' section"];
+  const listed = section
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !/^\|[\s|:-]+\|?\s*$/.test(line))
+    .slice(1)
+    .flatMap((line) => [...(line.split("|")[1] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  return listed.join(", ") === names.join(", ") ? [] : [`the layer table lists [${listed.join(", ")}], the test's layers are [${names.join(", ")}]`];
+}
