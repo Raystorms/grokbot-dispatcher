@@ -327,6 +327,12 @@ describe("launch --dry-run and multi-problem validation", () => {
       assert.equal(createDry.json.workspaceStrategy.type, "existing_worktree");
       assert.equal(createDry.json.group, "ship");
       assert.equal(createDry.json.keepOpen, true);
+      assert.deepEqual(
+        createDry.json.pauseThresholds,
+        { session: 10, weekly: 1, from: { session: "default", weekly: "default" } },
+        "the thresholds it would run with: 10% on the 5-hour window, 2% on the weekly one",
+      );
+      assert.equal("pauseAt" in createDry.json, false, "no thread threshold given");
 
       // Verify NOTHING was created or mutated
       assert.equal(git(h.repo, "worktree", "list"), wtBefore, "no worktree created");
@@ -343,11 +349,34 @@ describe("launch --dry-run and multi-problem validation", () => {
         "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5", "--effort", "high",
         "--title", "Continue", "--prompt", "Carry on.",
         "--worktree", "--worktree-path", h.wt, "--branch", "feature/existing",
+        "--pause-at", "15", "--pause-at-weekly", "off",
       ], h.env);
       assert.equal(existingDry.code, 0, existingDry.stdout);
       assert.equal(existingDry.json.ok, true);
+      assert.deepEqual([existingDry.json.pauseAt, existingDry.json.pauseAtWeekly], [15, null]);
+      assert.deepEqual(existingDry.json.pauseThresholds, { session: 15, weekly: null, from: { session: "thread", weekly: "thread" } });
       assert.equal(existingDry.json.worktree.action, "use-existing");
       assert.equal(existingDry.json.branch, "feature/existing");
+
+      // --no-pause, or a bare --force: both off, and the output says which turned them off.
+      const pauseDry = (extra) =>
+        cli([
+          "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+          "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+          "--title", "Unpaused", "--prompt", "Run on.", "--local", ...extra,
+        ], h.env);
+      const off = { session: null, weekly: null, from: { session: "thread", weekly: "thread" } };
+      for (const [extra, noPause] of [[["--no-pause"], "flag"], [["--force"], "force"]]) {
+        const dry = await pauseDry(extra);
+        assert.equal(dry.code, 0, dry.stdout);
+        assert.deepEqual([dry.json.pauseAt, dry.json.pauseAtWeekly, dry.json.noPause], [null, null, noPause], extra.join(" "));
+        assert.deepEqual(dry.json.pauseThresholds, off);
+      }
+      const forcedOwn = await pauseDry(["--force", "--pause-at-weekly", "1"]);
+      assert.deepEqual([forcedOwn.json.noPause, forcedOwn.json.pauseThresholds.session, forcedOwn.json.pauseThresholds.weekly], [undefined, 10, 1], "a threshold of its own keeps the pause");
+      const both = await pauseDry(["--no-pause", "--pause-at", "5"]);
+      assert.equal(both.code, 1);
+      assert.match(both.json.problems.map((p) => p.error).join("\n"), /--no-pause turns off both pause thresholds/);
 
       // 3. --local --branch (clean local branch plan without switching or creating branch)
       const localDry = await cli([

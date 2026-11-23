@@ -74,6 +74,17 @@ describe("thread store: records", () => {
     assert.throws(() => upsertThread({ bot: BOT_ID }, deps), /threadId/);
   });
 
+  it("keeps a thread's own 5-hour and weekly pause thresholds (null = off) and hands both to the watcher", () => {
+    const deps = { dir: newDir() };
+    upsertThread({ bot: BOT_ID, threadId: THREAD_ID, title: "CoreBot · one", pauseAt: 15, pauseAtWeekly: null, createdAt: T0 }, deps);
+    const rec = getThread(THREAD_ID, deps);
+    assert.deepEqual([rec.pauseAt, rec.pauseAtWeekly], [15, null]);
+    const tracked = trackedThreads(deps).find((t) => t.threadId === THREAD_ID);
+    assert.deepEqual([tracked.pauseAt, tracked.pauseAtWeekly], [15, null]);
+    upsertThread({ bot: BOT_ID, threadId: OTHER_THREAD_ID, title: "CoreBot · two", pauseAt: 10, createdAt: T0 }, deps);
+    assert.equal(Object.hasOwn(trackedThreads(deps).find((t) => t.threadId === OTHER_THREAD_ID), "pauseAtWeekly"), false, "one launched before the split has none");
+  });
+
   it("patchThread sets fields of a stored thread only, and writes nothing when they already are so", () => {
     const deps = seeded();
     const before = readFileSync(threadStorePaths(deps.dir).active, "utf8");

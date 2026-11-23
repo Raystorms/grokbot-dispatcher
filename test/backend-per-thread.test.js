@@ -249,13 +249,19 @@ describe("commands use the thread's backend and record it", () => {
     await withHome(makeHome(), async () => {
       process.env.GROKBOT_DISPATCHER_BACKEND = "fake";
       setBotName(BOT_ID, "CoreBot");
-      const launched = await runLaunch({ values: { bot: BOT_ID, project: "p", instance: "inst", model: "m", title: "work", prompt: "go" }, flags: { local: true }, lists: {} });
+      const launched = await runLaunch({ values: { bot: BOT_ID, project: "p", instance: "inst", model: "m", title: "work", prompt: "go", "pause-at": "7" }, flags: { local: true }, lists: {} });
       assert.equal(launched.threadId, "fake_new");
       // The fork and settle are routed by the record, whatever backend is selected now.
       delete process.env.GROKBOT_DISPATCHER_BACKEND;
       const forked = await runFork({ values: { bot: BOT_ID, thread: "fake_new" }, flags: {}, positional: [] }, "fork");
       assert.equal(forked.threadId, "fake_fork");
       assert.deepEqual(botThreads(BOT_ID).map((r) => [r.threadId, r.backend]), [["fake_new", "fake"], ["fake_fork", "fake"]]);
+      // The fork keeps the source's own pause thresholds; with --no-pause it has none.
+      const forkPause = () => botThreads(BOT_ID).find((r) => r.threadId === "fake_fork");
+      assert.deepEqual([forkPause().pauseAt, Object.hasOwn(forkPause(), "pauseAtWeekly")], [7, false]);
+      const noPause = await runFork({ values: { bot: BOT_ID, thread: "fake_new" }, flags: { "no-pause": true }, positional: [] }, "fork");
+      assert.equal(noPause.noPause, true);
+      assert.deepEqual([forkPause().pauseAt, forkPause().pauseAtWeekly], [null, null]);
       const out = await runSettle({ values: { bot: BOT_ID, thread: "fake_fork" }, flags: {}, positional: [] }, "settle");
       assert.equal(out.ok, true);
       assert.deepEqual(settled, ["settle"]);

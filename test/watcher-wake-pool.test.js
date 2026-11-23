@@ -476,8 +476,8 @@ describe("wake pool", () => {
     }
   });
 
-  it("a held end of a thread settled meanwhile goes out by itself as its final wake, not pooled", async () => {
-    const s = setup();
+  it("with settledFinal send, a held end of a thread settled meanwhile goes out by itself as its final wake, not pooled", async () => {
+    const s = setup({ wake: { settleSeconds: 45, settledFinal: "send" } });
     await s.start(running("th_a"), running("th_b"), running("th_c"));
     await s.show(10, done("th_a", 1, 10));
     await s.show(30, done("th_b", 1, 30));
@@ -500,12 +500,12 @@ describe("wake pool", () => {
     assert.deepEqual(s.posts, []);
   });
 
-  it("a held end settled while the carrying wake reads its result is left out of that wake, and goes out as its final wake (Codex review)", async () => {
+  it("with settledFinal send, a held end settled while the carrying wake reads its result is left out of that wake, and goes out as its final wake (Codex review)", async () => {
     let s;
     const onFetch = async (threadId) => {
       if (threadId === "th_a" && s.clock.now >= Date.parse(at(76))) s.core.applyStreamValues([{ kind: "thread.updated", sequence: 999, thread: done("th_a", 1, 10, { settledAt: at(76) }) }]);
     };
-    s = setup({ onFetch });
+    s = setup({ onFetch, wake: { settleSeconds: 45, settledFinal: "send" } });
     await s.start(running("th_a"), running("th_b"), running("th_c"));
     await s.show(10, done("th_a", 1, 10));
     await s.show(30, done("th_b", 1, 30));

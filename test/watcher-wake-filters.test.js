@@ -1,0 +1,528 @@
+// The wake filters (lib/wake/policy.js, on under `act`): a completed held for background work settles again once the
+// work ends; a completed waits while a follow-up is queued behind it; a turn that ended mid-step is nudged once instead
+// of waking the bot; a thread the bot stopped wakes it no more; a settled thread's final wake is dropped unless the
+// bot's merge still reports; a wake group waits for its members' merges and folds them into its one wake. Each can be
+// turned off, giving the old behaviour, and every held, dropped or nudged wake is logged.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
+import { endedMidStep } from "../lib/wake/result.js";
+import { staleReason } from "../lib/watcher/core/stale.js";
+import { withHints } from "../lib/wake/hints.js";
+import { NUDGE_MESSAGE } from "../lib/wake/policy.js";
+import { THREAD_ID } from "./fixtures.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
+
+const T0 = "2026-10-23T09:00:00.000Z";
+const at = (sec) => new Date(Date.parse(T0) + sec * 1000).toISOString();
+const run = (n, id = THREAD_ID) => `run:${id}:ordinal:${n}`;
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
+
+const shell = (o = {}) => ({
+  id: THREAD_ID,
+  projectId: "proj_1",
+  title: "T",
+  status: "completed",
+  latestRunId: run(1),
+  activeRunId: null,
+  latestRunRequestedAt: at(0),
+  latestRunStartedAt: at(0),
+  latestRunCompletedAt: at(60),
+  pendingRuntimeRequest: null,
+  pendingBackgroundTasks: [],
+  ...o,
+});
+const running = (n, startSec, o = {}) => shell({ status: "running", latestRunId: run(n, o.id), activeRunId: run(n, o.id), latestRunStartedAt: at(startSec), latestRunCompletedAt: null, ...o });
+const completed = (n, startSec, endSec, o = {}) => shell({ latestRunId: run(n, o.id), latestRunStartedAt: at(startSec), latestRunCompletedAt: at(endSec), ...o });
+const queued = (n, o = {}) => shell({ status: "queued", latestRunId: run(n, o.id), latestRunStartedAt: null, latestRunCompletedAt: null, ...o });
+
+/** A turn's items: a message, then (`early`) a step with nothing after it. */
+const turn = (n, { early = false, id = THREAD_ID } = {}) => [
+  { position: n * 10, item: { id: `m${n}`, type: "assistant_message", runId: run(n, id), text: early ? "Let me fetch the docs." : `Run ${n} done.` } },
+  ...(early ? [{ position: n * 10 + 1, item: { id: `c${n}`, type: "command_execution", runId: run(n, id), command: "curl https://example.com/docs" } }] : []),
+];
+
+/**
+ * Core with fakes on a fake clock (the `act` policy unless `wake` says otherwise). `items`: the turn items the result
+ * read sees; `sends`: what the core sent into threads (nudges); `mergeWake`: a stand-in for merge-watch's bridge.
+ */
+function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, stallMs } = {}) {
+  const clock = { now: Date.parse(T0) };
+  const posts = [];
+  const logs = [];
+  const timers = [];
+  const sends = [];
+  const sentIds = [];
+  const env = { items: [] };
+  const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
+  const tracked = trackedIn ?? [{ bot: "CoreBot", threadId: THREAD_ID }];
+  let ids = 0;
+  const core = createWatcherCore({
+    pendingWork,
+    state,
+    persist: () => {},
+    readTracked: () => tracked,
+    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, wake: { CoreBot: wake } }),
+    post: async (_e, payload) => {
+      posts.push(payload);
+      return { ok: true, status: 200, attempts: 1 };
+    },
+    log: (event, fields) => logs.push({ event, ...fields }),
+    now: () => clock.now,
+    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
+    ...(stallMs ? { stallMs } : {}),
+    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: env.items }),
+    messageIds: () => ({ commandId: `cmd_${++ids}`, messageId: `msg_${ids}` }),
+    recordSent: (bot, threadId, messageId) => sentIds.push({ bot, threadId, messageId }),
+    sendMessage: async (threadId, message) => {
+      if (sendFails) throw new Error("T3 is unreachable");
+      sends.push({ threadId, ...message });
+      return true;
+    },
+    ...(mergeWake ? { mergeWake } : {}),
+  });
+  let seq = 1;
+  const show = async (sec, ...threads) => {
+    clock.now = Date.parse(at(sec));
+    if (threads.length) core.applyStreamValues(threads.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
+    for (let i = 0; i < 3; i++) {
+      for (const t of timers.splice(0)) {
+        if (t.due <= clock.now) t.fn();
+        else timers.push(t);
+      }
+      await core.evaluate();
+      await flush();
+    }
+  };
+  const start = async (...threads) => {
+    core.applyHttpSnapshot({ snapshotSequence: 1, threads });
+    await core.evaluate();
+    await flush();
+  };
+  return { core, posts, logs, env, state, sends, sentIds, tracked, show, start };
+}
+
+describe("wake filters: settle again after background work (settleAfterWork)", () => {
+  it("a completed whose delegated task just ended waits a settle window from then, so the turn the result starts folds it", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { pendingBackgroundTasks: [SUBAGENT] }));
+    assert.ok(s.logs.some((l) => l.event === "hold-pending-work"));
+    // The task ends; T3 shows the turn completed for a moment before the result starts the next one.
+    await s.show(300, completed(1, 0, 60));
+    assert.deepEqual(s.posts, [], "not sent the moment the hold lets go");
+    assert.ok(s.logs.some((l) => l.event === "hold-settle" && l.afterWork === true));
+    await s.show(310, running(2, 310));
+    await s.show(400, completed(2, 310, 400));
+    await s.show(446);
+    assert.deepEqual(
+      s.posts.map((p) => [p.status, p.result?.runId, p.foldedEnds?.map((e) => e.runId)]),
+      [["completed", run(2), [run(1)]]],
+      "one wake, for the turn that carried on",
+    );
+  });
+
+  it("goes out a settle window after the work ended when nothing carries on", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { pendingBackgroundTasks: [SUBAGENT] }));
+    await s.show(300, completed(1, 0, 60));
+    await s.show(340);
+    assert.deepEqual(s.posts, []);
+    await s.show(346);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId]), [["completed", run(1)]]);
+  });
+
+  it("off: the completed goes out as soon as the hold lets go, as before", async () => {
+    const s = setup({ wake: { settleAfterWork: false } });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { pendingBackgroundTasks: [SUBAGENT] }));
+    await s.show(300, completed(1, 0, 60));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId]), [["completed", run(1)]]);
+  });
+});
+
+describe("wake filters: hold while a follow-up is queued (holdWhileQueued)", () => {
+  it("a completed with a follow-up queued behind it waits for that run, which carries it in its own wake", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(70, queued(2));
+    await s.show(106, queued(2));
+    await s.show(300, queued(2));
+    assert.deepEqual(s.posts, [], "held past its settle window while the follow-up waits");
+    assert.ok(s.logs.some((l) => l.event === "hold-queued" && l.status === "completed"));
+    await s.show(310, running(2, 310));
+    await s.show(400, completed(2, 310, 400));
+    await s.show(446);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId, p.foldedEnds?.map((e) => e.runId)]), [["completed", run(2), [run(1)]]]);
+  });
+
+  it("a follow-up that never starts: the completed goes out a stall window after the end", async () => {
+    const s = setup({ stallMs: 10 * 60_000 });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(70, queued(2));
+    await s.show(600, queued(2));
+    assert.deepEqual(s.posts, []);
+    await s.show(661, queued(2));
+    assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId]), [["completed", run(1)]]);
+  });
+
+  it("a failed end never waits for a queued follow-up", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { status: "failed" }));
+    await s.show(70, queued(2));
+    await s.show(106, queued(2));
+    assert.deepEqual(s.posts.map((p) => p.status), ["failed"]);
+  });
+});
+
+describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
+  it("reads an early end from the turn's own items: a step with no message after it", () => {
+    const p = (items) => ({ visibleTurnItems: items });
+    assert.equal(endedMidStep(p(turn(1, { early: true })), run(1)), true);
+    assert.equal(endedMidStep(p(turn(1)), run(1)), false);
+    // An empty message after the step says nothing; thinking doesn't count either.
+    const empty = [...turn(1, { early: true }), { item: { type: "reasoning", runId: run(1), text: "hmm" } }, { item: { type: "assistant_message", runId: run(1), text: "  " } }];
+    assert.equal(endedMidStep(p(empty), run(1)), true);
+    // Another run's items, no items at all, or a compaction: no early end.
+    assert.equal(endedMidStep(p(turn(2, { early: true })), run(1)), false);
+    assert.equal(endedMidStep(p([]), run(1)), false);
+    assert.equal(endedMidStep(p([{ item: { type: "compaction", runId: run(1) } }]), run(1)), false);
+    assert.equal(endedMidStep(null, run(1)), false);
+  });
+
+  it("nudges the thread once instead of waking the bot; the turn that carries on wakes it, listing the nudged end", async () => {
+    const s = setup();
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.posts, [], "no wake for the cut-off turn");
+    assert.deepEqual(s.sends.map((m) => [m.threadId, m.text]), [[THREAD_ID, NUDGE_MESSAGE]]);
+    assert.deepEqual(s.sentIds.map((r) => [r.bot, r.messageId]), [["CoreBot", s.sends[0].messageId]], "recorded as the bot's before it went out");
+    assert.ok(s.logs.some((l) => l.event === "wake-nudged" && l.runId === run(1)));
+
+    s.env.items = [...turn(1, { early: true }), ...turn(2)];
+    await s.show(110, running(2, 110));
+    await s.show(200, completed(2, 110, 200));
+    await s.show(246);
+    assert.equal(s.posts.length, 1);
+    const [w] = s.posts;
+    assert.deepEqual([w.result.runId, w.earlyEnd], [run(2), undefined]);
+    assert.deepEqual(
+      w.foldedEnds.map(({ lastMessage, ...e }) => [e, lastMessage?.text]),
+      [[{ status: "completed", runId: run(1), at: at(60), nudged: true }, "Let me fetch the docs."]],
+    );
+    assert.equal(withHints(w).readNeeded, false, "the nudged end has nothing of its own to read");
+    assert.equal(s.sends.length, 1);
+  });
+
+  it("ending early again after the nudge wakes the bot, saying so", async () => {
+    const s = setup();
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    s.env.items = [...turn(1, { early: true }), ...turn(2, { early: true })];
+    await s.show(110, running(2, 110));
+    await s.show(200, completed(2, 110, 200));
+    await s.show(246);
+    assert.equal(s.sends.length, 1, "nudged once only");
+    assert.equal(s.posts.length, 1);
+    assert.deepEqual([s.posts[0].earlyEnd, s.posts[0].nudged?.runId], [true, run(1)]);
+    assert.match(withHints(s.posts[0]).next, /^ended-early-again:/);
+  });
+
+  it("a nudge that starts nothing: the turn still wakes the bot a stall window later", async () => {
+    const s = setup({ stallMs: 10 * 60_000 });
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.posts, []);
+    await s.show(720);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.unwoken]), [["stalled", true]]);
+  });
+
+  it("a nudge that can't be sent: the wake goes out with earlyEnd", async () => {
+    const s = setup({ sendFails: true });
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", true]]);
+    assert.ok(s.logs.some((l) => l.event === "nudge-failed" && !/T3 is unreachable.*key/i.test(l.error)));
+    assert.equal(s.sentIds.length, 1, "the nudge's id stays recorded: one that landed after all never reads as the user typing");
+  });
+
+  it("a nudge is kept in the state file, so a restarted watcher never nudges the thread twice", async () => {
+    const s = setup();
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.equal(s.sends.length, 1);
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-nudge-"));
+    const stateFile = path.join(dir, "notify-state.json");
+    writeNotifyState(s.state, { stateFile });
+    assert.deepEqual(readNotifyState({ stateFile }).state.nudges, s.state.nudges);
+  });
+
+  it("off: the bot is woken at once, with earlyEnd and a hint to continue the thread", async () => {
+    const s = setup({ wake: { nudgeEarlyEnd: false } });
+    s.env.items = turn(1, { early: true });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.sends, []);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", true]]);
+    assert.match(withHints(s.posts[0]).next, /^ended-early:/);
+  });
+
+  it("a nudge long past (its run's end told some other way) doesn't make a later early end count as again (review fix)", async () => {
+    const s = setup();
+    s.state.nudges = { [THREAD_ID]: { runId: run(1), at: at(0) } };
+    s.env.items = turn(5, { early: true });
+    await s.start(running(5, 500));
+    await s.show(560, completed(5, 500, 560));
+    await s.show(606);
+    assert.deepEqual(s.posts, [], "nudged, not woken as ended-early-again");
+    assert.equal(s.sends.length, 1);
+    assert.equal(s.state.nudges[THREAD_ID].runId, run(5));
+  });
+
+  it("a turn with its final message goes out as usual", async () => {
+    const s = setup();
+    s.env.items = turn(1);
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.sends, []);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+  });
+});
+
+describe("wake filters: a thread the bot stopped (dropAfterStop)", () => {
+  it("a stale reason for a finished turn's wake while the stop stands, nothing runs and nobody wrote since", () => {
+    const live = completed(2, 100, 200);
+    const mark = { stoppedAt: at(30) };
+    const item = (status, n = 2) => ({ key: `${status}:${run(n)}`, payload: { status, at: at(200) } });
+    assert.equal(staleReason(item("completed"), live, mark), null, "without the filter, a later run's end isn't stale");
+    assert.equal(staleReason(item("completed"), live, mark, { afterStop: true }), "stopped-thread");
+    assert.equal(staleReason(item("job-running"), live, mark, { afterStop: true }), "stopped-thread");
+    for (const status of ["failed", "interrupted", "stalled"]) assert.equal(staleReason(item(status), live, mark, { afterStop: true }), null, `a ${status} still wakes the bot`);
+    assert.equal(staleReason(item("completed"), { ...live, latestUserAuthoredMessageAt: at(90) }, mark, { afterStop: true }), null, "the user wrote after the stop: their run's end goes out");
+    assert.equal(staleReason({ key: "question-pending:req_1", payload: { status: "question-pending", at: at(200) } }, live, mark, { afterStop: true }), null);
+    assert.equal(staleReason(item("completed"), live, {}, { afterStop: true }), null, "no stop, nothing stale");
+    assert.equal(staleReason(item("completed"), running(3, 300), mark, { afterStop: true }), null, "a run still going: the stop may have failed");
+  });
+
+  it("a run that starts after the bot's stop (not the bot's: a send takes the stop off) wakes nobody; a question still does", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
+    await s.show(100, running(2, 100));
+    await s.show(200, completed(2, 100, 200));
+    await s.show(300);
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.logs.some((l) => l.event === "skip-stale-thread" && l.reason === "stopped-thread" && l.status === "completed"));
+    await s.show(400, running(3, 400, { status: "waiting", pendingRuntimeRequest: { id: "req_1", kind: "user_input", createdAt: at(400) } }));
+    assert.deepEqual(s.posts.map((p) => p.status), ["question-pending"]);
+  });
+
+  it("every check agrees: a stopped thread's held end is not carried in another thread's pooled wake (review fix)", () => {
+    const live = completed(2, 100, 200);
+    const item = { key: `completed:${run(2)}`, payload: { status: "completed", at: at(200) } };
+    assert.equal(staleReason(item, live, { stoppedAt: at(30), afterStop: true }), "stopped-thread", "from the mark, as every caller passes it");
+    assert.equal(staleReason(item, live, { stoppedAt: at(30), afterStop: true }, { afterStop: false }), null);
+  });
+
+  it("a drop on the stop stands once the bot sends into the thread, though the thread still shows that end (review fix)", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
+    await s.show(100, running(2, 100));
+    await s.show(200, completed(2, 100, 200));
+    await s.show(300);
+    assert.deepEqual(s.posts, []);
+    // The bot's send takes the mark off; T3 doesn't show the new run yet.
+    delete s.tracked[0].botStoppedAt;
+    s.tracked[0].reopenedAt = at(400);
+    await s.show(401);
+    await s.show(500);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.logs.some((l) => l.event === "stale-drop-undone"), false);
+  });
+
+  it("off, it holds from the watcher's first pass: the marks read this pass's config (review fix)", async () => {
+    const s = setup({ wake: { dropAfterStop: false } });
+    s.tracked[0].botStoppedAt = at(-300);
+    // An end folded for the thread's next wake, kept across the restart: the first pass must keep it too.
+    s.state.foldedEnds = { [THREAD_ID]: [{ key: `completed:${run(1)}`, runId: run(1), status: "completed", at: at(-200) }] };
+    await s.start(completed(2, -50, -10));
+    await s.show(60);
+    await s.show(120);
+    assert.deepEqual(s.posts.map((p) => p.foldedEnds?.map((e) => e.runId)), [[run(1)]]);
+  });
+
+  it("a drop on the stop stands when the mark goes long after the stop, reopen time or not (review fix)", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
+    await s.show(100, running(2, 100));
+    await s.show(200, completed(2, 100, 200));
+    await s.show(300);
+    // `unsettle` took the mark off, and the lane's move back to Active cleared `reopenedAt` too.
+    delete s.tracked[0].botStoppedAt;
+    await s.show(1000);
+    await s.show(1100);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.logs.some((l) => l.event === "stale-drop-undone"), false);
+  });
+
+  it("off: a later run's end goes out as before", async () => {
+    const s = setup({ wake: { dropAfterStop: false } });
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
+    await s.show(100, running(2, 100));
+    await s.show(200, completed(2, 100, 200));
+    await s.show(300);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.result?.runId]), [["completed", run(2)]]);
+  });
+});
+
+describe("wake filters: a settled thread's final wake (settledFinal)", () => {
+  const settledNow = (sec) => completed(1, 0, sec, { settledAt: at(sec) });
+
+  it("drop: a thread settled with its last end unheard gets no final wake, and is logged", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, settledNow(60));
+    await s.show(200);
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.logs.some((l) => l.event === "skip-settled-final" && l.status === "completed"));
+  });
+
+  it("drop, but an end it carries failed: the final wake goes out with it (review fix)", async () => {
+    const s = setup({ wake: { settleSeconds: 120 } });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { status: "failed" }));
+    await s.show(70, running(2, 70));
+    await s.show(100, completed(2, 70, 100, { settledAt: at(100) }));
+    await s.show(300);
+    const final = s.posts.find((p) => p.final);
+    assert.ok(final, "the final wake went out");
+    assert.ok(final.foldedEnds?.some((e) => e.status === "failed"));
+  });
+
+  it("drop, but the last turn failed: its final wake still goes out", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { status: "failed", settledAt: at(60) }));
+    await s.show(200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["failed", true]]);
+  });
+
+  it("drop, but a merge the bot queued still to report: the final wake goes out", async () => {
+    const mergeWake = { defers: () => null, pendingFor: () => true, claimForThread: () => null, prune() {} };
+    const s = setup({ mergeWake });
+    await s.start(running(1, 0));
+    await s.show(60, settledNow(60));
+    await s.show(200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+
+  it("send: the final wake goes out as before", async () => {
+    const s = setup({ wake: { settledFinal: "send" } });
+    await s.start(running(1, 0));
+    await s.show(60, settledNow(60));
+    await s.show(200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+  });
+});
+
+describe("wake filters: a wake group waits for its merges (groupMerges)", () => {
+  const A = "th_a";
+  const B = "th_b";
+  const groupTracked = () => [
+    { bot: "CoreBot", threadId: A, group: "ship" },
+    { bot: "CoreBot", threadId: B, group: "ship" },
+  ];
+  /** merge-watch's bridge, faked: `merging` threads have a merge not finished; `done` threads one finished, to fold. */
+  function fakeMerges() {
+    const merging = new Set();
+    const done = new Map();
+    const delivered = [];
+    const take = (threadId) => {
+      const m = done.get(threadId);
+      if (!m) return null;
+      done.delete(threadId);
+      return { entry: { pr: m.pr }, merge: m };
+    };
+    return {
+      merging,
+      done,
+      delivered,
+      bridge: {
+        defers: () => null,
+        inProgressFor: (threadId) => merging.has(threadId),
+        pendingFor: (threadId) => merging.has(threadId) || done.has(threadId),
+        claimForThread: (threadId) => take(threadId),
+        claimAllForThread: (threadId) => [take(threadId)].filter(Boolean),
+        delivered: (c) => delivered.push(c.merge.pr),
+        failed() {},
+        prune() {},
+      },
+    };
+  }
+
+  it("a member whose merge runs holds the group; settled by its merge it stays held; one wake carries every result and merge", async () => {
+    const m = fakeMerges();
+    const s = setup({ wake: { settleSeconds: 0 }, tracked: groupTracked(), mergeWake: m.bridge });
+    await s.start(running(1, 0, { id: A }), running(1, 0, { id: B }));
+    m.merging.add(A);
+    await s.show(60, completed(1, 0, 60, { id: A }));
+    await s.show(90, completed(1, 0, 90, { id: B }));
+    assert.deepEqual(s.posts, [], "B's end waits for A's merge");
+    // A's merge lands: GitHub merged it, and its thread is settled.
+    m.merging.delete(A);
+    m.done.set(A, { outcome: "merged", pr: 7 });
+    await s.show(120, completed(1, 0, 60, { id: A, settledAt: at(120) }));
+    await s.show(130);
+    assert.equal(s.posts.length, 1, "one wake for the group");
+    const [w] = s.posts;
+    assert.equal(w.threadId, A);
+    assert.equal(w.group.complete, true);
+    assert.deepEqual(w.group.members.map((x) => [x.threadId, x.state]), [[B, "carried"]]);
+    assert.deepEqual(w.merges.map((x) => x.pr), [7]);
+    assert.deepEqual(m.delivered, [7]);
+    assert.match(withHints(w).next, /^group-done: act on every member's result and merge/);
+    assert.ok(!s.logs.some((l) => l.event === "skip-settled-final"), "the settled member isn't dropped: the group carries it");
+    await s.show(400);
+    assert.equal(s.posts.length, 1, "nothing goes out for either thread again");
+  });
+
+  it("off: the last member's end goes out at once, merge or not", async () => {
+    const m = fakeMerges();
+    const s = setup({ wake: { settleSeconds: 0, groupMerges: false }, tracked: groupTracked(), mergeWake: m.bridge });
+    await s.start(running(1, 0, { id: A }), running(1, 0, { id: B }));
+    m.merging.add(A);
+    await s.show(60, completed(1, 0, 60, { id: A }));
+    await s.show(90, completed(1, 0, 90, { id: B }));
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.group?.members.map((x) => x.state)]), [[B, ["carried"]]]);
+  });
+});
