@@ -109,20 +109,20 @@ function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: sa
 
 describe("wake policy: settings", () => {
   it("defaults to act: a 45 s settle window, a 30 s pool and input-only re-sends", () => {
-    assert.deepEqual(resolveWakePolicy({ bots: {} }, "CoreBot"), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy({ bots: {} }, "CoreBot"), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only", settleAfterWork: true, holdWhileQueued: true, nudgeEarlyEnd: true, dropAfterStop: true, groupMerges: true, settledFinal: "drop" });
   });
 
   it("all keeps every end at once and every re-send; a bot's own fields win, matched case-insensitively", () => {
     const config = { wake: { corebot: { wakePolicy: "all" }, GuideBot: { settleSeconds: 60 }, ScribeBot: { wakePolicy: "all", resend: "off" } } };
-    assert.deepEqual(resolveWakePolicy(config, "CoreBot"), { wakePolicy: "all", settleSeconds: 0, settleMs: 0, poolSeconds: 0, poolMs: 0, approvalPoolSeconds: 0, approvalPoolMs: 0, capWakes: 0, capWindowSeconds: 300, capWindowMs: 300_000, resend: "all" });
-    assert.deepEqual(resolveWakePolicy(config, "GuideBot"), { wakePolicy: "act", settleSeconds: 60, settleMs: 60_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy(config, "CoreBot"), { wakePolicy: "all", settleSeconds: 0, settleMs: 0, poolSeconds: 0, poolMs: 0, approvalPoolSeconds: 0, approvalPoolMs: 0, capWakes: 0, capWindowSeconds: 300, capWindowMs: 300_000, resend: "all", settleAfterWork: false, holdWhileQueued: false, nudgeEarlyEnd: false, dropAfterStop: false, groupMerges: false, settledFinal: "send" });
+    assert.deepEqual(resolveWakePolicy(config, "GuideBot"), { wakePolicy: "act", settleSeconds: 60, settleMs: 60_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only", settleAfterWork: true, holdWhileQueued: true, nudgeEarlyEnd: true, dropAfterStop: true, groupMerges: true, settledFinal: "drop" });
     assert.equal(resolveWakePolicy(config, "ScribeBot").resend, "off");
   });
 
   it("the watcher's defaults apply to a bot without its own entry, never mixed into another policy", () => {
     const defaults = { wakePolicy: "all" };
     assert.equal(resolveWakePolicy({}, "CoreBot", defaults).wakePolicy, "all");
-    assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only" });
+    assert.deepEqual(resolveWakePolicy({ wake: { CoreBot: { wakePolicy: "act" } } }, "CoreBot", defaults), { wakePolicy: "act", settleSeconds: 45, settleMs: 45_000, poolSeconds: 30, poolMs: 30_000, approvalPoolSeconds: 5, approvalPoolMs: 5_000, capWakes: 3, capWindowSeconds: 300, capWindowMs: 300_000, resend: "input-only", settleAfterWork: true, holdWhileQueued: true, nudgeEarlyEnd: true, dropAfterStop: true, groupMerges: true, settledFinal: "drop" });
   });
 
   it("settings.json's wakePoolSeconds is the pool window of every act bot that set none; 30 when it is unset or unusable", () => {
@@ -143,6 +143,9 @@ describe("wake policy: settings", () => {
       JSON.stringify({ bots: {}, wake: { CoreBot: { wakePolicy: "some", settleSeconds: 9999, resend: "all" }, GuideBot: "act", KitBot: { settleSeconds: 30, extra: 1 }, TestBot: { poolSeconds: 90 }, ScribeBot: { poolSeconds: -1 } } }),
     );
     assert.deepEqual(cfg.wake, { CoreBot: { resend: "all" }, KitBot: { settleSeconds: 30 }, TestBot: { poolSeconds: 90 } });
+    // The filters: booleans only (an "on" string in the file is not one), and settledFinal's two modes.
+    const filters = parseNotifyConfig(JSON.stringify({ bots: {}, wake: { CoreBot: { holdWhileQueued: false, nudgeEarlyEnd: "on", settledFinal: "send" }, KitBot: { settledFinal: "maybe", groupMerges: true } } }));
+    assert.deepEqual(filters.wake, { CoreBot: { holdWhileQueued: false, settledFinal: "send" }, KitBot: { groupMerges: true } });
     assert.equal(parseNotifyConfig(JSON.stringify({ bots: {} })).wake, undefined);
   });
 
@@ -153,7 +156,7 @@ describe("wake policy: settings", () => {
       return JSON.parse(r.stdout);
     };
     const set = cli("wake", "--bot", BOT_ID, "--policy", "all", "--resend", "input-only");
-    assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, poolSeconds: 0, approvalPoolSeconds: 0, capWakes: 0, capWindowSeconds: 300, resend: "input-only" }]);
+    assert.deepEqual([set.ok, set.wake, set.effective], [true, { wakePolicy: "all", resend: "input-only" }, { wakePolicy: "all", settleSeconds: 0, poolSeconds: 0, approvalPoolSeconds: 0, capWakes: 0, capWindowSeconds: 300, resend: "input-only", settleAfterWork: false, holdWhileQueued: false, nudgeEarlyEnd: false, dropAfterStop: false, groupMerges: false, settledFinal: "send" }]);
     // Fields not given are kept.
     assert.deepEqual(cli("wake", "--bot", BOT_ID.toUpperCase(), "--settle", "60").wake, { wakePolicy: "all", resend: "input-only", settleSeconds: 60 });
     assert.deepEqual(cli("list").wake, { [BOT_ID]: { wakePolicy: "all", resend: "input-only", settleSeconds: 60 } });
@@ -170,7 +173,14 @@ describe("wake policy: settings", () => {
     assert.match(cli("wake", "--bot", BOT_ID, "--cap-window", "10").error, /--cap-window must be whole seconds, 30-3600/);
     assert.match(cli("wake", "--bot", BOT_ID, "--cap", "-1").error, /--cap must be a whole number/);
     const reset = cli("wake", "--bot", BOT_ID, "--reset");
-    assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, poolSeconds: 30, approvalPoolSeconds: 5, capWakes: 3, capWindowSeconds: 300, resend: "input-only" }]);
+    assert.deepEqual([reset.wake, reset.effective], [null, { wakePolicy: "act", settleSeconds: 45, poolSeconds: 30, approvalPoolSeconds: 5, capWakes: 3, capWindowSeconds: 300, resend: "input-only", settleAfterWork: true, holdWhileQueued: true, nudgeEarlyEnd: true, dropAfterStop: true, groupMerges: true, settledFinal: "drop" }]);
+    // The wake filters, each on or off per bot, and what a settled thread's final wake does.
+    const filters = cli("wake", "--bot", BOT_ID, "--hold-queued", "off", "--nudge-early-end", "OFF", "--settled-final", "send", "--group-merges", "on");
+    assert.deepEqual(filters.wake, { holdWhileQueued: false, nudgeEarlyEnd: false, settledFinal: "send", groupMerges: true });
+    assert.deepEqual([filters.effective.holdWhileQueued, filters.effective.nudgeEarlyEnd, filters.effective.settledFinal, filters.effective.dropAfterStop], [false, false, "send", true]);
+    assert.match(cli("wake", "--bot", BOT_ID, "--drop-after-stop", "maybe").error, /--drop-after-stop must be on or off/);
+    assert.match(cli("wake", "--bot", BOT_ID, "--settled-final", "keep").error, /--settled-final must be one of: drop, send/);
+    cli("wake", "--bot", BOT_ID, "--reset");
     // The dispatcher's default pool window (settings.json) is what a bot without its own gets.
     writeFileSync(path.join(home, ".grokbot-dispatcher", "settings.json"), JSON.stringify({ wakePoolSeconds: 12 }));
     assert.equal(cli("wake", "--bot", BOT_ID, "--settle", "50").effective.poolSeconds, 12);
@@ -303,8 +313,8 @@ describe("wake policy act: runs looked up behind a newer one", () => {
     );
   });
 
-  it("an end behind a newer run that hasn't started waits out the window, then goes out", async () => {
-    const s = setup();
+  it("with holdWhileQueued off, an end behind a newer run that hasn't started waits out the window, then goes out", async () => {
+    const s = setup({ wake: { CoreBot: { holdWhileQueued: false } } });
     await s.start(running(7, "2026-10-23T09:00:00.000Z"));
     s.env.runs = [{ id: run(7), status: "running", startedAt: "2026-10-23T09:00:00.000Z" }];
     await s.show("2026-10-23T09:02:00.000Z", shell({ status: "queued", latestRunId: run(8), activeRunId: run(7), latestRunStartedAt: null, latestRunCompletedAt: null }));
@@ -439,8 +449,8 @@ describe("wake: an end dropped right before its POST is listed in the next wake 
 });
 
 describe("wake policy: review regressions (round 1)", () => {
-  it("a follow-up only queued during the window doesn't swallow the completion: it goes out once due", async () => {
-    const s = setup();
+  it("with holdWhileQueued off, a follow-up only queued during the window doesn't swallow the completion: it goes out once due", async () => {
+    const s = setup({ wake: { CoreBot: { holdWhileQueued: false } } });
     await s.start(running(1, "2026-10-23T09:00:00.000Z"));
     await s.show("2026-10-23T09:01:00.000Z", completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z"));
     const queued = shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null });
@@ -524,8 +534,8 @@ describe("wake policy: review regressions (round 2)", () => {
   const done1 = completed(1, "2026-10-23T09:00:00.000Z", "2026-10-23T09:01:00.000Z");
   const queued2 = shell({ status: "queued", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: null });
 
-  it("a completion behind a queued follow-up whose delivery fails is tried again", async () => {
-    const s = setup();
+  it("with holdWhileQueued off, a completion behind a queued follow-up whose delivery fails is tried again", async () => {
+    const s = setup({ wake: { CoreBot: { holdWhileQueued: false } } });
     await s.start(running(1, "2026-10-23T09:00:00.000Z"));
     await s.show("2026-10-23T09:01:00.000Z", done1);
     await s.show("2026-10-23T09:01:10.000Z", queued2);
@@ -537,14 +547,14 @@ describe("wake policy: review regressions (round 2)", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.at]), [["completed", "2026-10-23T09:01:00.000Z"]]);
   });
 
-  it("a completion waiting behind a queued follow-up survives a restart", async () => {
-    const s = setup();
+  it("with holdWhileQueued off, a completion waiting behind a queued follow-up survives a restart", async () => {
+    const s = setup({ wake: { CoreBot: { holdWhileQueued: false } } });
     await s.start(running(1, "2026-10-23T09:00:00.000Z"));
     await s.show("2026-10-23T09:01:00.000Z", done1);
     await s.show("2026-10-23T09:01:10.000Z", queued2);
     // The watcher stops (flushing what it gathered) and a new one starts while run 2 is still queued.
     s.core.flushPersist();
-    const r = setup({ state: restartState(s.writes.at(-1)), now: "2026-10-23T09:01:20.000Z" });
+    const r = setup({ state: restartState(s.writes.at(-1)), now: "2026-10-23T09:01:20.000Z", wake: { CoreBot: { holdWhileQueued: false } } });
     await r.start(queued2);
     await r.show("2026-10-23T09:01:46.000Z", queued2);
     assert.deepEqual(r.posts.map((p) => [p.status, p.at]), [["completed", "2026-10-23T09:01:00.000Z"]]);

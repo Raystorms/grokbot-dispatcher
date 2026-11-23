@@ -266,7 +266,8 @@ describe("stale wakes are dropped", () => {
   });
 
   it("an end folded for the next wake before the bot stopped the thread is not carried by a later wake (Codex review)", async () => {
-    const s = setup();
+    // dropAfterStop off: the later run's own end goes out with the mark still there.
+    const s = setup({ wake: { dropAfterStop: false } });
     await s.start(running(1, 0));
     await s.show(60, completed(1, 0, 60));
     await s.show(70, running(2, 70));
@@ -279,7 +280,7 @@ describe("stale wakes are dropped", () => {
   });
 
   it("the bot's own stop mid-run: the interrupted end is never sent; a later run of the thread wakes as usual", async () => {
-    const s = setup();
+    const s = setup({ wake: { dropAfterStop: false } });
     await s.start(running(1, 0));
     s.tracked[0].botStoppedAt = at(30);
     await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
@@ -317,7 +318,7 @@ describe("stale wakes are dropped", () => {
   });
 
   it("a run the bot stopped whose end is found behind a newer run doesn't wake the bot (Codex review)", async () => {
-    const s = setup({ wake: { settleSeconds: 0 } });
+    const s = setup({ wake: { settleSeconds: 0, dropAfterStop: false } });
     await s.start(running(1, 0));
     s.tracked[0].botStoppedAt = at(30);
     // The stop's end is never seen as the latest: the shell goes straight to run 2.
@@ -487,7 +488,7 @@ describe("per-thread wake cap", () => {
   });
 
   it("a final wake the cap can't hold waits for room, then goes out (Codex review)", async () => {
-    const s = setup({ wake: { settleSeconds: 30, capWakes: 1 } });
+    const s = setup({ wake: { settleSeconds: 30, capWakes: 1, settledFinal: "send" } });
     await s.start(running(1, 0));
     await s.show(10, completed(1, 0, 10));
     await s.show(41);
@@ -515,7 +516,7 @@ describe("per-thread wake cap", () => {
   });
 
   it("a deferred wake is looked at again once, not once per pass (Codex review)", async () => {
-    const s = setup({ wake: { settleSeconds: 30, capWakes: 1 } });
+    const s = setup({ wake: { settleSeconds: 30, capWakes: 1, settledFinal: "send" } });
     await s.start(running(1, 0));
     await s.show(10, completed(1, 0, 10));
     await s.show(41);

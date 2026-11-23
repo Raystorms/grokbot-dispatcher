@@ -9,7 +9,7 @@ import { OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { gitIn, makeRepos } from "./repo-helpers.js";
-import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-helpers.js";
+import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO, UPDATED_HEAD } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { BLOCKED_GRACE_MS, MAX_WAKE_TRIES, readPendingMerges } from "../lib/repo/merge-queue.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";
@@ -30,7 +30,7 @@ const refusal = async (fn) => {
 };
 
 /** A test world: a home with the thread store, the fake CI, a clock, and a watcher whose wakes are collected. */
-function world({ ci = {}, home } = {}) {
+function world({ ci = {}, home, lanes, bot = { url: "https://example.com/hook" } } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(path.join(tmpdir(), "gd-mwg-")));
   const gh = fakeCi(ci);
   let now = Date.parse("2026-11-03T09:00:00Z");
@@ -56,12 +56,14 @@ function world({ ci = {}, home } = {}) {
       return { checkout: repoPath, action: "fast-forwarded" };
     },
   };
+  const logs = [];
   const watcher = () =>
     createMergeWatch(
       {
-        log: () => {},
+        log: (event, fields) => logs.push({ event, ...fields }),
+        ...(lanes ? { lanes } : {}),
         canSend: () => true,
-        readConfig: () => ({ bots: { [BOT]: { url: "https://example.com/hook" } } }),
+        readConfig: () => ({ bots: { [BOT]: bot } }),
         deliver: async (_entry, wake) => {
           const r = deliver.result();
           if (r.ok) wakes.push(wake.payload);
@@ -80,6 +82,7 @@ function world({ ci = {}, home } = {}) {
     synced,
     restarts,
     deliver,
+    logs,
     watcher,
     tick: (ms) => (now += ms),
     queue: (values = {}, flags = {}, lists = {}) => mergeWhenGreen({ values: { bot: BOT, pr: "7", repo: REPO, ...values }, flags, lists }, "merge-when-green", deps),
@@ -639,6 +642,304 @@ describe("merge-when-green", () => {
       w.gh.state.pr = pr({ mergeStateStatus: "BLOCKED" });
       await watcher.pass();
       assert.equal(w.wakes.length, 0);
+    });
+  });
+});
+
+describe("merge-when-green retries a cancel and a race with the base once", () => {
+  const cancelled = (completedAt) => check("build", "cancel", { run: 900, job: 901, extra: { completedAt } });
+
+  it("only cancelled checks: their whole runs re-run once, the merge goes ahead once they pass", async () => {
+    const w = world({ ci: { checks: [cancelled("2026-11-03T08:59:00Z")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      assert.deepEqual(w.gh.calls.filter((c) => c[0] === "run" && c[1] === "rerun"), [["run", "rerun", "900", "-R", REPO]], "the whole run, not --failed");
+      assert.equal(w.wakes.length, 0);
+      assert.ok(w.logs.some((l) => l.event === "merge-rerun" && l.reason === "cancelled"));
+      w.gh.state.checks = [check("build", "pass")];
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1);
+      assert.equal(w.wakes[0].merge.outcome, "merged");
+      assert.equal(w.wakes[0].merge.rerun.reason, "cancelled");
+    });
+  });
+
+  it("cancelled again after the re-run, or a failure among the cancels, wakes the bot; --no-rerun-cancelled wakes at once", async () => {
+    const w = world({ ci: { checks: [cancelled("2026-11-03T08:59:00Z")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.checks = [cancelled("2026-11-03T09:01:30Z")];
+      w.tick(2 * MIN);
+      await watcher.pass();
+      assert.equal(w.gh.count("run", "rerun"), 1, "once only");
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.rerun.reason], ["checks-failed", "cancelled"]);
+    });
+    const mixed = world({ ci: { checks: [cancelled("2026-11-03T08:59:00Z"), check("test", "fail", { run: 901, job: 902 })], required: ["build", "test"] } });
+    await mixed.in(async () => {
+      await mixed.queue();
+      await mixed.watcher().pass();
+      assert.equal(mixed.gh.count("run", "rerun"), 0, "a real failure is not re-run without --rerun-failed-once");
+      assert.equal(mixed.wakes[0].merge.reason, "checks-failed");
+    });
+    const off = world({ ci: { checks: [cancelled("2026-11-03T08:59:00Z")], required: ["build"] } });
+    await off.in(async () => {
+      const out = await off.queue({}, { "no-rerun-cancelled": true });
+      assert.equal(out.pending.rerunCancelled, false);
+      await off.watcher().pass();
+      assert.equal(off.gh.count("run", "rerun"), 0);
+      assert.equal(off.wakes[0].merge.reason, "checks-failed");
+    });
+  });
+
+  it("a PR behind its base gets the base merged in, is pinned to that merge, and merges it once its checks pass", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }) } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      const update = w.gh.calls.filter((c) => c[0] === "api" && c.some((x) => /update-branch$/.test(x)));
+      assert.equal(update.length, 1);
+      assert.ok(update[0].includes(`expected_head_sha=${HEAD}`), "guarded by the pinned head");
+      assert.equal(w.gh.count("pr", "merge"), 0);
+      assert.ok(w.logs.some((l) => l.event === "merge-base-update" && l.from === HEAD));
+
+      w.tick(MIN);
+      await watcher.pass();
+      assert.ok(w.logs.some((l) => l.event === "merge-repinned" && l.to === UPDATED_HEAD), "the merge GitHub made is pinned, not head-moved");
+      assert.equal(w.wakes.length, 0);
+
+      w.tick(MIN);
+      await watcher.pass();
+      const merge = w.gh.calls.find((c) => c[0] === "pr" && c[1] === "merge");
+      assert.equal(merge[merge.indexOf("--match-head-commit") + 1], UPDATED_HEAD);
+      assert.equal(w.wakes.length, 1);
+      const m = w.wakes[0].merge;
+      assert.deepEqual([m.outcome, m.headSha, m.baseUpdate.from, m.baseUpdate.to], ["merged", UPDATED_HEAD, HEAD, UPDATED_HEAD]);
+    });
+  });
+
+  it("a second call while the base update is under way keeps it, so the merge GitHub made is still pinned (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), updateBranchLag: 1 } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      const out = await w.queue({ timeout: "240" });
+      assert.equal(out.updated, true);
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.outcome, w.wakes[0].merge.headSha], ["merged", UPDATED_HEAD]);
+    });
+  });
+
+  it("a merge past its timeout never updates the branch (review fix)", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }) } });
+    await w.in(async () => {
+      await w.queue({ timeout: "30" });
+      w.tick(31 * MIN);
+      await w.watcher().pass();
+      assert.equal(w.gh.calls.filter((c) => c[0] === "api").length, 0);
+      assert.equal(w.wakes[0].merge.reason, "timeout");
+    });
+  });
+
+  it("--rerun-failed-once still re-runs a real failure after the automatic re-run of cancelled checks (review fix)", async () => {
+    const w = world({ ci: { checks: [cancelled("2026-11-03T08:59:00Z")], required: ["build"] } });
+    await w.in(async () => {
+      await w.queue({}, { "rerun-failed-once": true });
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.checks = [check("build", "fail", { run: 900, job: 901, extra: { completedAt: "2026-11-03T09:01:30Z" } })];
+      w.tick(2 * MIN);
+      await watcher.pass();
+      assert.deepEqual(w.gh.calls.filter((c) => c[0] === "run" && c[1] === "rerun").map((c) => c.includes("--failed")), [false, true]);
+      assert.equal(w.wakes.length, 0);
+    });
+  });
+
+  it("a merge of the base someone pushed themselves, or one GitHub made of another branch, is still head-moved (review fix)", async () => {
+    // Committed by someone, not GitHub; or GitHub's merge (web-flow) of the pinned head and a commit not on the base.
+    for (const ci of [{ committers: { [UPDATED_HEAD]: "alex" } }, { updateBranchLag: 99 }]) {
+      const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), ...ci } });
+      await w.in(async () => {
+        await w.queue();
+        const watcher = w.watcher();
+        await watcher.pass();
+        if (ci.updateBranchLag) {
+          w.gh.state.pr = pr({ headRefOid: UPDATED_HEAD });
+          w.gh.state.parents[UPDATED_HEAD] = [HEAD, NEW_HEAD];
+        }
+        w.tick(MIN);
+        await watcher.pass();
+        assert.equal(w.gh.count("pr", "merge"), 0);
+        assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.headNow], ["head-moved", UPDATED_HEAD]);
+      });
+    }
+  });
+
+  it("someone else's push after the base update is still head-moved", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), updateBranchLag: 99 } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.pr = pr({ headRefOid: NEW_HEAD });
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.headNow], ["head-moved", NEW_HEAD]);
+    });
+  });
+
+  it("a merge that loses a race to the base merges the base in and tries again once; losing again wakes the bot", async () => {
+    const raced = "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)";
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], mergeError: raced } });
+    await w.in(async () => {
+      await w.queue();
+      const watcher = w.watcher();
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 1);
+      assert.equal(w.wakes.length, 0, "not woken: retried");
+      assert.ok(w.logs.some((l) => l.event === "merge-retry" && l.from === HEAD));
+      w.tick(MIN);
+      await watcher.pass();
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 2);
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.baseUpdate.to], ["merge-failed", UPDATED_HEAD]);
+    });
+    const ok = world({ ci: { checks: [check("build", "pass")], required: ["build"], mergeError: raced } });
+    await ok.in(async () => {
+      await ok.queue();
+      const watcher = ok.watcher();
+      await watcher.pass();
+      ok.gh.state.mergeError = undefined;
+      ok.tick(MIN);
+      await watcher.pass();
+      ok.tick(MIN);
+      await watcher.pass();
+      assert.equal(ok.wakes.length, 1);
+      assert.deepEqual([ok.wakes[0].merge.outcome, ok.wakes[0].merge.headSha], ["merged", UPDATED_HEAD]);
+    });
+  });
+
+  it("a base update that conflicts wakes the bot; any other refusal and --no-update-branch never update the branch", async () => {
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), updateBranchError: "HTTP 422: merge conflict between base and head" } });
+    await w.in(async () => {
+      await w.queue();
+      await w.watcher().pass();
+      assert.equal(w.wakes.length, 1);
+      assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.baseUpdate.failed], ["conflict", true]);
+      assert.equal(w.gh.count("pr", "merge"), 0);
+    });
+    const other = world({ ci: { checks: [check("build", "pass")], required: ["build"], mergeError: "Required status check is expected" } });
+    await other.in(async () => {
+      await other.queue();
+      await other.watcher().pass();
+      assert.equal(other.gh.calls.filter((c) => c[0] === "api").length, 0);
+      assert.equal(other.wakes[0].merge.reason, "merge-failed");
+    });
+    const off = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), mergeError: "Pull request is not up to date with the base branch" } });
+    await off.in(async () => {
+      const out = await off.queue({}, { "no-update-branch": true });
+      assert.equal(out.pending.updateBranch, false);
+      await off.watcher().pass();
+      assert.equal(off.gh.calls.filter((c) => c[0] === "api").length, 0);
+      assert.equal(off.wakes[0].merge.reason, "merge-failed");
+    });
+  });
+});
+
+describe("merge-when-green in a wake group", () => {
+  /** A lane whose core puts both threads in group `g1`, still working while `waiting` says so. */
+  const groupLane = (state) => ({ core: { mergeGroupOf: (tid) => ([THREAD_ID, OTHER_THREAD_ID].includes(tid) ? { name: "g1", members: [THREAD_ID, OTHER_THREAD_ID], waiting: state.waiting, holdMs: 30 * MIN } : null) } });
+
+  it("a group member's merge waits while the group works, then the group's merges go out in one wake", async () => {
+    const state = { waiting: true };
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] }, lanes: () => [groupLane(state)] });
+    w.deps.resolveThread = async (raw) => ({ threadId: raw });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "one" });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "claude", branch: "two" });
+      await w.queue({ thread: THREAD_ID });
+      const watcher = w.watcher();
+      await watcher.pass();
+      assert.equal(w.gh.count("pr", "merge"), 1);
+      assert.equal(w.wakes.length, 0, "held: the group still works");
+      assert.ok(w.logs.some((l) => l.event === "merge-wake-group-held" && l.group === "g1"));
+
+      // The other thread's PR (the same fake PR, numbered 8) merges too, and the group is done.
+      w.gh.state.pr = pr();
+      await w.queue({ pr: "8", thread: OTHER_THREAD_ID });
+      state.waiting = false;
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1, "one wake for both");
+      const p = w.wakes[0];
+      assert.deepEqual(p.group, { name: "g1" });
+      assert.deepEqual(p.merges.map((m) => m.pr).sort(), [7, 8]);
+      assert.ok(w.logs.some((l) => l.event === "merge-wake-group-sent"));
+      assert.match(wakeHints(p).next, /^merged: 2 PRs of group g1/);
+    });
+  });
+
+  it("a held merge goes out on its own once the group's hold runs out", async () => {
+    const state = { waiting: true };
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] }, lanes: () => [groupLane(state)] });
+    w.deps.resolveThread = async (raw) => ({ threadId: raw });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "one" });
+      await w.queue({ thread: THREAD_ID });
+      const watcher = w.watcher();
+      await watcher.pass();
+      assert.equal(w.wakes.length, 0);
+      w.tick(31 * MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 1);
+      assert.equal(Object.hasOwn(w.wakes[0], "merges"), false);
+    });
+  });
+
+  it("a group wake whose response was lost on a deduping connector is retried whole, never one merge at a time (review fix)", async () => {
+    const state = { waiting: false };
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] }, lanes: () => [groupLane(state)], bot: { type: "openbot", url: "https://example.com/hook" } });
+    w.deps.resolveThread = async (raw) => ({ threadId: raw });
+    const sent = [];
+    let lost = true;
+    w.deliver.result = () => (lost ? ((lost = false), { ok: false, uncertain: true, error: "socket hang up" }) : { ok: true, attempts: 1 });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "one" });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "claude", branch: "two" });
+      await w.queue({ thread: THREAD_ID });
+      state.waiting = true;
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.pr = pr();
+      await w.queue({ pr: "8", thread: OTHER_THREAD_ID });
+      state.waiting = false;
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 0, "the first try's response was lost");
+      assert.ok(w.logs.some((l) => l.event === "merge-wake-uncertain" && l.retry === "group"));
+      w.tick(MIN);
+      await watcher.pass();
+      await watcher.pass();
+      sent.push(...w.wakes);
+      assert.equal(sent.length, 1, "one retry, carrying both");
+      assert.deepEqual(sent[0].merges.map((m) => m.pr).sort(), [7, 8]);
+      assert.deepEqual(readPendingMerges(), {});
     });
   });
 });
