@@ -20,6 +20,8 @@ import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
 import { withHome } from "./cli-env.js";
+import { parsePauseAt } from "../lib/usage/pause/policy.js";
+import { launchNoPause } from "../lib/cli/thread-pause.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -81,6 +83,40 @@ describe("pre-launch floor check and held launches", () => {
     assert.equal(claudeBlocked.blockedBy[0].floor, 10);
     assert.equal(claudeBlocked.expectedStartAt, isoIn(1 * HOUR_MS + 60_000));
     assert.match(claudeBlocked.reason, /Held: antigravity\/claude-sonnet-5-5/);
+  });
+
+  it("checkExplicitLaunchFloor holds each window to its own pause threshold: the 5-hour one (with --min-session) and the weekly one", () => {
+    const claude = account("claudeAgent", [win("five_hour", 60, isoIn(2 * HOUR_MS)), win("seven_day", 5, isoIn(3 * DAY_MS), { kind: "weekly" })]);
+    const check = (floor, minSession = null) => checkExplicitLaunchFloor({ accounts: [claude], instanceId: "claudeAgent", model: "opus", floor, minSession, nowMs: NOW });
+    assert.equal(check({ session: 10, weekly: 2 }).ok, true, "weekly 5% is above the 2% weekly threshold");
+    assert.equal(check(10).ok, false, "one number still applies to every window");
+    const weekly = check({ session: 10, weekly: 6 });
+    assert.deepEqual(weekly.blockedBy.map((b) => [b.windowId, b.floor]), [["seven_day", 6]]);
+    assert.equal(check({ session: 10, weekly: null }).ok, true, "weekly off");
+    const minSession = check({ session: null, weekly: 2 }, 70);
+    assert.deepEqual(minSession.blockedBy.map((b) => [b.windowId, b.floor]), [["five_hour", 70]], "--min-session is the 5-hour window's only");
+    assert.equal(check({ session: null, weekly: null }).ok, true);
+  });
+
+  it("replays a held launch's thresholds as <n>left, so one above 50 isn't refused", () => {
+    const parsed = parsedForHeld({ id: "hold_1", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { model: "opus", pauseAt: 70, pauseAtWeekly: null } });
+    assert.equal(parsed.values["pause-at"], "70left");
+    assert.equal(parsed.values["pause-at-weekly"], "off");
+    assert.equal("pause-at-weekly" in parsedForHeld({ id: "hold_2", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { pauseAt: 10 } }).values, false);
+    // A weekly threshold above 50 (given as 60left) replays as 60left too, which the launch takes back as 60.
+    const high = parsedForHeld({ id: "hold_3", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { pauseAt: 10, pauseAtWeekly: 60 } });
+    assert.deepEqual([high.values["pause-at"], high.values["pause-at-weekly"]], ["10left", "60left"]);
+    assert.equal(parsePauseAt(high.values["pause-at-weekly"], "--pause-at-weekly"), 60);
+    assert.equal(parsePauseAt(high.values["pause-at"]), 10);
+  });
+
+  it("replays a held launch forced but with --keep-pause, so a bare --force doesn't turn its pause off", () => {
+    const parsed = parsedForHeld({ id: "hold_4", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { model: "opus" } });
+    assert.deepEqual([parsed.flags.force, parsed.flags["keep-pause"]], [true, true]);
+    assert.equal(launchNoPause(parsed.values, parsed.flags), null, "the thresholds it was held with");
+    // One held with --no-pause replays both off.
+    const off = parsedForHeld({ id: "hold_5", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { model: "opus", pauseAt: null, pauseAtWeekly: null } });
+    assert.deepEqual([off.values["pause-at"], off.values["pause-at-weekly"], launchNoPause(off.values, off.flags)], ["off", "off", null]);
   });
 
   it("launch holds --model auto when all candidates are below floor, holds explicit model below floor, and --force starts anyway", async () => {
@@ -481,6 +517,7 @@ process.stdin.on("end", () => {
       assert.equal(res.backendEnv, "codex");
       assert.ok(res.argv.includes("--key") && res.argv.includes("held:hold_abc123"));
       assert.ok(res.argv.includes("--force"));
+      assert.ok(res.argv.includes("--keep-pause"), "forced, but with the thresholds it was held with");
       assert.equal(res.stdin, "Hello prompt");
     } finally {
       rmSync(dir, { recursive: true, force: true });
