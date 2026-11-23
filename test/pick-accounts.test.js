@@ -7,6 +7,7 @@ import { DEFAULT_PICK_BLOCKED, resolvePickConfig } from "../lib/usage/pick-confi
 import { expandCandidates } from "../lib/usage/pick-accounts.js";
 import { checkExplicitLaunchFloor } from "../lib/usage/held-launches.js";
 import { filterWindowsForModel, windowsForModel } from "../lib/usage/windows.js";
+import { summarizeProvider } from "../lib/backend/t3/usage.js";
 import { pickCandidate } from "../lib/usage/pick.js";
 import { run as pickCmd } from "../lib/cli/commands/pick.js";
 
@@ -102,7 +103,40 @@ describe("pick: several accounts of one provider", () => {
   });
 });
 
+describe("pick: which accounts a provider's candidate reaches", () => {
+  it("compares providers one way: pick.accounts may name Claude as `claude` or in any case", () => {
+    for (const provider of ["claude", "claudeagent", "ClaudeAgent"]) {
+      const second = { ...claude("second", 80, 90), driver: undefined };
+      const picked = pick({ difficulty: 5, accounts: [claude("claudeAgent", 80, 50), second], settings: { pick: { accounts: { second: { provider } } } } });
+      assert.equal(picked.instance, "second", provider);
+    }
+  });
+
+  it("copies a candidate onto another account only when that account offers the model, as its usage lists it", () => {
+    const work = claude("claude-work", 80, 90, { models: ["claude-sonnet-5-5", "sonnet"] });
+    const picked = pick({ difficulty: 5, accounts: [claude("claudeAgent", 80, 50), work] });
+    assert.equal(picked.instance, "claudeAgent");
+    assert.ok(picked.dropped.some((d) => d.instance === "claude-work" && d.model === "opus" && d.reason === "model not offered on this account"));
+    assert.equal(pick({ difficulty: 1, accounts: [claude("claudeAgent", 80, 50), work] }).instance, "claude-work", "it does offer sonnet");
+  });
+
+  it("T3's usage lists each instance's models by slug and alias", () => {
+    const summary = summarizeProvider({ driver: "claudeAgent", models: [{ slug: "claude-opus-5-5", aliases: ["Opus"] }, { slug: "claude-fable-5", aliases: null }] }, "claudeAgent");
+    assert.deepEqual(summary.models, ["claude-opus-5-5", "opus", "claude-fable-5"]);
+    assert.equal(summarizeProvider({ driver: "codex", models: [] }, "codex").models, undefined);
+  });
+
+  it("an explicit accountsComplete is taken as given, even with no accounts", () => {
+    const review = pick({ role: "review", accounts: [], accountsComplete: true });
+    assert.equal(review.selfReview, true);
+  });
+});
+
 describe("pick: blocked models", () => {
+  it("takes a single pick.blocked entry as a list of one", () => {
+    assert.deepEqual(resolvePickConfig({ pick: { blocked: "gpt-6.2-sol" } }).blocked, [{ model: "gpt-6.2-sol" }]);
+  });
+
   it("never picks a model in pick.blocked, however much slack it has", () => {
     const accounts = [claude("claudeAgent", 90, 95), account("antigravity", "antigravity", [win("gemini-5h", 50, soon), win("gemini-weekly", 51, halfWeek)])];
     const picked = pick({ difficulty: 5, accounts, settings: { pick: { blocked: ["opus"] } } });

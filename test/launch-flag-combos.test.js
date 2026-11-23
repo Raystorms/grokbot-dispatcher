@@ -88,7 +88,8 @@ describe("pick --role review takes only what this machine can run", () => {
   });
 
   it("with no usage read at all, a difficulty pick still falls back to its first candidate", () => {
-    const picked = pickCandidate({ difficulty: 3, accounts: [], nowMs: NOW });
+    // resolveAutoPick passes accountsComplete: false when no account was read (nothing taken as missing then).
+    const picked = pickCandidate({ difficulty: 3, accounts: [], accountsComplete: false, nowMs: NOW });
     assert.equal(picked.fallback, true);
     assert.equal(picked.instance, "claudeAgent");
   });
