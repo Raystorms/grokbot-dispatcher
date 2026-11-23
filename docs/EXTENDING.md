@@ -24,7 +24,7 @@ A file imports from its own layer or below. Lowest first:
 
 | Layer | Folders |
 |-------|---------|
-| `leaf` | `lib/*.js`, `lib/backend/default.js`, `lib/backend/errors.js` (planned) |
+| `leaf` | `lib/*.js`, `lib/backend/default.js`, `lib/backend/errors.js` |
 | `wake` | `lib/wake/` |
 | `usage` | `lib/usage/` |
 | `state` | `lib/state/` |

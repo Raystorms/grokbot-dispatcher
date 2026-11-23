@@ -17,8 +17,8 @@ import {
   registerBackend,
   selectBackend,
   supportedCapabilities,
-  UnsupportedCapabilityError,
 } from "../lib/backend/index.js";
+import { UnsupportedCapabilityError } from "../lib/backend/errors.js";
 import { DEFAULT_BACKEND } from "../lib/backend/default.js";
 import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
