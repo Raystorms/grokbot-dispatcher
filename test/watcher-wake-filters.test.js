@@ -289,6 +289,18 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.match(withHints(s.posts[0]).next, /^ended-early:/);
   });
 
+  it("a nudge long past (its run's end told some other way) doesn't make a later early end count as again (review fix)", async () => {
+    const s = setup();
+    s.state.nudges = { [THREAD_ID]: { runId: run(1), at: at(0) } };
+    s.env.items = turn(5, { early: true });
+    await s.start(running(5, 500));
+    await s.show(560, completed(5, 500, 560));
+    await s.show(606);
+    assert.deepEqual(s.posts, [], "nudged, not woken as ended-early-again");
+    assert.equal(s.sends.length, 1);
+    assert.equal(s.state.nudges[THREAD_ID].runId, run(5));
+  });
+
   it("a turn with its final message goes out as usual", async () => {
     const s = setup();
     s.env.items = turn(1);
@@ -329,6 +341,31 @@ describe("wake filters: a thread the bot stopped (dropAfterStop)", () => {
     assert.deepEqual(s.posts.map((p) => p.status), ["question-pending"]);
   });
 
+  it("every check agrees: a stopped thread's held end is not carried in another thread's pooled wake (review fix)", () => {
+    const live = completed(2, 100, 200);
+    const item = { key: `completed:${run(2)}`, payload: { status: "completed", at: at(200) } };
+    assert.equal(staleReason(item, live, { stoppedAt: at(30), afterStop: true }), "stopped-thread", "from the mark, as every caller passes it");
+    assert.equal(staleReason(item, live, { stoppedAt: at(30), afterStop: true }, { afterStop: false }), null);
+  });
+
+  it("a drop on the stop stands once the bot sends into the thread, though the thread still shows that end (review fix)", async () => {
+    const s = setup();
+    await s.start(running(1, 0));
+    s.tracked[0].botStoppedAt = at(30);
+    await s.show(31, completed(1, 0, 31, { status: "interrupted" }));
+    await s.show(100, running(2, 100));
+    await s.show(200, completed(2, 100, 200));
+    await s.show(300);
+    assert.deepEqual(s.posts, []);
+    // The bot's send takes the mark off; T3 doesn't show the new run yet.
+    delete s.tracked[0].botStoppedAt;
+    s.tracked[0].reopenedAt = at(400);
+    await s.show(401);
+    await s.show(500);
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.logs.some((l) => l.event === "stale-drop-undone"), false);
+  });
+
   it("off: a later run's end goes out as before", async () => {
     const s = setup({ wake: { dropAfterStop: false } });
     await s.start(running(1, 0));
@@ -351,6 +388,18 @@ describe("wake filters: a settled thread's final wake (settledFinal)", () => {
     await s.show(200);
     assert.deepEqual(s.posts, []);
     assert.ok(s.logs.some((l) => l.event === "skip-settled-final" && l.status === "completed"));
+  });
+
+  it("drop, but an end it carries failed: the final wake goes out with it (review fix)", async () => {
+    const s = setup({ wake: { settleSeconds: 120 } });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60, { status: "failed" }));
+    await s.show(70, running(2, 70));
+    await s.show(100, completed(2, 70, 100, { settledAt: at(100) }));
+    await s.show(300);
+    const final = s.posts.find((p) => p.final);
+    assert.ok(final, "the final wake went out");
+    assert.ok(final.foldedEnds?.some((e) => e.status === "failed"));
   });
 
   it("drop, but the last turn failed: its final wake still goes out", async () => {

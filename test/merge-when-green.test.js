@@ -30,7 +30,7 @@ const refusal = async (fn) => {
 };
 
 /** A test world: a home with the thread store, the fake CI, a clock, and a watcher whose wakes are collected. */
-function world({ ci = {}, home, lanes } = {}) {
+function world({ ci = {}, home, lanes, bot = { url: "https://example.com/hook" } } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(path.join(tmpdir(), "gd-mwg-")));
   const gh = fakeCi(ci);
   let now = Date.parse("2026-11-03T09:00:00Z");
@@ -63,7 +63,7 @@ function world({ ci = {}, home, lanes } = {}) {
         log: (event, fields) => logs.push({ event, ...fields }),
         ...(lanes ? { lanes } : {}),
         canSend: () => true,
-        readConfig: () => ({ bots: { [BOT]: { url: "https://example.com/hook" } } }),
+        readConfig: () => ({ bots: { [BOT]: bot } }),
         deliver: async (_entry, wake) => {
           const r = deliver.result();
           if (r.ok) wakes.push(wake.payload);
@@ -768,6 +768,26 @@ describe("merge-when-green retries a cancel and a race with the base once", () =
     });
   });
 
+  it("a merge of the base someone pushed themselves, or one GitHub made of another branch, is still head-moved (review fix)", async () => {
+    // Committed by someone, not GitHub; or GitHub's merge (web-flow) of the pinned head and a commit not on the base.
+    for (const ci of [{ committers: { [UPDATED_HEAD]: "alex" } }, { updateBranchLag: 99 }]) {
+      const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), ...ci } });
+      await w.in(async () => {
+        await w.queue();
+        const watcher = w.watcher();
+        await watcher.pass();
+        if (ci.updateBranchLag) {
+          w.gh.state.pr = pr({ headRefOid: UPDATED_HEAD });
+          w.gh.state.parents[UPDATED_HEAD] = [HEAD, NEW_HEAD];
+        }
+        w.tick(MIN);
+        await watcher.pass();
+        assert.equal(w.gh.count("pr", "merge"), 0);
+        assert.deepEqual([w.wakes[0].merge.reason, w.wakes[0].merge.headNow], ["head-moved", UPDATED_HEAD]);
+      });
+    }
+  });
+
   it("someone else's push after the base update is still head-moved", async () => {
     const w = world({ ci: { checks: [check("build", "pass")], required: ["build"], pr: pr({ mergeStateStatus: "BEHIND" }), updateBranchLag: 99 } });
     await w.in(async () => {
@@ -889,6 +909,37 @@ describe("merge-when-green in a wake group", () => {
       await watcher.pass();
       assert.equal(w.wakes.length, 1);
       assert.equal(Object.hasOwn(w.wakes[0], "merges"), false);
+    });
+  });
+
+  it("a group wake whose response was lost on a deduping connector is retried whole, never one merge at a time (review fix)", async () => {
+    const state = { waiting: false };
+    const w = world({ ci: { checks: [check("build", "pass")], required: ["build"] }, lanes: () => [groupLane(state)], bot: { type: "openbot", url: "https://example.com/hook" } });
+    w.deps.resolveThread = async (raw) => ({ threadId: raw });
+    const sent = [];
+    let lost = true;
+    w.deliver.result = () => (lost ? ((lost = false), { ok: false, uncertain: true, error: "socket hang up" }) : { ok: true, attempts: 1 });
+    await w.in(async () => {
+      upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "one" });
+      upsertThread({ bot: BOT, threadId: OTHER_THREAD_ID, backend: "claude", branch: "two" });
+      await w.queue({ thread: THREAD_ID });
+      state.waiting = true;
+      const watcher = w.watcher();
+      await watcher.pass();
+      w.gh.state.pr = pr();
+      await w.queue({ pr: "8", thread: OTHER_THREAD_ID });
+      state.waiting = false;
+      w.tick(MIN);
+      await watcher.pass();
+      assert.equal(w.wakes.length, 0, "the first try's response was lost");
+      assert.ok(w.logs.some((l) => l.event === "merge-wake-uncertain" && l.retry === "group"));
+      w.tick(MIN);
+      await watcher.pass();
+      await watcher.pass();
+      sent.push(...w.wakes);
+      assert.equal(sent.length, 1, "one retry, carrying both");
+      assert.deepEqual(sent[0].merges.map((m) => m.pr).sort(), [7, 8]);
+      assert.deepEqual(readPendingMerges(), {});
     });
   });
 });

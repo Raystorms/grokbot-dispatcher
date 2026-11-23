@@ -39,7 +39,8 @@ export const pr = (o = {}) => ({
 /**
  * `state` is changed by the test between passes: `pr` (fields), `checks`, `required` (names, or [] for none),
  * `logs` (job id -> log text), `base` ({ sha: [{ name, conclusion }] }, newest first), `mergeError`, `rerunError`,
- * `allowed`, `updateBranchError`, `parents` (sha -> parent shas). A merge makes the PR MERGED at its head. An update-branch
+ * `allowed`, `updateBranchError`, `parents` (sha -> parent shas), `committers` (sha -> login, default `web-flow`),
+ * `baseAncestors` (shas the base's tip is ahead of). A merge makes the PR MERGED at its head. An update-branch
  * moves the head to UPDATED_HEAD, a merge commit of the old head and BASE_TIP (`updateBranchLag`: the head moves only
  * on the next PR read after that many reads).
  */
@@ -82,8 +83,12 @@ export function fakeCi(initial = {}) {
         pendingUpdate = { from: state.pr.headRefOid, lag: state.updateBranchLag ?? 0 };
         return ok({ message: "Updating pull request branch." });
       }
+      // `--jq` projects a commit's parents and committer (GitHub's own merges are committed by `web-flow`).
       const commit = /\/commits\/([0-9a-f]{40})$/.exec(url);
-      if (commit) return ok(state.parents[commit[1]] ?? []);
+      if (commit) return ok({ parents: state.parents[commit[1]] ?? [], committer: state.committers?.[commit[1]] ?? "web-flow" });
+      // The base compared with a commit: identical to its tip, ahead of one of its earlier commits, else diverged.
+      const compare = /\/compare\/([0-9a-f]{40})\.\.\.(.+)$/.exec(url);
+      if (compare) return ok(compare[1] === BASE_TIP ? "identical" : (state.baseAncestors ?? []).includes(compare[1]) ? "ahead" : "diverged");
       if (/\/commits\?sha=/.test(url)) return ok(Object.keys(state.base).map((sha) => ({ sha })));
       const m = /\/commits\/([0-9a-f]+)\/check-runs/.exec(url);
       if (m) {
