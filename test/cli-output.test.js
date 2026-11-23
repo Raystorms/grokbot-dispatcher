@@ -114,6 +114,7 @@ describe("failure codes", () => {
       "worktree-held",
       "worktree-missing",
       "worktree-not-fast-forward",
+      "worktree-not-on-pr",
     ]);
   });
 });

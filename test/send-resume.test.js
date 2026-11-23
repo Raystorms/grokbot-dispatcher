@@ -12,7 +12,7 @@ import { setBotName } from "../lib/state/bots.js";
 import { getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { gitIn, makeRepos } from "./repo-helpers.js";
+import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
 import { BOT_ID } from "./fixtures.js";
 
 guardChildProcesses();
@@ -137,19 +137,37 @@ describe("launch --worktree without --repo-path", () => {
       assert.equal(out.checkout.branch, "pr-7");
     }));
 
-  it("refuses --pr without --worktree, or with --base or --worktree-path", () =>
+  it("refuses --pr without --worktree, or with --base, naming the combination that works", () =>
     inHome(async (fake) => {
-      for (const [values, flags] of [
-        [{ pr: "7" }, {}],
-        [{ pr: "7", base: "main", branch: "x" }, { worktree: true }],
-        [{ pr: "7", "worktree-path": "/Users/me/x", branch: "x" }, { worktree: true }],
-      ]) {
-        await assert.rejects(launchWith(values, flags), /--pr needs --worktree/);
-      }
+      await assert.rejects(launchWith({ pr: "7" }, {}), (e) => /--pr needs --worktree/.test(e.message) && /Add --worktree/.test(e.problems[0].fix));
+      await assert.rejects(
+        launchWith({ pr: "7", base: "main", branch: "x" }),
+        (e) => /use only one of --pr or --base/.test(e.message) && /Drop --base to start from pull request #7's head/.test(e.problems[0].fix),
+      );
       await assert.rejects(launchWith({ pr: "seven" }), /launch --pr requires --pr <number>/);
       // A --worktree-path without --branch is refused, never swapped for a worktree of the project (Codex review).
       await assert.rejects(launchWith({ "worktree-path": "/Users/me/elsewhere" }), /--worktree-path needs --branch/);
       assert.equal(fake.calls.some((c) => c[0] === "prepare"), false);
+    }));
+
+  it("--pr with --worktree-path: launches into that worktree as it is when it has the pull request's head, else worktree-not-on-pr", () =>
+    inHome(async (fake, r) => {
+      gitIn(r.wt, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+      const out = await launchWith({ pr: "#7", "worktree-path": r.wt, branch: "feature" });
+      assert.deepEqual(out.checkout, { branch: "feature", pr: { number: 7, from: "origin", headSha: r.head } });
+      assert.deepEqual(fake.calls.find((c) => c[0] === "launch")[1], { type: "worktree", path: r.wt, branch: "feature" });
+      assert.equal(fake.calls.some((c) => c[0] === "prepare"), false, "used as it is, not prepared");
+
+      // Pull request #8 is one commit past the worktree: refused before the thread is made.
+      commitFile(r.wt, "more.txt", "more\n");
+      gitIn(r.wt, "push", "-q", "origin", "HEAD:refs/pull/8/head");
+      gitIn(r.wt, "reset", "-q", "--hard", "HEAD~1");
+      const before = fake.calls.length;
+      await assert.rejects(
+        launchWith({ pr: "8", "worktree-path": r.wt, branch: "feature" }),
+        (e) => e.code === "worktree-not-on-pr" && /behind it/.test(e.message) && /--repo-path <repo> --pr 8/.test(e.hint),
+      );
+      assert.equal(fake.calls.length, before, "nothing reached the backend");
     }));
 });
 
