@@ -54,13 +54,13 @@ export function specifiersIn(src, { dynamic = true } = {}) {
 
 /**
  * `import { a, b as c } from "x"` -> [{ from, names }] (names as exported, `from` resolved against the folder `rel`
- * is in), plus what the module takes from an `import("x")` (dynamicImportsIn: `const { a } = await import("x")`,
- * `(await import("x")).a`).
+ * is in; any quotes, outside comments), plus what the module takes from an `import("x")` (dynamicImportsIn:
+ * `const { a } = await import("x")`, `(await import("x")).a`).
  */
 export function importsIn(src, rel) {
   return [
-    ...[...src.matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?"([^"]+)"/g)].map((m) => ({
-      from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2])),
+    ...[...withoutComments(src).matchAll(/import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+|\w+)?\s*(?:from\s*)?(["'`])([^"'`]+)\2/g)].map((m) => ({
+      from: path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[3])),
       names: (m[1] ?? "").split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean),
     })),
     ...dynamicImportsIn(src, rel),
@@ -70,7 +70,7 @@ export function importsIn(src, rel) {
 /**
  * The names a module takes from the modules it loads with `import("x")`, outside comments:
  * `const { a, b: c } = await import("x")` (a, b) and `(await import("x")).a` (a). `[{ from, names }]`, as
- * importsOf gives them for static imports; one taken any other way (whole, as `const m = await import("x")`, or
+ * importsIn gives them for static imports; one taken any other way (whole, as `const m = await import("x")`, or
  * through `.then`) has no names, which the guards that go by name refuse (test/backends.test.js).
  */
 export function dynamicImportsIn(src, rel) {

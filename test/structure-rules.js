@@ -1,12 +1,13 @@
 /**
  * The checks test/structure.test.js runs, as pure functions over file lists and import edges, so the same check runs
- * on the real tree and on small inputs built to break it. Each returns a list of problems (strings); empty means it
- * passes. A new check (a registry, a banned literal) is one more function here and one more `it` there.
+ * on the real tree and on small inputs built to break it (test/structure-rules.test.js). Each returns a list of
+ * problems (strings); empty means it passes. A new check (a registry, a banned literal) is one more function here,
+ * one more `it` on the real tree and one on an input that breaks it.
  */
 import { builtinModules } from "node:module";
-import { specifiersIn, withoutComments } from "./import-scan.js";
+import { specifiersIn } from "./import-scan.js";
 
-/** Lines in a file's text, counted as `wc -l` does. */
+/** Lines in a file's text: each line ended by a newline, plus a last one without. */
 export const lineCount = (src) => (src === "" ? 0 : src.split("\n").length - (src.endsWith("\n") ? 1 : 0));
 
 /** The layer `rel` is in: the first row of `layers` whose `match` takes it, or null. */
@@ -14,10 +15,10 @@ export const layerOf = (rel, layers) => layers.find((l) => l.match(rel)) ?? null
 
 /**
  * Import edges that break the layer table: `{ from, to }` pairs (repo-relative paths) where `to`'s layer sits above
- * `from`'s and isn't one `from`'s layer may also use (`layer.mayUse`), plus the backend rules: a backend folder
- * (`lib/backend/<x>/`) never loads another backend's folder, and code outside lib/backend/ loads only the files
- * `backendOpen` lists from it. `allowed` is the exceptions, `"from -> to"`; one that no longer happens is a problem
- * too, so the list only shrinks.
+ * `from`'s and isn't one `from`'s layer may also use (`layer.mayUse`), or `to` is in no layer; plus the backend rules:
+ * a backend folder (`lib/backend/<x>/`) never loads another backend's folder, and code outside lib/backend/ loads only
+ * the files `backendOpen` lists from it. `allowed` is the exceptions, `"from -> to"`; one that no longer happens is a
+ * problem too, so the list only shrinks. An edge from a file in no layer is left to unplacedFiles.
  */
 export function layerProblems(edges, { layers, backendOpen, allowed }) {
   const out = [];
@@ -26,10 +27,11 @@ export function layerProblems(edges, { layers, backendOpen, allowed }) {
   for (const { from, to } of edges) {
     const key = `${from} -> ${to}`;
     const a = layerOf(from, layers);
+    if (!a) continue;
     const b = layerOf(to, layers);
-    if (!a || !b) continue; // layerless files are reported by unplacedFiles
     const why = [];
-    if (b.rank > a.rank && !(a.mayUse ?? []).includes(b.name)) why.push(`${a.name} may not import ${b.name}`);
+    if (!b) why.push(`${to} is in no layer`);
+    else if (b.rank > a.rank && !(a.mayUse ?? []).includes(b.name)) why.push(`${a.name} may not import ${b.name}`);
     const fa = backendFolder(from);
     const fb = backendFolder(to);
     if (fa && fb && fa !== fb) why.push(`backend ${fa} may not load backend ${fb}'s folder`);
@@ -149,99 +151,149 @@ export function sizeProblems(files, { ceilings, noNote, maxLines = 400, noteWith
   return out;
 }
 
-const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "with", "function", "return", "else", "do", "try", "typeof", "await", "new"]);
-const ID = "[A-Za-z_$][\\w$]*";
-/** The start of a named function: a declaration, a const/let bound to one, a method, or an object property. */
-const FUNCTION_HEAD = new RegExp(
-  [
-    `^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(${ID})\\s*\\(`,
-    `^(\\s*)(?:export\\s+)?(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
-    `^(\\s*)(?:static\\s+)?(?:async\\s+)?\\*?(${ID})\\s*\\(`,
-    `^(\\s*)(${ID})\\s*:\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
-  ].join("|"),
-);
-/** A line that ends a function's head and opens its body: `) {`, `) => {`, `x => {`. */
-const BODY_OPEN = /(?:\)|=>)\s*\{\s*$/;
+/** Characters after which a `/` starts a regex rather than dividing. */
+const BEFORE_REGEX = new Set("(,=:[!&|?{};+-*%<>~^".split(""));
 
 /**
- * For each line of `src`, whether it starts inside a template literal, a string or a block comment: such a line is
- * text, not code, so its indentation says nothing about where a function ends. Reads strings, comments, regex
- * literals and `${…}` inside templates (nested templates too).
+ * `src` read as code: `code` is `src` with every string, template text, regex literal and comment blanked to spaces
+ * (newlines kept, so offsets and lines still line up; code inside a template's `${…}` is kept), and `inText[i]` says
+ * whether line i starts inside one of them. A line that starts in text says nothing about the code's indentation.
  */
-export function linesInText(src) {
-  const out = [false];
-  /** Brace depth of each `${…}` the scan is inside, innermost last. */
+export function scanText(src) {
+  const inText = [false];
+  const code = [];
+  /** Brace depth inside each `${…}` the scan is in, innermost last. */
   const exprs = [];
   let mode = "code"; // code | line | block | sq | dq | tpl | re
   let inClass = false;
-  /** The last non-space character outside text: decides whether a `/` starts a regex or divides. */
-  let prev = "";
+  /** Index of the last non-space code character: whether a `/` after it starts a regex. */
+  let prev = -1;
+  const blank = (c) => (c === "\n" ? "\n" : " ");
+  const newline = () => {
+    // A line comment, a string or a regex ends at the line's end (an unclosed one is a parse slip; recover here).
+    if (mode === "line" || mode === "sq" || mode === "dq" || mode === "re") mode = "code";
+    inText.push(mode !== "code");
+  };
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     const n = src[i + 1];
     if (c === "\n") {
-      if (mode === "line") mode = "code";
-      out.push(mode !== "code" && mode !== "re");
+      code.push("\n");
+      if ((mode === "sq" || mode === "dq") && src[i - 1] === "\\") {
+        inText.push(true); // a line continued inside a string
+        continue;
+      }
+      newline();
       continue;
     }
-    if (mode === "line") continue;
+    if (mode === "line") {
+      code.push(" ");
+      continue;
+    }
     if (mode === "block") {
+      code.push(" ");
       if (c === "*" && n === "/") {
+        code.push(" ");
         mode = "code";
         i++;
       }
       continue;
     }
-    if (mode === "sq" || mode === "dq") {
-      if (c === "\\") i++;
-      else if (c === (mode === "sq" ? "'" : '"')) mode = "code";
-      continue;
-    }
-    if (mode === "re") {
-      if (c === "\\") i++;
-      else if (c === "[") inClass = true;
-      else if (c === "]") inClass = false;
-      else if (c === "/" && !inClass) mode = "code";
-      continue;
-    }
-    if (mode === "tpl") {
-      if (c === "\\") i++;
-      else if (c === "`") mode = "code";
-      else if (c === "$" && n === "{") {
+    if (mode === "sq" || mode === "dq" || mode === "re" || mode === "tpl") {
+      if (c === "\\") {
+        code.push(" ");
+        if (n === "\n" && mode === "tpl") {
+          // An escaped newline in a template is still a line of the file.
+          code.push("\n");
+          inText.push(true);
+          i++;
+        } else if (n !== undefined && n !== "\n") {
+          code.push(" ");
+          i++;
+        }
+        continue;
+      }
+      if (mode === "tpl" && c === "$" && n === "{") {
+        code.push(" ", " ");
         exprs.push(0);
         mode = "code";
         i++;
+        continue;
       }
+      code.push(" ");
+      if (mode === "re") {
+        if (c === "[") inClass = true;
+        else if (c === "]") inClass = false;
+        else if (c === "/" && !inClass) mode = "code";
+      } else if (c === (mode === "sq" ? "'" : mode === "dq" ? '"' : "`")) mode = "code";
+      if (mode === "code") prev = i;
       continue;
     }
     // code
-    if (c === "/" && n === "/") mode = "line";
-    else if (c === "/" && n === "*") {
+    if (c === "/" && n === "/") {
+      mode = "line";
+      code.push(" ");
+      continue;
+    }
+    if (c === "/" && n === "*") {
       mode = "block";
+      code.push(" ", " ");
       i++;
-    } else if (c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev) || /\b(?:return|typeof|case)$/.test(src.slice(Math.max(0, i - 8), i).trimEnd()))) {
-      mode = "re";
-      inClass = false;
-    } else if (c === "'") mode = "sq";
-    else if (c === '"') mode = "dq";
-    else if (c === "`") mode = "tpl";
-    else if (c === "{" && exprs.length) exprs[exprs.length - 1]++;
-    else if (c === "}" && exprs.length) {
+      continue;
+    }
+    if (c === "/") {
+      const p = prev < 0 ? "" : src[prev];
+      const doubled = (p === "+" || p === "-") && src[prev - 1] === p; // `a++ / 2` divides
+      const keyword = /\b(?:return|typeof|case|in|of|delete|void|throw)$/.test(src.slice(Math.max(0, i - 10), i).trimEnd());
+      if (p === "" || keyword || (BEFORE_REGEX.has(p) && !doubled)) {
+        mode = "re";
+        inClass = false;
+        code.push(" ");
+        continue;
+      }
+    }
+    if (c === "'" || c === '"' || c === "`") {
+      mode = c === "'" ? "sq" : c === '"' ? "dq" : "tpl";
+      code.push(" ");
+      continue;
+    }
+    if (exprs.length && c === "{") exprs[exprs.length - 1]++;
+    if (exprs.length && c === "}") {
       if (exprs[exprs.length - 1] === 0) {
         exprs.pop();
         mode = "tpl";
-      } else exprs[exprs.length - 1]--;
+        code.push(" ");
+        continue;
+      }
+      exprs[exprs.length - 1]--;
     }
-    if (mode === "code" && !/\s/.test(c)) prev = c;
-    else if (mode !== "code") prev = "x";
+    code.push(c);
+    if (!/\s/.test(c)) prev = i;
   }
-  return out;
+  return { code: code.join(""), inText };
 }
+
+/** For each line of `src`, whether it starts inside a template, a string, a regex or a block comment (scanText). */
+export const linesInText = (src) => scanText(src).inText;
+
+const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "with", "function", "return", "else", "do", "try", "typeof", "await", "new"]);
+const ID = "[A-Za-z_$][\\w$]*";
+/** The start of a named function: a declaration, a const/let bound to one, a method (getters too), or a property. */
+const FUNCTION_HEAD = new RegExp(
+  [
+    `^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(${ID})\\s*\\(`,
+    `^(\\s*)(?:export\\s+)?(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
+    `^(\\s*)(?:static\\s+)?(?:async\\s+)?(?:get\\s+|set\\s+)?\\*?(${ID})\\s*\\(`,
+    `^(\\s*)(${ID})\\s*:\\s*(?:async\\s+)?(?:function\\b|\\(|${ID}\\s*=>)`,
+  ].join("|"),
+);
+/** A line that ends a function's head and opens its body: `) {`, `) => {`, `x => {`, `=> ({`. */
+const BODY_OPEN = /(?:\)|=>)\s*\(?\{\s*$/;
 
 /**
  * The named functions in `src` and their length in lines, head to closing brace, read by indentation (the code is
- * formatted, so a body's closing brace sits at its head's indent; lines inside templates, strings and comments are
- * skipped). `[{ name, line, lines }]`; anonymous callbacks are not counted.
+ * formatted, so a body's closing brace sits at its head's indent; lines that start inside a template, a string or a
+ * comment are skipped). `[{ name, line, lines }]`; anonymous callbacks are not counted.
  */
 export function functionsIn(src) {
   const lines = src.split(/\r?\n/);
@@ -291,7 +343,8 @@ export const isFactory = (name) => /^create[A-Z]/.test(name);
 
 /**
  * Function sizes against the ratchet. `files` is `[{ rel, src }]`; `ceilings` is `{ "rel#name": lines }`, and
- * `rel#name~2` for a second function of that name. A function over `maxLines` (factories aside) must have a ceiling and be at exactly it, as sizeProblems does for files.
+ * `rel#name~2` for a second function of that name. A function over `maxLines` (factories aside) must have a ceiling and
+ * be at exactly it, as sizeProblems does for files.
  */
 export function functionProblems(files, { ceilings, maxLines = 150 }) {
   const out = [];
@@ -332,17 +385,15 @@ export function partsAssigned(src) {
   return [...src.matchAll(/^ {2}ctx\.(\w+)\s*=(?!=)/gm)].map((m) => m[1]);
 }
 
-/** The names `src` reads off `ctx`, outside comments: `ctx.x` and `const { x } = ctx`. */
+/** The names destructured in `{ a, b: c, d = 1 }` text: a, b, d. */
+const destructured = (inner) => inner.split(",").map((n) => n.trim().split(/\s*[:=]\s*/)[0]).filter(Boolean);
+
+/** The names `src` reads off `ctx`, in code (not comments or strings): `ctx.x` and `const { x } = ctx`. */
 export function ctxNamesIn(src) {
-  const code = withoutComments(src);
+  const { code } = scanText(src);
   const names = new Set();
-  for (const m of code.matchAll(/\bctx\??\.(\w+)/g)) names.add(m[1]);
-  for (const m of code.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b(?!\s*\.)/g)) {
-    for (const n of m[1].split(",")) {
-      const name = n.trim().split(/\s*[:=]\s*/)[0];
-      if (name) names.add(name);
-    }
-  }
+  for (const m of code.matchAll(/\bctx\s*\??\.\s*(\w+)/g)) names.add(m[1]);
+  for (const m of code.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b(?!\s*\??\.)/g)) for (const n of destructured(m[1])) names.add(n);
   return names;
 }
 
@@ -367,31 +418,95 @@ export function ctxEdgeProblems(files, parts, expected) {
   return out;
 }
 
+/** Index of the bracket that closes the one at `at` in `code` (strings and comments already blanked), or code.length. */
+function closing(code, at) {
+  const open = code[at];
+  const close = { "{": "}", "(": ")", "[": "]" }[open];
+  let depth = 0;
+  for (let i = at; i < code.length; i++) {
+    if (code[i] === open) depth++;
+    else if (code[i] === close && --depth === 0) return i;
+  }
+  return code.length;
+}
+
 /**
- * Parts a factory reads off ctx while it is being created: in a statement of the factory's own body (two-space indent),
- * `const { delivery } = ctx`, `const d = ctx.delivery.deliver`, `ctx.folds.reset()`. The parts are assigned after
- * every factory has run, so what it reads is undefined. A statement that only defines a function (`=>`, `function`)
- * reads ctx later, when it is called, and the target of an assignment (`ctx.x = …`) is not a read.
+ * `code` (from scanText) with the body of every function defined in it blanked: arrow functions (a block or an
+ * expression), `function` expressions and method shorthand. What is left runs when `code` runs, not later.
+ */
+export function withoutFunctionBodies(code) {
+  const out = code.split("");
+  const wipe = (from, to) => {
+    for (let k = from; k <= to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  const skipSpace = (k) => {
+    while (k < code.length && /\s/.test(code[k])) k++;
+    return k;
+  };
+  let i = 0;
+  while (i < code.length) {
+    if (code.startsWith("=>", i)) {
+      const j = skipSpace(i + 2);
+      let end;
+      if (code[j] === "{") end = closing(code, j);
+      else {
+        // An expression body: up to the comma, semicolon or closing bracket that ends it (or its line's end).
+        end = j;
+        while (end < code.length) {
+          const c = code[end];
+          if ("([{".includes(c)) end = closing(code, end) + 1;
+          else if (",;)]}\n".includes(c)) break;
+          else end++;
+        }
+        end--;
+      }
+      wipe(i, end);
+      i = end + 1;
+      continue;
+    }
+    const word = /^[A-Za-z_$][\w$]*/.exec(code.slice(i, i + 64));
+    if (word && (i === 0 || !/[\w$.]/.test(code[i - 1]))) {
+      const after = skipSpace(i + word[0].length);
+      const isFunction = word[0] === "function";
+      // `name(…) {`: method shorthand (a call is never followed by a block), unless name is a statement keyword.
+      const isMethod = !KEYWORDS.has(word[0]) && code[after] === "(" && code[skipSpace(closing(code, after) + 1)] === "{";
+      if (isFunction || isMethod) {
+        const paren = code.indexOf("(", i);
+        const brace = paren < 0 ? -1 : skipSpace(closing(code, paren) + 1);
+        if (brace >= 0 && code[brace] === "{") {
+          const end = closing(code, brace);
+          wipe(i, end);
+          i = end + 1;
+          continue;
+        }
+      }
+      i += word[0].length;
+      continue;
+    }
+    i++;
+  }
+  return out.join("");
+}
+
+/**
+ * Parts a core factory (`createX(ctx)`) reads off ctx while it is being created: anything in its body that runs then
+ * (`const { delivery } = ctx`, `const d = ctx.delivery.deliver`, `ctx.folds.reset()`, at any depth, not inside a
+ * function it defines). The parts are assigned after every factory has run, so what it reads is undefined. The target
+ * of an assignment (`ctx.x = …`) is not a read.
  */
 export function earlyPartReads(rel, src, parts) {
   const partSet = new Set(parts);
-  const lines = src.split(/\r?\n/);
-  const text = linesInText(src);
+  const { code } = scanText(src);
+  const codeLines = code.split("\n");
   const out = [];
-  const flag = (name) => {
-    if (partSet.has(name)) out.push(`${rel}: takes ctx.${name} at creation, before it is assigned`);
-  };
-  lines.forEach((line, i) => {
-    if (text[i] || !/^ {2}\S/.test(line)) return;
-    const code = withoutComments(line);
-    const destructure = /^ {2}(?:const|let|var)\s+\{([^{}]*)\}\s*=\s*ctx\s*;?\s*$/.exec(code);
-    if (destructure) {
-      for (const n of destructure[1].split(",")) flag(n.trim().split(/\s*[:=]\s*/)[0]);
-      return;
-    }
-    const read = code.replace(/^ {2}ctx\.\w+\s*=(?!=)/, "");
-    if (/=>|\bfunction\b/.test(read)) return;
-    for (const m of read.matchAll(/\bctx\??\.(\w+)/g)) flag(m[1]);
-  });
+  for (const f of functionsIn(src)) {
+    if (!isFactory(f.name) || !/\(\s*ctx\b/.test(codeLines[f.line - 1])) continue;
+    const body = withoutFunctionBodies(codeLines.slice(f.line, f.line + f.lines - 2).join("\n"));
+    const flag = (name) => {
+      if (partSet.has(name)) out.push(`${rel}: ${f.name} takes ctx.${name} at creation, before it is assigned`);
+    };
+    for (const m of body.matchAll(/\bctx\s*\??\.\s*(\w+)(\s*=(?![=>]))?/g)) if (!m[2]) flag(m[1]);
+    for (const m of body.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b(?!\s*\??\.)/g)) for (const n of destructured(m[1])) flag(n);
+  }
   return out;
 }

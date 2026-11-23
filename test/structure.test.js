@@ -3,11 +3,12 @@
  * function sizes, and which parts of the watcher core reach which others through ctx. Every baseline here is a
  * ratchet: an entry that no longer applies fails until it is taken off, and a size that went down fails until its
  * ceiling comes down with it, so each list only gets shorter. The checks themselves are pure functions in
- * test/structure-rules.js; the second half of this file feeds them inputs built to break them.
+ * test/structure-rules.js, fed inputs built to break them in test/structure-rules.test.js; the end of this file does
+ * the same for the layer table.
  *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
- * returns a list of problems, add its table here, and give it one `it` on the real tree and one on an input that
- * breaks it.
+ * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
+ * test/structure-rules.test.js on an input that breaks it.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -285,31 +286,7 @@ describe("structure: the real tree", () => {
   });
 });
 
-describe("structure: inputs built to break it", () => {
-  const lines = (n, line = "x;") => `${Array.from({ length: n }, () => line).join("\n")}\n`;
-
-  it("finds a cycle, a self-import, and one that is gone", () => {
-    const graph = new Map([
-      ["a", new Set(["b"])],
-      ["b", new Set(["c"])],
-      ["c", new Set(["a"])],
-      ["d", new Set(["d"])],
-      ["e", new Set(["a"])],
-    ]);
-    assert.deepEqual(cyclesIn(graph), [["a", "b", "c"], ["d"]]);
-    assert.deepEqual(cycleProblems(cyclesIn(graph), []), ["import cycle: a <-> b <-> c", "import cycle: d"]);
-    assert.deepEqual(cycleProblems(cyclesIn(graph), [["c", "a", "b"], ["d"]]), []);
-    assert.deepEqual(cycleProblems([], [["a", "b"]]), ["allowed cycle a <-> b is gone; take it off the list"]);
-  });
-
-  it("walks a long import chain without overflowing", () => {
-    const graph = new Map(Array.from({ length: 50_000 }, (_, i) => [i, new Set(i < 49_999 ? [i + 1] : [0])]));
-    assert.equal(cyclesIn(graph)[0].length, 50_000);
-    // Two loops of numbered nodes: the result's sort takes nodes that aren't strings.
-    const two = new Map([[1, [2]], [2, [1]], [3, [4]], [4, [3]]]);
-    assert.deepEqual(cyclesIn(two).map((c) => c.length), [2, 2]);
-  });
-
+describe("structure: the layer table on edges built to break it", () => {
   it("flags a banned edge, a backend reaching another's folder, and a stale exception", () => {
     const check = (edges, allowed = {}) => layerProblems(edges, { layers: LAYERS, backendOpen: BACKEND_OPEN, allowed });
     assert.deepEqual(check([{ from: "lib/state/x.js", to: "lib/cli/y.js" }]), ["lib/state/x.js -> lib/cli/y.js: state may not import cli"]);
@@ -330,113 +307,5 @@ describe("structure: inputs built to break it", () => {
     assert.deepEqual(check([{ from: "lib/state/x.js", to: "lib/cli/y.js" }], { "lib/state/x.js -> lib/cli/y.js": "test" }), []);
     assert.deepEqual(check([], { "lib/state/x.js -> lib/cli/y.js": "test" }), ["lib/state/x.js -> lib/cli/y.js: allowed, but no longer breaks the table; take it off the list"]);
     assert.deepEqual(unplacedFiles(["lib/newdir/x.js", "lib/x.js"], LAYERS), ["lib/newdir/x.js: in no layer"]);
-  });
-
-  it("flags an oversized file, a grown or shrunk ceiling, and a missing size note", () => {
-    const note = "// Over 400 lines: one state machine.\n";
-    assert.deepEqual(sizeProblems([{ rel: "lib/ok.js", src: lines(400) }], { ceilings: {}, noNote: [] }), []);
-    assert.deepEqual(sizeProblems([{ rel: "lib/new.js", src: note + lines(400) }], { ceilings: {}, noNote: [] }), [
-      "lib/new.js: 401 lines, over 400; split it (a new file may not be over 400 lines)",
-    ]);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: { "lib/big.js": 500 }, noNote: [] }), [
-      'lib/big.js: 500 lines with no "Over 400 lines: …" note in its first 20 lines',
-    ]);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] }), []);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: note + lines(499) }], { ceilings: { "lib/big.js": 500 }, noNote: [] }), []);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(501) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] })[0], /grew to 501/);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(450) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] })[0], /lower its ceiling from 500 to 450/);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(300) }], { ceilings: { "lib/big.js": 500 }, noNote: [] })[0], /no longer over 400/);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: note + lines(499) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] })[0], /take it off the no-note list/);
-  });
-
-  it("finds long functions of every form, checks a factory's inner ones, and leaves the factory and callbacks alone", () => {
-    const body = (n, indent = "    ") => lines(n, `${indent}x();`);
-    const src = [
-      "export function createThing(ctx) {",
-      "  function inner() {",
-      body(160).trimEnd(),
-      "  }",
-      "  const arrow = async (a) => {",
-      body(10).trimEnd(),
-      "  };",
-      "  withLock(path, async () => {",
-      body(200).trimEnd(),
-      "  });",
-      "  return {",
-      "    method(a, b) {",
-      body(151, "      ").trimEnd(),
-      "    },",
-      "    prop: (a) => {",
-      body(5, "      ").trimEnd(),
-      "    },",
-      "  };",
-      "}",
-      "export async function multi(",
-      "  a,",
-      "  b,",
-      ") {",
-      body(3, "  ").trimEnd(),
-      "}",
-    ].join("\n");
-    const found = Object.fromEntries(functionsIn(src).map((f) => [f.name, f.lines]));
-    assert.deepEqual(found, { createThing: 540, inner: 162, arrow: 12, method: 153, prop: 7, multi: 8 });
-    assert.deepEqual(functionProblems([{ rel: "lib/x.js", src }], { ceilings: {} }), [
-      "lib/x.js#inner: 162 lines, over 150; split it",
-      "lib/x.js#method: 153 lines, over 150; split it",
-    ]);
-    assert.deepEqual(functionProblems([{ rel: "lib/x.js", src }], { ceilings: { "lib/x.js#inner": 162, "lib/x.js#method": 153 } }), []);
-    assert.match(functionProblems([{ rel: "lib/x.js", src }], { ceilings: { "lib/x.js#inner": 170, "lib/x.js#method": 153 } })[0], /lower its ceiling from 170 to 162/);
-    assert.match(functionProblems([{ rel: "lib/x.js", src }], { ceilings: { "lib/x.js#inner": 162, "lib/x.js#method": 153, "lib/x.js#gone": 200 } })[0], /gone/);
-  });
-
-  it("measures a function holding a multi-line template, skips a `function () {` callback, and tells same-named ones apart", () => {
-    // 160 lines of template text at no indent, each with a `${…}` holding a nested template and braces.
-    const textLine = (i) => "text " + i + " ${a ? `x` : { b: 1 }.b} // not a comment";
-    const tpl = ["export function help() {", "  return `", ...Array.from({ length: 160 }, (_, i) => textLine(i)), "`;", "}"];
-    assert.deepEqual(functionsIn(tpl.join("\n")), [{ name: "help", line: 1, lines: 164 }]);
-    const handler = ['byId("go").addEventListener("click", function () {', '  run("}");', "});"].join("\n");
-    assert.deepEqual(functionsIn(handler), []);
-    const big = (name) => [`  ${name}() {`, ...Array.from({ length: 151 }, () => "    x();"), "  },"];
-    const twice = ["const a = {", ...big("open"), "};", "const b = {", ...big("open"), "};"].join("\n");
-    assert.deepEqual(functionProblems([{ rel: "lib/x.js", src: twice }], { ceilings: {} }), [
-      "lib/x.js#open: 153 lines, over 150; split it",
-      "lib/x.js#open~2: 153 lines, over 150; split it",
-    ]);
-  });
-
-  it("flags a new ctx edge, a dropped one, a part taken at creation, and a node: import in the core", () => {
-    const parts = ["delivery", "folds", "evaluate"];
-    const src = [
-      "export function createX(ctx) {",
-      "  const { state, log } = ctx;",
-      "  function go() {",
-      "    const { folds } = ctx;",
-      "    return ctx.delivery.deliver(folds);",
-      "  }",
-      "}",
-    ].join("\n");
-    const files = [{ rel: "lib/watcher/core/x.js", src }];
-    assert.deepEqual(ctxEdgeProblems(files, parts, { "lib/watcher/core/x.js": ["delivery", "folds"] }), []);
-    assert.deepEqual(ctxEdgeProblems(files, parts, { "lib/watcher/core/x.js": ["folds"] }), [
-      "lib/watcher/core/x.js: reaches ctx.delivery, not in its row; add the edge on purpose",
-    ]);
-    assert.deepEqual(ctxEdgeProblems(files, parts, { "lib/watcher/core/x.js": ["delivery", "evaluate", "folds"] }), [
-      "lib/watcher/core/x.js: no longer reaches ctx.evaluate; take it off its row",
-    ]);
-    assert.deepEqual(earlyPartReads("x.js", src, parts), []);
-    assert.deepEqual(earlyPartReads("x.js", "  const { log, delivery } = ctx;\n  const f = ctx.folds;\n", parts), [
-      "x.js: takes ctx.delivery at creation, before it is assigned",
-      "x.js: takes ctx.folds at creation, before it is assigned",
-    ]);
-    const early = ["  const deliver = ctx.delivery.deliver", "  ctx.folds.reset()", "  const later = () => ctx.evaluate();", "  ctx.evaluate = () => go(); // ctx.delivery"].join("\n");
-    assert.deepEqual(earlyPartReads("x.js", early, parts), [
-      "x.js: takes ctx.delivery at creation, before it is assigned",
-      "x.js: takes ctx.folds at creation, before it is assigned",
-    ]);
-    // Only code counts: an edge named in a comment is no edge.
-    const commented = [{ rel: "lib/watcher/core/x.js", src: "// see ctx.delivery.deliver\n/* ctx.folds */\nctx.evaluate();\n" }];
-    assert.deepEqual(ctxEdgeProblems(commented, parts, { "lib/watcher/core/x.js": ["evaluate"] }), []);
-    assert.deepEqual(partsAssigned("  ctx.delivery = createDelivery(ctx);\n    ctx.config = config;\n  ctx.evaluate = () => evaluate();\n"), ["delivery", "evaluate"]);
-    assert.deepEqual(builtinsIn('import { a } from "./a.js";\n// import fs from "node:fs";\nimport fs from "node:fs";\nconst p = await import("path");\n'), ["node:fs", "path"]);
   });
 });

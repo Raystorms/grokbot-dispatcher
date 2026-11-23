@@ -16,7 +16,7 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 
 ## Structure
 
-- **Layers.** Leaves (`lib/*.js`, `backend/default.js`) → `wake`, `usage` → `state` → `worktree`, `repo`, `sessions`, `notifiers`, `tray` → `backend/<name>` → the backend contract (`backend/index.js`, `backend/status.js`) → `watcher/core` → `watcher` → `cli`, `setup-ui`. Import only downward; the services and everything outside `lib/backend/` reach a backend only through the contract, and a backend never loads another's folder; `test/structure.test.js` holds the table and its few exceptions, each with a reason.
+- **Layers.** Leaves (`lib/*.js`, `backend/default.js`, `backend/errors.js`) → `wake`, `usage` → `state` → `worktree`, `repo`, `sessions`, `notifiers`, `tray` → `backend/<name>` → the backend contract (`backend/index.js`, `backend/status.js`) → `watcher/core` → `watcher` → `cli`, `setup-ui`. Import only downward; the services and everything outside `lib/backend/` reach a backend only through the contract and its leaves, and a backend never loads another's folder; `test/structure.test.js` holds the table and its few exceptions, each with a reason.
 - **No import cycles**, static or dynamic. Shared code goes down a layer, not sideways.
 - **`lib/watcher/core/` is pure**: no `node:` imports, all I/O through `deps`. A new `ctx.<part>` edge is added to the test's map on purpose.
 - **Decide, then act.** Keep decisions (gates, phase changes, holds) in pure functions that return a result; the caller logs, records and sends.
