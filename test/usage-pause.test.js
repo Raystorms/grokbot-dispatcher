@@ -23,10 +23,14 @@ import {
   RESUME_MARGIN_MS,
   RESUME_MESSAGE,
   resolvePauseThresholds,
+  pauseRecovered,
   usageRecovered,
 } from "../lib/usage/pause/policy.js";
 import { windowScope } from "../lib/usage/windows.js";
 import { nextHint } from "../lib/wake/hints.js";
+import { createUsageReader } from "../lib/wake/usage.js";
+// The accounts as the t3 backend's wake reader builds them from T3's provider caches (raw usedPercent included).
+import { usageAccount } from "../lib/backend/t3/usage.js";
 import { parseNotifyConfig, readNotifyConfig, setBotPauseAt } from "../lib/state/notify-config.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
@@ -260,6 +264,41 @@ describe("low-usage pause: 5-hour and weekly thresholds", () => {
     assert.equal(usageRecovered(usageBlock(60, { weeklyLeft: 1 }), TH), false);
   });
 
+  it("ends a pause early only once every window that tripped it is in the usage and back at or above its threshold", () => {
+    const weeklyPause = { windows: [{ id: "seven_day", scope: "weekly", pauseAt: 2, percentLeft: 1 }] };
+    assert.equal(pauseRecovered(usageBlock(60, { weeklyLeft: 11 }), weeklyPause, TH), true);
+    assert.equal(pauseRecovered(usageBlock(60, { weeklyLeft: 1 }), weeklyPause, TH), false);
+    // A read that shows only the 5-hour window is no evidence the weekly one recovered.
+    const sessionOnly = usageBlock(60);
+    sessionOnly.claude.claudeAgent.windows = sessionOnly.claude.claudeAgent.windows.filter((w) => w.id === "five_hour");
+    assert.equal(usageRecovered(sessionOnly, TH), true, "the plain check would have taken it");
+    assert.equal(pauseRecovered(sessionOnly, weeklyPause, TH), false);
+    const unknownWeekly = usageBlock(60, { weeklyLeft: null });
+    assert.equal(pauseRecovered(unknownWeekly, weeklyPause, TH), false, "a weekly window with no number is not known");
+    assert.equal(pauseRecovered({ at: T0, error: "timeout" }, weeklyPause, TH), false);
+  });
+
+  it("judges the pause by unrounded usage from the real reader: 1.5% weekly left is under 2%, though a wake shows 2%", async () => {
+    const provider = {
+      driver: "claudeAgent",
+      auth: { status: "authenticated" },
+      usageLimits: {
+        checkedAt: new Date(START).toISOString(),
+        windows: [
+          { id: "five_hour", label: "Session", kind: "session", usedPercent: 40, resetsAt: RESET },
+          { id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 98.5, resetsAt: WEEKLY_RESET },
+        ],
+      },
+    };
+    const reader = createUsageReader({ read: async () => [usageAccount(provider, "claudeAgent")], now: () => START });
+    const shown = await reader.forWake("claudeAgent");
+    assert.equal(shown.claude.claudeAgent.windows[1].percentLeft, 2, "the wake's block is rounded");
+    assert.equal(lowUsage(shown, TH), null, "which would read as not under 2%");
+    const exact = await reader.forWake("claudeAgent", { exact: true });
+    assert.equal(exact.claude.claudeAgent.windows[1].percentLeft, 1.5);
+    assert.deepEqual(lowUsage(exact, TH).windows.map((w) => [w.id, w.percentLeft]), [["seven_day", 1.5]]);
+  });
+
   it("maps every provider's windows: the model mapping first, then the window's kind, then a weekly-looking id; anything else follows the 5-hour threshold", () => {
     const scope = (w, instanceId, model) => windowScope(w, { instanceId, model });
     assert.equal(scope({ id: "seven_day" }, "claudeAgent"), "weekly");
@@ -270,7 +309,9 @@ describe("low-usage pause: 5-hour and weekly thresholds", () => {
     assert.equal(scope({ id: "3p-weekly" }, "antigravity", "claude-sonnet-5-5"), "weekly");
     // No mapping (an instance the dispatcher has no table for): the kind, then the id.
     assert.equal(scope({ id: "w1", kind: "weekly" }, "someProvider"), "weekly");
-    assert.equal(scope({ id: "weekly", kind: "session" }, "someProvider"), "session", "a stated kind wins over the id");
+    assert.equal(scope({ id: "pool-weekly", kind: "session" }, "someProvider"), "weekly", "a weekly-looking id is weekly whatever other kind it reports");
+    assert.equal(scope({ id: "weekly", kind: "session" }, "someProvider"), "weekly");
+    assert.equal(scope({ id: "pool-5h", kind: "session" }, "someProvider"), "session");
     assert.equal(scope({ id: "pool-weekly" }, "someProvider"), "weekly");
     assert.equal(scope({ id: "monthly", kind: "monthly" }, "someProvider"), "session", "a kind neither 5-hour nor weekly follows the 5-hour threshold");
     assert.equal(scope({ id: "x" }, "someProvider"), "session");
@@ -333,7 +374,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
  * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
-function setup({ pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
+function setup({ usageForWake, pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -358,10 +399,12 @@ function setup({ pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft
     log: (event, fields) => logs.push({ event, ...fields }),
     dryRun,
     now: () => clock,
-    usageForWake: async () => {
-      if (usageGate?.promise) await usageGate.promise;
-      return usageBlock(percentLeft(), { weeklyLeft: weeklyLeft() });
-    },
+    usageForWake:
+      usageForWake ??
+      (async () => {
+        if (usageGate?.promise) await usageGate.promise;
+        return usageBlock(percentLeft(), { weeklyLeft: weeklyLeft() });
+      }),
     fetchProjection: async () => {
       if (gate) await gate.promise;
       return projectionFor(live, { steer, runs: pastRuns });
@@ -591,6 +634,121 @@ describe("low-usage pause: the watcher", () => {
     assert.equal(wake.status, "paused-low-usage");
     assert.deepEqual([wake.pauseWindow, wake.pauseAt, wake.percentLeft, wake.resetAt], ["weekly", 2, 1.5, WEEKLY_RESET]);
     assert.equal(nextHint(wake), `paused (weekly under 2%): resumes at ${wake.resumeAt}`);
+  });
+
+  it("the watcher asks the reader for unrounded usage: 1.5% weekly left pauses, and keeps a paused thread waiting", async () => {
+    let weeklyUsed = 98.5;
+    const provider = () => ({
+      driver: "claudeAgent",
+      auth: { status: "authenticated" },
+      usageLimits: {
+        checkedAt: new Date(START).toISOString(),
+        windows: [
+          { id: "five_hour", label: "Session", kind: "session", usedPercent: 40, resetsAt: RESET },
+          { id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: weeklyUsed, resetsAt: WEEKLY_RESET },
+        ],
+      },
+    });
+    // No cache between reads here, so each look sees the usage as the test sets it.
+    const reader = createUsageReader({ read: async () => [usageAccount(provider(), "claudeAgent")], ttlMs: 0, now: () => START });
+    const t = setup({ pauseAt: 10, usageForWake: reader.forWake });
+    await t.show(running("run_1"));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "1.5% is under the 2% weekly threshold");
+    assert.deepEqual([t.state.pauses.a.pauseWindow, t.state.pauses.a.percentLeft], ["weekly", 1.5]);
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts[0].status, "paused-low-usage");
+    // Still 1.5% (shown as 2% on a wake): it keeps waiting.
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+    // 2.4% is at or above 2%: resumed.
+    weeklyUsed = 97.6;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_EARLY_MESSAGE]);
+  });
+
+  it("during a 5-hour pause, a weekly window that goes low moves the resume to its reset, and the 5-hour reset itself checks usage first", async () => {
+    let weekly = 50;
+    let session = 5;
+    const t = setup({ pauseAt: 10, percentLeft: () => session, weeklyLeft: () => weekly });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts[0].pauseWindow, "5-hour");
+    assert.equal(t.state.pauses.a.resetAt, RESET);
+    // Weekly drops under 2% while it waits: it now waits for the weekly reset (later), not the 5-hour one.
+    weekly = 1;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.state.pauses.a.resetAt, WEEKLY_RESET);
+    assert.deepEqual(t.state.pauses.a.windows.map((w) => w.id).sort(), ["five_hour", "seven_day"]);
+    assert.ok(t.logs.some((l) => l.event === "pause-rescheduled" && l.resetAt === WEEKLY_RESET));
+    // The old 5-hour resume time passes: nothing is sent.
+    t.advance(Date.parse(RESET) + RESUME_MARGIN_MS - t.now());
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+
+    // The timer the pause kept (here: weekly went low only after the last look, right before the 5-hour reset).
+    const late = setup({ pauseAt: 10, percentLeft: () => session, weeklyLeft: () => weekly });
+    weekly = 50;
+    session = 5;
+    await late.show(running("run_1"));
+    const lateEnd = late.now();
+    await late.show(ended("run_1", "completed", lateEnd));
+    await late.show(running("run_2"));
+    await late.show(ended("run_2", "completed", lateEnd + 30_000));
+    weekly = 1;
+    late.advance(Date.parse(RESET) + RESUME_MARGIN_MS - late.now());
+    await late.show(ended("run_2", "completed", lateEnd + 30_000));
+    assert.deepEqual(texts(late.dispatched), [PAUSE_MESSAGE, "/compact"], "not resumed into a weekly window under its threshold");
+    assert.equal(late.state.pauses.a.resumeAt, new Date(Date.parse(WEEKLY_RESET) + RESUME_MARGIN_MS).toISOString());
+    // At the weekly reset (the window past it no longer counts) it resumes.
+    late.advance(Date.parse(WEEKLY_RESET) + RESUME_MARGIN_MS - late.now());
+    await late.show(ended("run_2", "completed", lateEnd + 30_000));
+    assert.deepEqual(texts(late.dispatched), [PAUSE_MESSAGE, "/compact", RESUME_MESSAGE]);
+  });
+
+  it("a pause with no reset time known takes one once a low window reports it", async () => {
+    let resetsAt = null;
+    const t = setup({ pauseAt: 10, usageForWake: async () => usageBlock(5, { resetsAt }) });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts[0].resumeAt, null);
+    resetsAt = RESET;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.state.pauses.a.resumeAt, new Date(Date.parse(RESET) + RESUME_MARGIN_MS).toISOString());
+  });
+
+  it("does not end a weekly pause early on a usage read that shows only the 5-hour window", async () => {
+    let sessionOnly = false;
+    const t = setup({
+      pauseAt: 10,
+      usageForWake: async () => {
+        const block = usageBlock(60, { weeklyLeft: 1 });
+        if (sessionOnly) block.claude.claudeAgent.windows = block.claude.claudeAgent.windows.filter((w) => w.id === "five_hour");
+        return block;
+      },
+    });
+    await t.show(running("run_1"));
+    const endMs = t.now();
+    await t.show(ended("run_1", "completed", endMs));
+    await t.show(running("run_2"));
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.equal(t.posts[0].pauseWindow, "weekly");
+    sessionOnly = true;
+    t.advance(PAUSE_CHECK_MS);
+    await t.show(ended("run_2", "completed", endMs + 30_000));
+    assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"], "still paused");
   });
 
   it("uses its own weekly threshold when the thread has one (--pause-at-weekly)", async () => {

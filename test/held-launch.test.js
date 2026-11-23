@@ -20,6 +20,7 @@ import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
 import { withHome } from "./cli-env.js";
+import { parsePauseAt } from "../lib/usage/pause/policy.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -101,6 +102,11 @@ describe("pre-launch floor check and held launches", () => {
     assert.equal(parsed.values["pause-at"], "70left");
     assert.equal(parsed.values["pause-at-weekly"], "off");
     assert.equal("pause-at-weekly" in parsedForHeld({ id: "hold_2", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { pauseAt: 10 } }).values, false);
+    // A weekly threshold above 50 (given as 60left) replays as 60left too, which the launch takes back as 60.
+    const high = parsedForHeld({ id: "hold_3", bot: BOT_ID, title: "T", prompt: "P", launchArgs: { pauseAt: 10, pauseAtWeekly: 60 } });
+    assert.deepEqual([high.values["pause-at"], high.values["pause-at-weekly"]], ["10left", "60left"]);
+    assert.equal(parsePauseAt(high.values["pause-at-weekly"], "--pause-at-weekly"), 60);
+    assert.equal(parsePauseAt(high.values["pause-at"]), 10);
   });
 
   it("launch holds --model auto when all candidates are below floor, holds explicit model below floor, and --force starts anyway", async () => {
