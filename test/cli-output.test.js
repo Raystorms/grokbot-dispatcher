@@ -68,6 +68,7 @@ describe("failure codes", () => {
       "command-key-reused",
       "command-key-running",
       "command-key-unfinished",
+      "context-cold-large",
       "dry-run-ancestry-unverified",
       "gate-failed",
       "head-moved",
