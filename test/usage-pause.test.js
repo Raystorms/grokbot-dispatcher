@@ -1852,7 +1852,7 @@ describe("low-usage pause: the watcher", () => {
     }
   });
   // A window already at 0% left (100% used) is below any threshold, whatever the turn is doing. Seen on a Claude thread with
-  // 10% / 1%: weekly usage reached 0% left while a subagent held its turn, the thread kept running, and it was asked only on
+  // 10% / 1% (set on the thread): weekly usage reached 0% left while a subagent held its turn, the thread kept running, and it was asked only on
   // its next run.
   describe("a weekly window already at 0% left", () => {
     const THRESHOLDS = { pauseAt: 10, pauseAtWeekly: 1, percentLeft: () => 60, weeklyLeft: () => 0 };
@@ -2010,6 +2010,15 @@ describe("low-usage pause: the watcher", () => {
       }
       assert.deepEqual(t.dispatched, []);
       assert.equal(t.logs.filter((l) => l.event === "pause-not-asked").length, 1, "once per run");
+      assert.equal(t.state.pauses.a, undefined, "nothing left to wait for: the pause ends with the run that can't be asked");
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["cannot-steer"]);
+    });
+
+    it("arms nothing for a turn that ended other than completed", async () => {
+      const t = setup(THRESHOLDS);
+      await t.glance(running("run_1"));
+      await t.show(ended("run_1", "failed"));
+      assert.equal(t.state.pauses.a, undefined);
     });
 
     it("leaves an idle thread alone, and records nothing in a dry run", async () => {
