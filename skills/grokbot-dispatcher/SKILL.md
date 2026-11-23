@@ -56,7 +56,7 @@ Once per bot; the full steps are in `<install-path>/docs/bot-setup.md`.
 
 ## Launching
 
-`launch --bot <agent id> --bot-name <name> --project <id|title|path> --instance <id> --model <id> [--effort <id>] --title <text> (--prompt <text> | --prompt-file <path>) [--worktree ([--repo-path <repo path>] [--branch <name>] [--base <ref> | --pr <n>] | --worktree-path <path> --branch <name>) | --local [--branch <name> [--base <ref>]]] [--skip-lfs] [--attach <path>]... [--pause-at <1-99|off>] [--pause-at-weekly <1-99|off>] [--group <name>] [--key <id>] [--wait] [--timeout <sec>] [--dry-run]`
+`launch --bot <agent id> --bot-name <name> --project <id|title|path> --instance <id> --model <id> [--effort <id>] --title <text> (--prompt <text> | --prompt-file <path>) [--worktree ([--repo-path <repo path>] [--branch <name>] [--base <ref> | --pr <n>] | --worktree-path <path> --branch <name>) | --local [--branch <name> [--base <ref>]]] [--skip-lfs] [--attach <path>]... [--pause-at <1-99|off>] [--pause-at-weekly <1-99|off> | --no-pause] [--group <name>] [--key <id>] [--wait] [--timeout <sec>] [--dry-run]`
 
 - `--project` and `--instance` are T3's own (project id, title or folder; provider account). Without `--instance`, `launch` uses the project's default (`project instance`), else your latest thread's; `--model auto --difficulty <1-5>` picks instance, model and effort via `pick` (explicit wins). Under floor: `launch` holds (`held: true`, `expectedStartAt`) and watcher starts on reset (`--force` bypasses). On `claude`, drop both (`--local` needs `--project <folder>`). On `codex`, drop both and use `--worktree`.
 - Save the thread id from the output. Pick model and effort per job, as the user prefers. The first time on a project, ask which account and workspace to use (T3's default is in `~/.t3/userdata/settings.json`), save the account with `project instance`.
@@ -102,7 +102,7 @@ The user typing in a thread pauses it silently (`threads`, `read` show `takeover
 ## Usage limits and compacting
 
 - A thread that stops on the account's usage limit resumes at the reset on its own (**auto-resume**, on by default). Don't schedule its restart (no routines). `auto-resume --bot <agent id> --thread <id> --off` opts a thread out; without `--off` it is back on.
-- Graceful pause defaults to 10% left on the 5-hour window, 2% weekly (`launch`/`send --pause-at` / `--pause-at-weekly <n|off>`, `pause-at --thread <id>`, or `notify pause-at --percent <n>` / `--weekly <n>`): wraps up, compacts and resumes on reset.
+- Graceful pause: 10% left on the 5-hour window, 2% weekly (`launch`/`send --pause-at` / `--pause-at-weekly <n|off>`, `pause-at --thread <id>`, `notify pause-at --percent <n>` / `--weekly <n>`): wraps up, compacts, resumes on reset. `--no-pause` (or `launch --force`) turns both off.
 - `usage` (and a wake's `usage` block) shows percent left and resets; `pick --difficulty <1-5>` (or `pick --role review`) picks by weekly pace slack and load (no `--bot` needed). On `claude`, `auto-resume`, `usage` and `pick` fail with `unsupported-capability`.
 - `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns, e.g. before a long follow-up. It refuses while a run or an approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
 

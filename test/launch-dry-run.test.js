@@ -346,6 +346,26 @@ describe("launch --dry-run and multi-problem validation", () => {
       assert.equal(existingDry.json.worktree.action, "use-existing");
       assert.equal(existingDry.json.branch, "feature/existing");
 
+      // --no-pause, or a bare --force: both off, and the output says which turned them off.
+      const pauseDry = (extra) =>
+        cli([
+          "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",
+          "--project", "myapp", "--instance", "antigravity", "--model", "claude-opus-5-5",
+          "--title", "Unpaused", "--prompt", "Run on.", "--local", ...extra,
+        ], h.env);
+      const off = { session: null, weekly: null, from: { session: "thread", weekly: "thread" } };
+      for (const [extra, noPause] of [[["--no-pause"], "flag"], [["--force"], "force"]]) {
+        const dry = await pauseDry(extra);
+        assert.equal(dry.code, 0, dry.stdout);
+        assert.deepEqual([dry.json.pauseAt, dry.json.pauseAtWeekly, dry.json.noPause], [null, null, noPause], extra.join(" "));
+        assert.deepEqual(dry.json.pauseThresholds, off);
+      }
+      const forcedOwn = await pauseDry(["--force", "--pause-at-weekly", "1"]);
+      assert.deepEqual([forcedOwn.json.noPause, forcedOwn.json.pauseThresholds.session, forcedOwn.json.pauseThresholds.weekly], [undefined, 10, 1], "a threshold of its own keeps the pause");
+      const both = await pauseDry(["--no-pause", "--pause-at", "5"]);
+      assert.equal(both.code, 1);
+      assert.match(both.json.problems.map((p) => p.error).join("\n"), /--no-pause turns off both pause thresholds/);
+
       // 3. --local --branch (clean local branch plan without switching or creating branch)
       const localDry = await cli([
         "launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot",

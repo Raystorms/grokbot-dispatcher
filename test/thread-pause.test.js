@@ -6,6 +6,7 @@ import { run as pauseAt } from "../lib/cli/commands/pause-at.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { getThread, trackedThreads } from "../lib/state/thread-store.js";
+import { launchNoPause } from "../lib/cli/thread-pause.js";
 import { withStore } from "./helpers/plain-store.js";
 import { BOT_ID } from "./fixtures.js";
 
@@ -58,12 +59,67 @@ describe("pause-at: a live thread's thresholds", () => {
     });
   });
 
+  it("--no-pause turns both off, and takes none of the other flags", async () => {
+    await withStore(async (calls) => {
+      await cmd({ percent: "12", weekly: "3" });
+      for (const [values, flags, named] of [
+        [{ percent: "5" }, {}, /leave out --percent/],
+        [{}, { off: true }, /leave out --off/],
+        [{ weekly: "off" }, {}, /leave out --weekly/],
+        [{}, { reset: true }, /leave out --reset/],
+      ]) {
+        await assert.rejects(cmd(values, { "no-pause": true, ...flags }), named);
+      }
+      assert.deepEqual(own("th_own"), [12, 3], "nothing stored by a refused call");
+      const off = await cmd({}, { "no-pause": true });
+      assert.deepEqual([off.pauseAt, off.pauseAtWeekly, off.changed], [null, null, true]);
+      assert.deepEqual(off.pauseThresholds, { session: null, weekly: null, from: { session: "thread", weekly: "thread" } });
+      const tracked = trackedThreads().find((t) => t.threadId === "th_own");
+      assert.deepEqual([tracked.pauseAt, tracked.pauseAtWeekly], [null, null], "the watcher reads both off");
+      assert.equal((await cmd({}, { "no-pause": true })).changed, false);
+      assert.equal(parseArgv(["pause-at", "--bot", BOT_ID, "--thread", "th_own", "--no-pause"]).flags["no-pause"], true);
+      assert.deepEqual(calls, []);
+    });
+  });
+
   it("another bot's thread only with --any-thread", async () => {
     await withStore(async () => {
       await assert.rejects(cmd({ thread: "th_other", weekly: "1" }), /not one of this bot's threads/);
       assert.equal(getThread("th_other").pauseAtWeekly, undefined);
       assert.equal((await cmd({ thread: "th_other", weekly: "1" }, { "any-thread": true })).pauseAtWeekly, 1);
     });
+  });
+});
+
+describe("send --no-pause", () => {
+  it("turns both of the thread's thresholds off, checked before anything is sent", async () => {
+    await withStore(async (calls) => {
+      await assert.rejects(
+        send({ values: { bot: BOT_ID, thread: "th_own", prompt: "Go on.", "pause-at-weekly": "3" }, flags: { "no-pause": true }, lists: {} }),
+        /--no-pause turns off both pause thresholds: leave out --pause-at-weekly/,
+      );
+      assert.deepEqual(calls, [], "refused before anything is sent");
+      const out = await send({ values: { bot: BOT_ID, thread: "th_own", prompt: "Go on." }, flags: { "no-pause": true }, lists: {} });
+      assert.deepEqual([out.pauseAt, out.pauseAtWeekly], [null, null]);
+      assert.deepEqual(out.pauseThresholds, { session: null, weekly: null, from: { session: "thread", weekly: "thread" } });
+      assert.deepEqual(own("th_own"), [null, null]);
+      assert.deepEqual(calls, [["send", "th_own"]]);
+    });
+  });
+});
+
+describe("launchNoPause: --no-pause, and a bare --force", () => {
+  it("is the flag's, or --force's with no threshold given and no --keep-pause", () => {
+    assert.equal(launchNoPause({}, { "no-pause": true }), "flag");
+    assert.equal(launchNoPause({}, { "no-pause": true, force: true }), "flag");
+    assert.equal(launchNoPause({}, { force: true }), "force", "a forced launch would only pause straight away");
+    assert.equal(launchNoPause({ "pause-at": "5" }, { force: true }), null, "a threshold of its own: it keeps the pause");
+    assert.equal(launchNoPause({ "pause-at-weekly": "off" }, { force: true }), null);
+    assert.equal(launchNoPause({}, { force: true, "keep-pause": true }), null, "a held launch's replay keeps its thresholds");
+    assert.equal(launchNoPause({}, {}), null);
+    assert.throws(() => launchNoPause({ "pause-at": "5" }, { "no-pause": true }), /leave out --pause-at/);
+    assert.throws(() => launchNoPause({}, { "no-pause": true, "keep-pause": true }), /contradict/);
+    assert.deepEqual(parseArgv(["launch", "--force", "--no-pause", "--keep-pause"]).flags, { force: true, "no-pause": true, "keep-pause": true });
   });
 });
 

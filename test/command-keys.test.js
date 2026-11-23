@@ -24,7 +24,7 @@ import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
+import { getThread, upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 
@@ -228,6 +228,39 @@ describe("command keys through send and launch", () => {
       setBotName(BOT_ID, "GuideBot");
       const again = await launch({ values, flags: {}, lists: {} });
       assert.deepEqual([again.replayed, again.threadId], [true, "th_new"]);
+      assert.equal(fake.calls.length, 1);
+    }));
+
+  it("launch --no-pause runs the thread with both thresholds off; a bare --force does too, unless a threshold or --keep-pause is given", () =>
+    inHome(async (fake) => {
+      const base = { bot: BOT_ID, model: "m1", prompt: "Fix it." };
+      const run = (title, values, flags) => launch({ values: { ...base, title, ...values }, flags, lists: {} });
+      const pauseOf = (out) => [out.pauseAt, out.pauseAtWeekly, out.noPause];
+      // The thread record is what the watcher judges it by.
+      const stored = () => {
+        const rec = getThread("th_new");
+        return [rec.pauseAt, rec.pauseAtWeekly];
+      };
+      assert.deepEqual(pauseOf(await run("A", {}, { "no-pause": true })), [null, null, "flag"]);
+      assert.deepEqual(stored(), [null, null]);
+      assert.deepEqual(pauseOf(await run("B", {}, { force: true })), [null, null, "force"]);
+      assert.deepEqual(stored(), [null, null]);
+      assert.deepEqual(pauseOf(await run("C", { "pause-at": "5" }, { force: true })), [5, undefined, undefined], "its own 5-hour one; the weekly one from the next level down");
+      assert.deepEqual(pauseOf(await run("D", {}, { force: true, "keep-pause": true })), [undefined, undefined, undefined]);
+      assert.deepEqual(pauseOf(await run("E", {}, {})), [undefined, undefined, undefined]);
+      await assert.rejects(run("F", { "pause-at": "5" }, { "no-pause": true }), /--no-pause turns off both pause thresholds: leave out --pause-at/);
+      assert.equal(fake.calls.length, 5, "the refused one made nothing");
+    }));
+
+  it("a launch retry with or without --no-pause or --keep-pause is another launch", () =>
+    inHome(async (fake) => {
+      const values = { bot: BOT_ID, model: "m1", title: "Fix the build", prompt: "Fix it.", key: "np1" };
+      await launch({ values, flags: { force: true }, lists: {} });
+      assert.equal((await launch({ values, flags: { force: true }, lists: {} })).replayed, true);
+      // --force alone and --force --no-pause run the same, but are given differently.
+      for (const flags of [{ force: true, "no-pause": true }, { force: true, "keep-pause": true }, {}]) {
+        await assert.rejects(launch({ values, flags, lists: {} }), (e) => e.code === "command-key-reused", JSON.stringify(flags));
+      }
       assert.equal(fake.calls.length, 1);
     }));
 
