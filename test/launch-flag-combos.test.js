@@ -3,7 +3,9 @@
 // review loop a code-writing launch appends (launch --review).
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CAPABILITIES, registerBackend } from "../lib/backend/index.js";
@@ -16,12 +18,13 @@ import { runCommand } from "../lib/cli/run-command.js";
 import { captureFailures, CommandFailure } from "../lib/cli/output.js";
 import { parsedForHeld } from "../lib/watcher/held-launch-watch.js";
 import { pickCandidate } from "../lib/usage/pick.js";
-import { parseReviewFlag, pickReviewer, reviewInstruction, reviewWanted, withReviewLoop } from "../lib/usage/review.js";
+import { parseReviewFlag, pickReviewer, reviewInstruction, reviewPickCommand, reviewWanted, withReviewLoop } from "../lib/usage/review.js";
 import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
-import { withHome } from "./cli-env.js";
+import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const inHours = (h) => new Date(NOW + h * 3_600_000).toISOString();
 
@@ -103,16 +106,21 @@ describe("the review loop", () => {
     assert.equal(reviewWanted("auto", { values: {}, flags: { local: true } }), true);
   });
 
-  it("names the reviewer and every step, up to PR ready without a merge", () => {
-    const text = reviewInstruction({ instance: "antigravity", model: "gemini-4-neon", effort: "medium", reviewMethod: "explicit review prompt" });
+  it("has the thread pick its reviewer before every round (not frozen at launch), and every step up to PR ready without a merge", () => {
+    const text = reviewInstruction();
     assert.match(text, /Create the PR/);
-    assert.match(text, /Review it with antigravity\/gemini-4-neon, medium effort via explicit review prompt\./);
+    assert.match(text, /Right before each review round, pick the reviewer: run `node "[^"]+grokbot-dispatcher\.mjs" pick --role review --force --compact`/);
+    assert.match(text, /as its `reviewWith` says \(usage changes during a run, so pick again every round\)/);
     assert.match(text, /at most 3 rounds/);
     assert.match(text, /Stop early when a round flags only low-severity issues: fix those and don't review again/);
     assert.match(text, /Stop at "PR ready, review clean"/);
     assert.match(text, /Never merge the PR/);
-    assert.match(reviewInstruction({ instance: null, reviewMethod: "/code-review", selfReview: true }), /Review it with Claude's \/code-review, run in this thread\./);
-    assert.equal(withReviewLoop("Fix it.", { selfReview: true, reviewMethod: "/code-review" }).startsWith("Fix it.\n\nWhen the code is done"), true);
+    assert.equal(withReviewLoop("Fix it.").startsWith("Fix it.\n\nWhen the code is done"), true);
+  });
+
+  it("the pick command is this install's CLI in the OS's own path form, runnable from any shell", () => {
+    assert.equal(reviewPickCommand({ bin: "C:/Users/me/grokbot-dispatcher/bin/grokbot-dispatcher.mjs", platform: "win32" }), 'node "C:\\Users\\me\\grokbot-dispatcher\\bin\\grokbot-dispatcher.mjs" pick --role review --force --compact');
+    assert.equal(reviewPickCommand({ bin: "/Users/me/grokbot-dispatcher/bin/grokbot-dispatcher.mjs", platform: "darwin" }), 'node "/Users/me/grokbot-dispatcher/bin/grokbot-dispatcher.mjs" pick --role review --force --compact');
   });
 
   it("pickReviewer never fails: usage it can't read falls back to the thread's own /code-review", async () => {
@@ -121,6 +129,11 @@ describe("the review loop", () => {
     assert.match(reviewer.reason, /usage unreadable/);
     const picked = await pickReviewer(null, { readUsage: async () => ({ accounts: [claude()] }), readLoad: async () => null, now: () => NOW });
     assert.deepEqual([picked.instance, picked.model, picked.reviewMethod], ["claudeAgent", "opus", "/code-review"]);
+    assert.match(picked.reviewWith, /instance claudeAgent, model opus, with \/code-review/);
+    // A candidate configured without a method gets an explicit review prompt, never Claude's /code-review elsewhere.
+    const bare = await pickReviewer(null, { resolve: async () => ({ role: "review", instance: "codex", model: "gpt-x", reason: "r" }) });
+    assert.equal(bare.reviewMethod, undefined);
+    assert.match(bare.reviewWith, /instance codex, model gpt-x, with an explicit review prompt/);
   });
 
   it("a held launch keeps --review for when it starts", () => {
@@ -155,9 +168,10 @@ describe("launch --review (stand-in backend)", () => {
 
   it("a code-writing launch appends the loop with this machine's reviewer and says which in its output", async () => {
     const { out, sent } = await launchWith({ branch: "fix" }, { local: true });
-    assert.deepEqual(out.review, { instance: "claudeAgent", model: "opus", reviewMethod: "/code-review", reason: "claudeAgent/opus: most slack" });
+    assert.deepEqual([out.review.instance, out.review.model, out.review.reviewMethod, out.review.reason], ["claudeAgent", "opus", "/code-review", "claudeAgent/opus: most slack"]);
+    assert.match(out.review.reviewWith, /instance claudeAgent, model opus/);
     assert.ok(sent.startsWith("Fix the bug.\n\nWhen the code is done, finish with this review loop:"), sent);
-    assert.match(sent, /Review it with claudeAgent\/opus via \/code-review\./);
+    assert.match(sent, /pick --role review --force --compact/);
   });
 
   it("--review off, or a launch that writes no code, sends the prompt as given", async () => {
@@ -185,6 +199,11 @@ describe("next: --attach and --pr", () => {
     existsSync: () => true,
     organizeThread: async ({ thread, action }) => (order.push(`${action} ${thread}`), { threadId: thread, action }),
     launch: async (parsed) => (order.push("launch"), launches.push(parsed), { ok: true, threadId: OTHER_THREAD_ID }),
+    checkPullRequest: (repo, pr) => {
+      order.push(`check #${pr} in ${repo}`);
+      if (pr === 404) throw Object.assign(new Error("Pull request #404 was not found on origin."), { code: "pr-not-found" });
+      return { number: pr, sha: "a".repeat(40), from: "origin" };
+    },
   });
   const values = (o) => ({ bot: BOT_ID, thread: THREAD_ID, title: "Next", prompt: "Go on", ...o });
 
@@ -210,7 +229,7 @@ describe("next: --attach and --pr", () => {
     const order = [];
     const launches = [];
     const out = await runNext({ values: values({ pr: "8" }), flags: {}, lists: {} }, "next", deps(order, launches));
-    assert.deepEqual(order, [`settle ${THREAD_ID}`, "launch"]);
+    assert.deepEqual(order, [`check #8 in ${WT}`, `settle ${THREAD_ID}`, "launch"], "the PR is checked before anything is settled");
     const l = launches[0];
     assert.deepEqual([l.values["repo-path"], l.values.pr, l.values["worktree-path"], l.flags.worktree], [WT, "8", undefined, true]);
     assert.deepEqual(out.reused, { from: WT, branch: "pr-8", newBranch: true, pr: 8 });
@@ -220,15 +239,22 @@ describe("next: --attach and --pr", () => {
     const order = [];
     const launches = [];
     const out = await runNext({ values: values({ pr: "#7" }), flags: {}, lists: {} }, "next", deps(order, launches));
-    assert.deepEqual(order, [`settle ${THREAD_ID}`, "launch"], "settled first: launch resumes its worktree");
+    assert.deepEqual(order, [`check #7 in ${WT}`, `settle ${THREAD_ID}`, "launch"], "settled first: launch resumes its worktree");
     assert.equal(launches[0].values["worktree-path"], undefined, "not taken as it is (that refused --pr)");
     assert.deepEqual(out.reused, { from: WT, branch: "pr-7", newBranch: false, pr: 7 });
   });
 
-  it("--pr with --base is refused before anything is settled", async () => {
-    const order = [];
-    await assert.rejects(runNext({ values: values({ pr: "8", base: "main" }), flags: {}, lists: {} }, "next", deps(order, [])), /use only one of --pr or --base/);
-    assert.deepEqual(order, []);
+  it("what launch would refuse only after the settle is refused first, with nothing settled", async () => {
+    for (const [extra, lists, error] of [
+      [{ pr: "8", base: "main" }, {}, /use only one of --pr or --base/],
+      [{ pr: "abc" }, {}, /next --pr requires --pr <number>/],
+      [{ pr: "404" }, {}, /Pull request #404 was not found/],
+      [{ branch: "feature-2" }, { attach: ["/Users/me/no-such-file.png"] }, /no-such-file\.png/],
+    ]) {
+      const order = [];
+      await assert.rejects(runNext({ values: values(extra), flags: {}, lists }, "next", deps(order, [])), error);
+      assert.ok(!order.some((o) => o.startsWith("settle") || o === "launch"), `${JSON.stringify(extra)}: ${order.join(", ")}`);
+    }
   });
 });
 
@@ -314,5 +340,38 @@ describe("threads --active and --compact", () => {
     } finally {
       unregister();
     }
+  });
+});
+
+describe("pick from inside a thread", () => {
+  it("a backend that lists only its own account (codex) doesn't make the other instances unusable", () => {
+    const picked = pickCandidate({ role: "review", accounts: [codex({ authStatus: "unauthenticated" })], nowMs: NOW, accountsComplete: false });
+    assert.equal(picked.selfReview, undefined);
+    assert.equal(picked.fallback, true, "no limits data for the others: the usual fallback");
+    assert.ok(picked.dropped.some((d) => d.instance === "codex" && /signed out on this machine/.test(d.reason)));
+  });
+
+  it("pick --role review --compact: no --bot, short JSON with how to run the review, nothing secret, from a thread's shell", () => {
+    const home = makeHome();
+    const caches = path.join(home, ".t3", "caches");
+    mkdirSync(caches, { recursive: true });
+    const cache = (instanceId, extra) =>
+      writeFileSync(path.join(caches, `${instanceId}.json`), JSON.stringify({ instanceId, driver: instanceId, auth: { status: "authenticated", email: "alex@example.com" }, ...extra }));
+    const later = (h) => new Date(Date.now() + h * 3_600_000).toISOString();
+    cache("claudeAgent", { usageLimits: { windows: [{ id: "five_hour", usedPercent: 20, resetsAt: later(2) }, { id: "seven_day", usedPercent: 30, resetsAt: later(80) }] } });
+    // Codex is set up but signed out, Antigravity disabled: neither may be the reviewer.
+    cache("codex", { auth: { status: "unauthenticated" }, usageLimits: { windows: [{ id: "primary", usedPercent: 1, resetsAt: later(2) }, { id: "secondary", usedPercent: 1, resetsAt: later(80) }] } });
+    cache("antigravity", { enabled: false, usageLimits: { windows: [{ id: "gemini-5h", usedPercent: 1, resetsAt: later(2) }, { id: "gemini-weekly", usedPercent: 1, resetsAt: later(80) }] } });
+    const r = spawnSync(process.execPath, [BIN, "pick", "--role", "review", "--force", "--compact"], {
+      env: cliEnv(home, { T3CODE_THREAD_ID: "th_1", GROKBOT_DISPATCHER_THREAD: "th_1" }),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(Object.keys(out).sort(), ["instance", "model", "ok", "reason", "reviewMethod", "reviewWith", "role"]);
+    assert.deepEqual([out.instance, out.model, out.reviewMethod], ["claudeAgent", "opus", "/code-review"]);
+    assert.match(out.reviewWith, /instance claudeAgent, model opus, with \/code-review/);
+    assert.doesNotMatch(r.stdout, /example\.com|\.t3|Users/);
   });
 });

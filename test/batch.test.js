@@ -105,13 +105,15 @@ describe("batch run", () => {
 
   it("a step without --bot takes the batch's (and its --any-thread), listings too; a step's own --bot wins", async () => {
     const { runCommand, ran } = fakeRun({ send: { ok: true, landed: "started" }, settle: { ok: true }, store: { ok: true }, threads: { ok: true }, sessions: { ok: true }, "keep-open": { ok: true } });
-    const input = "send --thread th_1 --prompt hi\nsettle --bot other --thread th_2\nstore\nthreads\nsessions\nkeep-open --thread th_1\n";
+    const input = "send --thread th_1 --prompt hi\nsettle --bot other --thread th_2\nstore\nstore --search fix\nthreads\nsessions\nkeep-open --thread th_1\n";
     const out = await run({ values: { bot: "b" }, flags: { "any-thread": true } }, "batch", { input, runCommand });
     assert.equal(out.ok, true, "the send no longer fails with \"send requires --bot\"");
     assert.deepEqual(ran.map((r) => [r.cmd, r.values.bot, r.flags["any-thread"] ?? false]), [
       ["send", "b", true],
       ["settle", "other", true],
       // A listing in a batch with --bot lists the bot's own (a lead's `threads --active` step needs no --bot).
+      // A plain store is its summary: there --bot would be a search filter.
+      ["store", undefined, false],
       ["store", "b", false],
       ["threads", "b", false],
       ["sessions", "b", false],
