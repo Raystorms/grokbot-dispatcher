@@ -1,6 +1,6 @@
 /**
  * The structure checks (test/structure-rules.js) on inputs built to break them: a cycle, an oversized file, a long
- * function in every form the scanner reads, a new ctx edge, a part read at creation, launch stages out of their order. test/structure.test.js runs the
+ * function in every form the scanner reads, a new ctx edge, a part read at creation, launch stages and delivery gates out of their order. test/structure.test.js runs the
  * same checks on the real tree, and tests the layer table itself.
  */
 import { describe, it } from "node:test";
@@ -21,6 +21,7 @@ import {
   sizeProblems,
   stringLiteralsIn,
 } from "./structure-rules.js";
+import { gateRegistryProblems } from "./structure-rules-gates.js";
 import { stageRegistryProblems } from "./structure-rules-stages.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
@@ -372,6 +373,38 @@ describe("structure rules: the wake-kind registry on inputs built to break it", 
         'launch stage "": name is missing or not a string',
         "lib/cli/launch/stages/x.js: exports the stage b, not one named after the file",
         'launch stage "": comes from no file in lib/cli/launch/stages/',
+      ],
+    );
+  });
+  it("flags delivery gates out of their pinned order, without their fields, or without a file of their own", () => {
+    const gate = (name, extra = {}) => ({ name, check: () => null, ...extra });
+    const a = gate("a");
+    const b = gate("b", { atSend: true });
+    const c = gate("c");
+    const files = (gates) => gates.map((g) => ({ rel: `lib/watcher/core/gates/${g.name}.js`, gate: g }));
+    const check = (gates, extraFiles = []) => gateRegistryProblems(gates, { order: ["a", "b", "c"], files: [...files(gates), ...extraFiles] });
+    assert.deepEqual(check([a, b, c]), []);
+    // Two gates swapped: the order is pinned (the first that stops a wake wins).
+    assert.deepEqual(check([b, a, c]), ["GATES asks [b, a, c], the pinned order is [a, b, c]"]);
+    // One left out, and one added.
+    assert.deepEqual(check([a, c]), ["GATES asks [a, c], the pinned order is [a, b, c]"]);
+    assert.deepEqual(check([a, b, c, gate("d")]), ["GATES asks [a, b, c, d], the pinned order is [a, b, c]"]);
+    const broken = [gate("a", { check: "no" }), gate("b", { atSend: "yes" }), a];
+    assert.deepEqual(check(broken, [{ rel: "lib/watcher/core/gates/stray.js", gate: undefined }]), [
+      "GATES asks [a, b, a], the pinned order is [a, b, c]",
+      "delivery gate a: check is missing or not a function",
+      "delivery gate b: atSend is not a boolean",
+      "delivery gate a: registered twice",
+      "lib/watcher/core/gates/stray.js: its `gate` is not a row in GATES",
+    ]);
+    // A gate without a name, one in a file named for another, and a row no file exports.
+    assert.deepEqual(
+      gateRegistryProblems([gate(""), b, c], { order: ["", "b", "c"], files: [{ rel: "lib/watcher/core/gates/x.js", gate: b }, { rel: "lib/watcher/core/gates/c.js", gate: c }] }),
+      [
+        'GATES asks ["", b, c], the pinned order is [, b, c]',
+        'delivery gate "": name is missing or not a string',
+        "lib/watcher/core/gates/x.js: exports the gate b, not one named after the file",
+        'delivery gate "": comes from no file in lib/watcher/core/gates/',
       ],
     );
   });
