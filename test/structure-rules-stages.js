@@ -30,3 +30,30 @@ export function stageRegistryProblems(stages, { order, files }) {
   for (const [i, s] of stages.entries()) if (!files.some((f) => f.stage === s)) out.push(`launch stage ${names[i]}: comes from no file in lib/cli/launch/stages/`);
   return out;
 }
+
+/**
+ * Who runs the stages. The registry (`registry`, lib/cli/launch/stages/index.js) is loaded by every one of `runners`
+ * (launch and its dry run through lib/cli/launch/pipeline.js, and next) and by nothing else, so a stage added to it
+ * runs in all of them; a stage file is loaded only by the registry and the other stage files, never by a runner that
+ * would run its parts in a copy of its own. `edges` are `{ from, to }` imports. `extra` (`[{ rel, stage }]`, a stage a
+ * runner adds of its own: next's resolve) keep the stage contract, under a name no row of `stages` has.
+ */
+export function stageRunnerProblems(edges, { stages, registry, runners, extra }) {
+  const out = [];
+  const dir = registry.slice(0, registry.lastIndexOf("/") + 1);
+  const loaders = new Set(edges.filter((e) => e.to === registry).map((e) => e.from));
+  for (const r of runners) if (!loaders.has(r)) out.push(`${r}: does not run STAGES (load ${registry})`);
+  for (const from of [...loaders].sort()) if (!runners.includes(from)) out.push(`${from}: loads ${registry} but is not a stage runner`);
+  for (const e of edges) {
+    if (e.to.startsWith(dir) && e.to !== registry && !e.from.startsWith(dir)) out.push(`${e.from}: loads the stage file ${e.to}; reach a stage through STAGES`);
+  }
+  const names = new Set(stages.map((s) => s?.name));
+  for (const { rel, stage } of extra) {
+    const name = typeof stage?.name === "string" && stage.name ? stage.name : null;
+    if (!name) out.push(`${rel}: its stage's name is missing or not a string`);
+    else if (names.has(name)) out.push(`${rel}: its stage ${name} has the name of a row in STAGES`);
+    if (typeof stage?.run !== "function") out.push(`${rel}: its stage's run is missing or not a function`);
+    if (stage?.dryRun !== undefined && typeof stage.dryRun !== "function") out.push(`${rel}: its stage's dryRun is not a function`);
+  }
+  return out;
+}

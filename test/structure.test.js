@@ -8,8 +8,10 @@
  *
  * docs/EXTENDING.md is held to the tree too: what it names exists (or is marked planned) and its layer table is this one.
  * The wake-kind registry (lib/wake/kinds/) is held to its contract, its files and the wake table in docs/reference.md,
- * the launch stages (lib/cli/launch/stages/) to their pinned order and their files, and the command registry
- * (lib/cli/commands/) to the command contract, the --help and the headings in docs/reference.md.
+ * the launch stages (lib/cli/launch/stages/) and the delivery gates (lib/watcher/core/gates/) to their pinned order
+ * and their files, the launch stages also to the runners that run them (launch, its dry run and next), which load
+ * no stage file of their own, and the command registry (lib/cli/commands/) to the command contract, the --help
+ * and the headings in docs/reference.md.
  *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
  * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
@@ -23,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROVIDERS } from "../lib/usage/providers.js";
 import { KINDS, RESEND_KINDS } from "../lib/wake/kinds/index.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
+import { GATES } from "../lib/watcher/core/gates/index.js";
 import { COMMAND_MODULES } from "../lib/cli/commands/index.js";
 import { commandHelp } from "../lib/cli/help.js";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
@@ -42,7 +45,9 @@ import {
   sizeProblems,
   unplacedFiles,
 } from "./structure-rules.js";
-import { stageRegistryProblems } from "./structure-rules-stages.js";
+import { gateRegistryProblems } from "./structure-rules-gates.js";
+import { stage as nextResolve } from "../lib/cli/next/resolve.js";
+import { stageRegistryProblems, stageRunnerProblems } from "./structure-rules-stages.js";
 import { commandRegistryProblems } from "./structure-rules-commands.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
@@ -145,16 +150,14 @@ const FILE_CEILINGS = {
   "lib/backend/index.js": 405,
   "lib/backend/t3/backend.js": 475,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/commands/next.js": 409,
   "lib/cli/launch/check.js": 478,
-  "lib/cli/launch/dry-run.js": 421,
   "lib/repo/merge-queue.js": 1253,
   "lib/setup-ui/actions.js": 450,
   "lib/setup-ui/page-client.js": 1283,
   "lib/setup-ui/server.js": 482,
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 745,
-  "lib/watcher/core/delivery.js": 909,
+  "lib/watcher/core/delivery.js": 653,
   "lib/watcher/core/finals.js": 433,
   "lib/watcher/core/groups.js": 562,
   "lib/watcher/core/holds-jobs.js": 456,
@@ -172,9 +175,7 @@ const NO_SIZE_NOTE = [
   "lib/backend/claude/control.js",
   "lib/backend/index.js",
   "lib/backend/t3/backend.js",
-  "lib/cli/commands/next.js",
   "lib/cli/launch/check.js",
-  "lib/cli/launch/dry-run.js",
   "lib/setup-ui/actions.js",
   "lib/setup-ui/page-client.js",
   "lib/setup-ui/server.js",
@@ -192,15 +193,12 @@ const NO_SIZE_NOTE = [
 const FUNCTION_CEILINGS = {
   "lib/backend/claude/remote-control.js#disconnectRemoteControl": 180,
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
-  "lib/cli/commands/next.js#run": 208, // PR 25
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
-  "lib/cli/launch/dry-run.js#runLaunchDryRun": 346, // PR 25
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
-  "lib/watcher/core/delivery.js#deliver": 627, // PRs 12 and 13
-  "lib/watcher/core/delivery.js#settledNow": 168, // PR 12
+  "lib/watcher/core/delivery.js#deliver": 455, // PR 13
   "lib/watcher/core/evaluate.js#evaluate": 159,
   "lib/watcher/runtime.js#runWatcher": 308,
   "lib/worktree/prepare.js#runWorktreeCommand": 283, // PR 15
@@ -214,10 +212,12 @@ const FUNCTION_CEILINGS = {
 const CTX_EDGES = {
   "lib/watcher/core/cap.js": ["delivery", "folds", "groups"],
   "lib/watcher/core/constants.js": [],
-  "lib/watcher/core/delivery.js": ["afterFlight", "cap", "evaluate", "finals", "folds", "groups", "jobs", "limits", "notices", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
+  "lib/watcher/core/delivery.js": ["afterFlight", "cap", "evaluate", "finals", "folds", "groups", "jobs", "limits", "notices", "stepIn", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/evaluate.js": ["afterFlight", "cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/finals.js": ["delivery", "folds", "groups", "jobs", "retire", "snapshot", "waits", "woken"],
   "lib/watcher/core/folds.js": [],
+  // What the delivery gates read (each read made when a gate asks).
+  "lib/watcher/core/gates/view.js": ["finals", "folds", "groups", "jobs", "notices", "stepIn", "tasks", "woken"],
   "lib/watcher/core/groups.js": ["delivery", "folds", "jobs", "limits", "settle", "stepIn", "woken"],
   "lib/watcher/core/holds-jobs.js": ["delivery", "evaluate", "folds", "tasks"],
   "lib/watcher/core/holds-tasks.js": ["evaluate", "folds", "waits"],
@@ -340,6 +340,60 @@ describe("structure: the launch-stage registry", () => {
 
   it("runs the stages in the pinned order, each with its contract fields and a file of its own", () => {
     assert.deepEqual(stageRegistryProblems(STAGES, { order: STAGE_ORDER, files: STAGE_FILES }), []);
+  });
+
+  it("is run by launch, its dry run and next, which load no stage file themselves (next adds only its resolve stage)", () => {
+    const runners = ["lib/cli/commands/next.js", "lib/cli/launch/pipeline.js"];
+    const extra = [{ rel: "lib/cli/next/resolve.js", stage: nextResolve }];
+    assert.deepEqual(stageRunnerProblems(EDGES, { stages: STAGES, registry: "lib/cli/launch/stages/index.js", runners, extra }), []);
+  });
+});
+
+/**
+ * The delivery gates in the order deliver asks them (lib/watcher/core/gates/index.js). The first that stops a wake wins,
+ * so a gate moved, added or taken out changes this list on purpose: a gate may assume every one before it let the wake
+ * on (test/delivery-gates-golden.test.js holds what that order does through deliver).
+ */
+const GATE_ORDER = [
+  "overdue-moved-on",
+  "stale-thread",
+  "settled-final",
+  "settled",
+  "request-gone",
+  "duplicate",
+  "stale-behind",
+  "pending-work",
+  "queued",
+  "moved-on",
+  "pause-pending",
+  "jobs-ended",
+  "taken-over",
+  "snoozed",
+  "checking",
+  "bot-has-it",
+  "jobs-held",
+  "earlier-run-jobs",
+  "absorbed",
+];
+
+/** The files in lib/watcher/core/gates/ that are not a gate: the registry and the view the gates read. */
+const GATE_SUPPORT = ["lib/watcher/core/gates/index.js", "lib/watcher/core/gates/view.js"];
+
+/** Every delivery gate file (lib/watcher/core/gates/, but the registry and the view) and what it exports as `gate`. */
+const GATE_FILES = await Promise.all(
+  FILES.filter((f) => f.rel.startsWith("lib/watcher/core/gates/") && !GATE_SUPPORT.includes(f.rel)).map(async ({ rel }) => ({
+    rel,
+    gate: (await import(pathToFileURL(path.join(root, rel)).href)).gate,
+  })),
+);
+
+describe("structure: the delivery-gate registry", () => {
+  it("reads the registry and its files", () => {
+    assert.ok(GATES.length > 0 && GATE_FILES.some((f) => f.rel === "lib/watcher/core/gates/settled.js"), "the registry and its files");
+  });
+
+  it("asks the gates in the pinned order, each with its contract fields and a file of its own", () => {
+    assert.deepEqual(gateRegistryProblems(GATES, { order: GATE_ORDER, files: GATE_FILES }), []);
   });
 });
 
