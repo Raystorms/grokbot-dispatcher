@@ -54,6 +54,7 @@ describe("failure codes", () => {
       "args-cut-by-cmd",
       "auth-renew-failed",
       "auth-required",
+      "awaiting-input",
       "bad-base",
       "bad-hook-event",
       "bot-id-invalid",

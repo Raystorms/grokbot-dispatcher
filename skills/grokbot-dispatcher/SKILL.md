@@ -84,7 +84,9 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 `send --bot <agent id> --thread <id> (--prompt <text> | --prompt-file <path>) [--attach <path|URL>]... [--wait] [--timeout <sec>]` continues a thread; keep it open while there is more to ask. A settled thread needs no `unsettle`: the send unsettles it. If its worktree folder was deleted, `send` (and `next`) makes it again on its branch (`worktreeRecreated`); `worktree-branch-gone` means launch a new thread. The output's `landed` is `started`, `steered`, `queued`, `held` or `stuck`; on `stuck`, `read` before sending again. `--fold` (no `--attach`) joins your still-queued message (`landed: folded`).
 
-`context-cold-large` from `send`: the thread's prompt cache has gone cold and its context is over the limit, so a follow-up would re-read all of it uncached. Run the `next` command it gives (its handoff file is built from the branch, the PR, the first prompt and the last reply) to start a fresh thread and settle the old one; never ask the old thread for a handoff. `--force-context` only if it really must go on.
+`awaiting-input` from `send`: a question or approval is open and a send doesn't resolve it; run the `answer`/`approve` command in its `resolveWith` (`--despite-request` steers in anyway).
+
+`context-cold-large` from `send`: the thread is cold and large, so a follow-up would re-read it all uncached. Run the `next` command it gives (a fresh thread from its handoff; it settles the old one); never ask the old thread for a handoff. `--force-context` only if it must go on.
 
 Retries: give `send` and `launch` your own `--key <id>` (new per message, e.g. `fix-tests-2`). If a command times out or drops, rerun it **with the same key**: you get the first attempt's output (`replayed: true`), nothing sent twice. `command-key-unfinished`: it may have gone out; `read` the thread (or find the title in `threads --bot`) before retrying with a new key. A keyless first launch can be retried with a key (same title, prompt and attachments, within an hour): it replays it. `command-key-running`: wait, retry the same key. `command-key-reused`: pick a new key.
 

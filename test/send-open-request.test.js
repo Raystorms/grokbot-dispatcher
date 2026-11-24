@@ -1,0 +1,183 @@
+// `send` into a thread waiting on a question or an approval: refused with awaiting-input, naming the answer or approve
+// command that resolves it, unless --despite-request; a thread with nothing open is sent into as before.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
+import { run as send } from "../lib/cli/commands/send.js";
+import { failureFields } from "../lib/cli/failure.js";
+import { KNOWN_ERROR_CODES } from "../lib/cli/output.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
+import { awaitingInputError } from "../lib/request-guard.js";
+import { openRequests } from "../lib/backend/t3/thread-read.js";
+import { waitingOf } from "../lib/backend/codex/read.js";
+import { setBotName } from "../lib/state/bots.js";
+import { upsertThread } from "../lib/state/thread-store.js";
+import { withHome } from "./cli-env.js";
+import { BOT_ID } from "./fixtures.js";
+
+const QUESTION = { type: "question", requestId: "req_q" };
+const APPROVAL = { type: "approval", requestId: "req_a", kind: "command" };
+
+/** A backend whose thread's open requests the test sets (`state.open`), logging what reached it. `requests: false` leaves the group out. */
+function fakeBackend(state, { requests = true } = {}) {
+  const calls = [];
+  const backend = {
+    name: requests ? "askable" : "askless",
+    connect: async () => ({}),
+    threads: {
+      list: async () => [],
+      get: async (_s, id) => ({ id, settled: false }),
+      snapshot: async () => ({}),
+      resolveId: async (_s, id) => id,
+      owns: (_s, id) => String(id).startsWith("th_"),
+    },
+    turns: {
+      launchOptions: () => ({ required: [] }),
+      launch: async () => ({}),
+      send: async (_s, threadId, _text, opts) => {
+        calls.push(["send", threadId]);
+        opts.beforeDispatch?.("m_1");
+        return { messageId: "m_1", followUpMode: "steer" };
+      },
+      landing: async () => ({ landed: "steered" }),
+      wait: async () => ({}),
+    },
+  };
+  if (requests) {
+    backend.requests = {
+      answer: async () => ({}),
+      approve: async () => ({}),
+      pending: async (_s, threadId) => {
+        calls.push(["pending", threadId]);
+        if (state.pendingError) throw new Error("unreachable");
+        if (state.pendingHangs) return new Promise(() => {});
+        return state.open;
+      },
+    };
+  }
+  return { backend, calls };
+}
+
+async function inHome(open, fn, opts = {}) {
+  const home = mkdtempSync(path.join(os.tmpdir(), "gd-open-request-"));
+  const state = { open };
+  const fake = fakeBackend(state, opts);
+  const unregister = registerBackend(fake.backend);
+  try {
+    return await withHome(home, async () => {
+      process.env[BACKEND_ENV] = fake.backend.name;
+      setBotName(BOT_ID, "CoreBot");
+      upsertThread({ bot: BOT_ID, threadId: "th_1", backend: fake.backend.name, title: "CoreBot · Fix", createdAt: new Date().toISOString() });
+      return await fn(fake, state);
+    });
+  } finally {
+    unregister();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+const sendTo = (flags = {}, values = {}, deps = {}) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Yes, go ahead", ...values }, flags, lists: {} }, "send", deps);
+const refusal = (p) =>
+  p.then(
+    () => assert.fail("sent"),
+    (e) => e,
+  );
+
+describe("send into a thread waiting on input", () => {
+  it("refuses an open question with awaiting-input, points at answer, and sends nothing", () =>
+    inHome([QUESTION], async (fake) => {
+      const err = await refusal(sendTo());
+      assert.equal(err.code, "awaiting-input");
+      assert.ok(KNOWN_ERROR_CODES.has("awaiting-input"));
+      assert.match(err.message, /waiting on a question/);
+      assert.match(err.message, /answer --bot /);
+      const out = failureFields(err);
+      assert.equal(out.code, "awaiting-input");
+      assert.deepEqual(out.waitingOn, [QUESTION]);
+      assert.deepEqual(out.resolveWith, [`answer --bot ${BOT_ID} --thread th_1 --request req_q --answer <text>`]);
+      assert.match(out.hint, /--despite-request/);
+      assert.deepEqual(fake.calls, [["pending", "th_1"]]);
+    }));
+
+  it("refuses an open approval the same way, pointing at approve", () =>
+    inHome([APPROVAL], async (fake) => {
+      const err = await refusal(sendTo());
+      assert.equal(err.code, "awaiting-input");
+      assert.match(err.message, /waiting on an approval/);
+      const out = failureFields(err);
+      assert.deepEqual(out.waitingOn, [APPROVAL]);
+      assert.deepEqual(out.resolveWith, [`approve --bot ${BOT_ID} --thread th_1 --request req_a --decision <accept|acceptForSession|decline|cancel>`]);
+      assert.ok(!fake.calls.some((c) => c[0] === "send"));
+    }));
+
+  it("names both commands when a question and an approval are open, and keeps --any-thread on them", () => {
+    const err = awaitingInputError([QUESTION, APPROVAL, { type: "other", requestId: "x" }], { bot: "CoreBot", threadId: "th_9", anyThread: true });
+    assert.match(err.message, /a question and an approval/);
+    assert.deepEqual(err.details.waitingOn, [QUESTION, APPROVAL]);
+    assert.ok(err.details.resolveWith.every((c) => c.includes("--thread th_9") && c.endsWith(c.startsWith("answer") ? "--answer <text>" : "cancel>") && c.includes("--any-thread")));
+    assert.equal(awaitingInputError([], { bot: "CoreBot", threadId: "th_9" }), null);
+    assert.equal(awaitingInputError(null, { bot: "CoreBot", threadId: "th_9" }), null);
+  });
+
+  it("steers as before with --despite-request (a real flag of the CLI), without reading what is open", () =>
+    inHome([QUESTION], async (fake) => {
+      assert.equal(parseArgv(["send", "--despite-request"]).flags["despite-request"], true);
+      const out = await sendTo({ "despite-request": true });
+      assert.deepEqual(out, { ok: true, threadId: "th_1", messageId: "m_1", followUpMode: "steer", landed: "steered" });
+      assert.deepEqual(fake.calls, [["send", "th_1"]]);
+    }));
+
+  it("sends into a thread with nothing open exactly as a backend with no requests group does", () =>
+    inHome([], async (fake) => {
+      const out = await sendTo();
+      assert.deepEqual(fake.calls, [["pending", "th_1"], ["send", "th_1"]]);
+      const without = await inHome(undefined, async (plain) => {
+        const o = await sendTo();
+        assert.deepEqual(plain.calls, [["send", "th_1"]]);
+        return o;
+      }, { requests: false });
+      assert.deepEqual(out, without);
+      assert.deepEqual(out, { ok: true, threadId: "th_1", messageId: "m_1", followUpMode: "steer", landed: "steered" });
+    }));
+
+  it("sends when what is open can't be read (an error or a slow read): the check never blocks on it", () =>
+    inHome([QUESTION], async (fake, state) => {
+      state.pendingError = true;
+      assert.equal((await sendTo()).landed, "steered");
+      state.pendingError = false;
+      state.pendingHangs = true;
+      assert.equal((await sendTo({}, {}, { requestGuard: { timeoutMs: 20 } })).landed, "steered");
+      assert.equal(fake.calls.filter((c) => c[0] === "send").length, 2);
+    }));
+
+  it("frees a --key it claimed, so the same key goes out once the request is resolved", () =>
+    inHome([QUESTION], async (_fake, state) => {
+      await assert.rejects(sendTo({}, { key: "ask-1" }), (e) => e.code === "awaiting-input");
+      state.open = [];
+      const out = await sendTo({}, { key: "ask-1" });
+      assert.equal(out.landed, "steered");
+      assert.equal(out.replayed, undefined);
+    }));
+});
+
+describe("what a backend says is open (requests.pending)", () => {
+  it("t3: the projection's pending requests, by type and id", () => {
+    const projection = {
+      runtimeRequests: [
+        { id: "req_q", kind: "user_input", status: "pending" },
+        { id: "req_a", kind: "command", status: "pending" },
+        { id: "req_old", kind: "user_input", status: "resolved" },
+      ],
+    };
+    assert.deepEqual(openRequests(projection), [QUESTION, APPROVAL]);
+    assert.deepEqual(openRequests({}), []);
+  });
+
+  it("codex: the session's pending approval from the registry", () => {
+    assert.deepEqual(waitingOf({ activity: { approval: { id: "req_a", kind: "command", detail: "npm test" } } }).map(({ type, requestId, kind }) => ({ type, requestId, kind })), [APPROVAL]);
+    assert.deepEqual(waitingOf({}), []);
+  });
+});

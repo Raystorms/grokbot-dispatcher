@@ -61,6 +61,7 @@ function fakeBackend() {
     requests: {
       answer: async (_s, { threadId, beforeDispatch }) => (beforeDispatch?.(), posted.push(["answer", threadId]), { requestId: "req_1" }),
       approve: async (_s, { threadId, beforeDispatch }) => (beforeDispatch?.(), posted.push(["approve", threadId]), { requestId: "req_2" }),
+      pending: async () => [],
     },
     control: {
       interrupt: async (_s, threadId) => (posted.push(["interrupt", threadId]), {}),
