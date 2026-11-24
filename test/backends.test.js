@@ -468,7 +468,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "settings.js", "token-file.js", "notify-config.js",
     "worktree/busy.js",
     "usage/limits.js", "usage/read.js", "usage/pause/dispatch-mode.js",
-    "usage/pause/controller.js", "usage/pause/actions.js", "usage/pause/schedulers.js",
+    "usage/pause/controller.js", "usage/pause/actions.js", "usage/pause/schedulers.js", "usage/held-launches.js",
     "watch-stream.js",
   ].map((m) => `lib/${m}`);
 
