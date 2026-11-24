@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PICK_BLOCKED, resolvePickConfig } from "../lib/usage/pick-config.js";
 import { expandCandidates } from "../lib/usage/pick-accounts.js";
-import { checkExplicitLaunchFloor } from "../lib/usage/held-launches.js";
+import { checkExplicitLaunchFloor } from "../lib/usage/launch-gate.js";
 import { filterWindowsForModel, windowsForModel } from "../lib/usage/windows.js";
 import { summarizeProvider } from "../lib/backend/t3/usage.js";
 import { pickCandidate } from "../lib/usage/pick.js";
