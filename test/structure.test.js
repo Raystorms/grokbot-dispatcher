@@ -154,7 +154,7 @@ const FILE_CEILINGS = {
   "lib/watcher/core/finals.js": 436,
   "lib/watcher/core/groups.js": 562,
   "lib/watcher/core/holds-jobs.js": 456,
-  "lib/watcher/core/index.js": 475,
+  "lib/watcher/core/index.js": 444,
   "lib/watcher/core/snapshot.js": 432,
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 524,
