@@ -12,14 +12,17 @@ import { KNOWN_ERROR_CODES } from "../lib/cli/output.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { awaitingInputError } from "../lib/request-guard.js";
 import { openRequests } from "../lib/backend/t3/thread-read.js";
-import { waitingOf } from "../lib/backend/codex/read.js";
+import { codexBackend } from "../lib/backend/codex/backend.js";
+import { threadIdOf } from "../lib/backend/codex/ids.js";
+import { recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
-import { BOT_ID } from "./fixtures.js";
+import { BOT_ID, codexUuid } from "./fixtures.js";
 
 const QUESTION = { type: "question", requestId: "req_q" };
-const APPROVAL = { type: "approval", requestId: "req_a", kind: "command" };
+const APPROVAL = { type: "approval", requestId: "req_a", kind: "command", decisions: ["accept", "decline"] };
+const DEFAULT_DECISIONS = ["accept", "acceptForSession", "decline", "cancel"];
 
 /** A backend whose thread's open requests the test sets (`state.open`), logging what reached it. `requests: false` leaves the group out. */
 function fakeBackend(state, { requests = true } = {}) {
@@ -109,15 +112,19 @@ describe("send into a thread waiting on input", () => {
       assert.match(err.message, /waiting on an approval/);
       const out = failureFields(err);
       assert.deepEqual(out.waitingOn, [APPROVAL]);
-      assert.deepEqual(out.resolveWith, [`approve --bot ${BOT_ID} --thread th_1 --request req_a --decision <accept|acceptForSession|decline|cancel>`]);
+      assert.deepEqual(out.resolveWith, [`approve --bot ${BOT_ID} --thread th_1 --request req_a --decision <accept|decline>`]);
       assert.ok(!fake.calls.some((c) => c[0] === "send"));
     }));
 
   it("names both commands when a question and an approval are open, and keeps --any-thread on them", () => {
-    const err = awaitingInputError([QUESTION, APPROVAL, { type: "other", requestId: "x" }], { bot: "CoreBot", threadId: "th_9", anyThread: true });
+    const bare = { type: "approval", requestId: "req_b" };
+    const err = awaitingInputError([QUESTION, bare, { type: "other", requestId: "x" }], { bot: "CoreBot", threadId: "th_9", anyThread: true });
     assert.match(err.message, /a question and an approval/);
-    assert.deepEqual(err.details.waitingOn, [QUESTION, APPROVAL]);
-    assert.ok(err.details.resolveWith.every((c) => c.includes("--thread th_9") && c.endsWith(c.startsWith("answer") ? "--answer <text>" : "cancel>") && c.includes("--any-thread")));
+    assert.deepEqual(err.details.waitingOn, [QUESTION, { ...bare, decisions: DEFAULT_DECISIONS }]);
+    assert.deepEqual(err.details.resolveWith, [
+      "answer --bot CoreBot --thread th_9 --request req_q --any-thread --answer <text>",
+      "approve --bot CoreBot --thread th_9 --request req_b --any-thread --decision <accept|acceptForSession|decline|cancel>",
+    ]);
     assert.equal(awaitingInputError([], { bot: "CoreBot", threadId: "th_9" }), null);
     assert.equal(awaitingInputError(null, { bot: "CoreBot", threadId: "th_9" }), null);
   });
@@ -164,20 +171,41 @@ describe("send into a thread waiting on input", () => {
 });
 
 describe("what a backend says is open (requests.pending)", () => {
-  it("t3: the projection's pending requests, by type and id", () => {
+  it("t3: the pending requests answer or approve can resolve, with an approval's decisions", () => {
     const projection = {
+      providerSessions: [{ id: "ps_1" }],
       runtimeRequests: [
-        { id: "req_q", kind: "user_input", status: "pending" },
+        { id: "req_q", kind: "user_input", status: "pending", responseCapability: { type: "live", providerSessionId: "ps_1" } },
         { id: "req_a", kind: "command", status: "pending" },
         { id: "req_old", kind: "user_input", status: "resolved" },
+        // A plain message answers it: send is the way to answer it, so it isn't open for the check.
+        { id: "req_msg", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+        // No one can answer these any more: answer would fail, so they don't hold the send.
+        { id: "req_dead", kind: "user_input", status: "pending", responseCapability: { type: "not_resumable", reason: "restarted" } },
+        { id: "req_gone", kind: "command", status: "pending", responseCapability: { type: "live", providerSessionId: "ps_gone" } },
       ],
+      turnItems: [{ type: "approval_request", requestId: "req_a", options: [{ decision: "accept" }, { decision: "decline" }] }],
     };
     assert.deepEqual(openRequests(projection), [QUESTION, APPROVAL]);
     assert.deepEqual(openRequests({}), []);
   });
 
-  it("codex: the session's pending approval from the registry", () => {
-    assert.deepEqual(waitingOf({ activity: { approval: { id: "req_a", kind: "command", detail: "npm test" } } }).map(({ type, requestId, kind }) => ({ type, requestId, kind })), [APPROVAL]);
-    assert.deepEqual(waitingOf({}), []);
-  });
+  it("codex: the session's pending decision approval while it waits on one, from the registry", () =>
+    withHome(mkdtempSync(path.join(os.tmpdir(), "gd-open-request-codex-")), async () => {
+      const threadId = threadIdOf(codexUuid(1));
+      recordSession({ bot: BOT_ID, backend: "codex", threadId, sessionId: codexUuid(1), state: "waiting-approval" });
+      const setApproval = (approval, state = "waiting-approval") =>
+        updateSessions((sessions) => {
+          sessions[threadId].activity = { approval };
+          sessions[threadId].state = state;
+        });
+      setApproval({ id: "req_a", kind: "command", detail: "npm test" });
+      assert.deepEqual(await codexBackend.requests.pending({}, threadId), [{ ...APPROVAL, decisions: DEFAULT_DECISIONS }]);
+      // An ask that isn't a decision (input, elicitation, permissions) is the user's, in the session: approve can't give it.
+      setApproval({ id: "req_x", kind: "other" });
+      assert.deepEqual(await codexBackend.requests.pending({}, threadId), []);
+      // The session moved on (an approval the registry still names, but it no longer waits on one).
+      setApproval({ id: "req_a", kind: "command" }, "busy");
+      assert.deepEqual(await codexBackend.requests.pending({}, threadId), []);
+    }));
 });
