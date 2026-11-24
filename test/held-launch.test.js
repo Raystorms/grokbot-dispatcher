@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { checkExplicitLaunchFloor } from "../lib/usage/launch-gate.js";
 import {
-  checkExplicitLaunchFloor,
   enqueueHeldLaunch,
   readHeldLaunches,
-} from "../lib/usage/held-launches.js";
+} from "../lib/state/held-launch-store.js";
 import {
   createHeldLaunchWatch,
   heldLaunchCommandKey,
