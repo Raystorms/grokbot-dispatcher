@@ -138,11 +138,11 @@ const FILE_CEILINGS = {
   "lib/backend/index.js": 405,
   "lib/backend/t3/backend.js": 483,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/commands/launch.js": 591,
-  "lib/cli/commands/next.js": 432,
+  "lib/cli/commands/launch.js": 580,
+  "lib/cli/commands/next.js": 416,
   "lib/cli/help.js": 415,
   "lib/cli/launch-check.js": 478,
-  "lib/cli/launch-dry-run.js": 427,
+  "lib/cli/launch-dry-run.js": 421,
   "lib/repo/merge-queue.js": 1253,
   "lib/setup-ui/actions.js": 450,
   "lib/setup-ui/page-client.js": 1283,
@@ -154,7 +154,7 @@ const FILE_CEILINGS = {
   "lib/watcher/core/finals.js": 436,
   "lib/watcher/core/groups.js": 562,
   "lib/watcher/core/holds-jobs.js": 456,
-  "lib/watcher/core/index.js": 475,
+  "lib/watcher/core/index.js": 450,
   "lib/watcher/core/snapshot.js": 432,
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 524,
@@ -190,12 +190,12 @@ const NO_SIZE_NOTE = [
 const FUNCTION_CEILINGS = {
   "lib/backend/claude/remote-control.js#disconnectRemoteControl": 180,
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
-  "lib/cli/commands/launch.js#launch": 511, // PR 16
-  "lib/cli/commands/next.js#run": 223, // PR 25
+  "lib/cli/commands/launch.js#launch": 505, // PR 16
+  "lib/cli/commands/next.js#run": 208, // PR 25
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
   "lib/cli/help.js#commandHelp": 387, // PR 24 (one template literal of help text)
   "lib/cli/launch-check.js#checkLaunchFlags": 247,
-  "lib/cli/launch-dry-run.js#runLaunchDryRun": 352, // PR 25
+  "lib/cli/launch-dry-run.js#runLaunchDryRun": 346, // PR 25
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
