@@ -20,7 +20,7 @@ import { withPreparedWorktree } from "../lib/worktree/prepared.js";
 import { planBotWorktree } from "../lib/worktree/plan.js";
 import { pathsEqual } from "../lib/worktree/paths.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
-import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, BOT_TAG } from "./fixtures.js";
 import { botThreads, upsertThread } from "../lib/state/thread-store.js";

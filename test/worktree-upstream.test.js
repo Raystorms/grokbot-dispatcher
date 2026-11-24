@@ -8,7 +8,7 @@ import path from "node:path";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
-import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { recreateMissingWorktree } from "../lib/worktree/recreate.js";
 import { projectUpstream, setProjectUpstream } from "../lib/state/settings.js";
 import { run as projectCmd } from "../lib/cli/commands/project.js";

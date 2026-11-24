@@ -204,7 +204,7 @@ const FUNCTION_CEILINGS = {
   "lib/watcher/core/delivery.js#settledNow": 168, // PR 12
   "lib/watcher/core/evaluate.js#evaluate": 159,
   "lib/watcher/runtime.js#runWatcher": 308,
-  "lib/worktree/command.js#runWorktreeCommand": 283, // PR 15
+  "lib/worktree/prepare.js#runWorktreeCommand": 283, // PR 15
 };
 
 /**

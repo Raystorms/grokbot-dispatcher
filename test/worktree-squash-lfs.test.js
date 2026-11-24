@@ -7,7 +7,7 @@ import path from "node:path";
 import { assertSafeToReuseWithDefault, explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
 import { detectSquashMerge, executeWorktreePlan, findMergedPullRequestAtHead, isSquashMergedInto, isUpstreamGone } from "../lib/worktree/git-runner.js";
 import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/state/worktree-options.js";
-import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
