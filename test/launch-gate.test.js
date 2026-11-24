@@ -132,6 +132,15 @@ describe("launch gate: explicit model", () => {
     const { result: none } = await runGate({ usage, instances: [null, "codex"] });
     assert.deepEqual(none, { ok: true }, "an instance with no account never holds");
   });
+
+  it("refuses to run without settings or a usage reader, rather than reading the real settings or never holding", async () => {
+    const rows = [
+      ["no settings", { settings: undefined }, /settings is required/],
+      ["null settings", { settings: null }, /settings is required/],
+      ["no usage reader", { readUsage: undefined }, /readUsage must be a function/],
+    ];
+    for (const [name, over, re] of rows) await assert.rejects(runGate(over), re, name);
+  });
 });
 
 describe("launch gate: auto pick", () => {
