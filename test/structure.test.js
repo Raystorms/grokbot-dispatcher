@@ -8,8 +8,9 @@
  *
  * docs/EXTENDING.md is held to the tree too: what it names exists (or is marked planned) and its layer table is this one.
  * The wake-kind registry (lib/wake/kinds/) is held to its contract, its files and the wake table in docs/reference.md,
- * and the launch stages (lib/cli/launch/stages/) and the delivery gates (lib/watcher/core/gates/) to their pinned order
- * and their files.
+ * the launch stages (lib/cli/launch/stages/) and the delivery gates (lib/watcher/core/gates/) to their pinned order
+ * and their files, and the command registry (lib/cli/commands/) to the command contract, the --help and the
+ * headings in docs/reference.md.
  *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
  * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
@@ -24,6 +25,8 @@ import { PROVIDERS } from "../lib/usage/providers.js";
 import { KINDS, RESEND_KINDS } from "../lib/wake/kinds/index.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
 import { GATES } from "../lib/watcher/core/gates/index.js";
+import { COMMAND_MODULES } from "../lib/cli/commands/index.js";
+import { commandHelp } from "../lib/cli/help.js";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
 import {
   bannedLiteralProblems,
@@ -43,6 +46,7 @@ import {
 } from "./structure-rules.js";
 import { gateRegistryProblems } from "./structure-rules-gates.js";
 import { stageRegistryProblems } from "./structure-rules-stages.js";
+import { commandRegistryProblems } from "./structure-rules-commands.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -144,8 +148,7 @@ const FILE_CEILINGS = {
   "lib/backend/index.js": 405,
   "lib/backend/t3/backend.js": 483,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/commands/next.js": 416,
-  "lib/cli/help.js": 415,
+  "lib/cli/commands/next.js": 409,
   "lib/cli/launch/check.js": 478,
   "lib/cli/launch/dry-run.js": 421,
   "lib/repo/merge-queue.js": 1253,
@@ -173,7 +176,6 @@ const NO_SIZE_NOTE = [
   "lib/backend/index.js",
   "lib/backend/t3/backend.js",
   "lib/cli/commands/next.js",
-  "lib/cli/help.js",
   "lib/cli/launch/check.js",
   "lib/cli/launch/dry-run.js",
   "lib/setup-ui/actions.js",
@@ -195,7 +197,6 @@ const FUNCTION_CEILINGS = {
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
   "lib/cli/commands/next.js#run": 208, // PR 25
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
-  "lib/cli/help.js#commandHelp": 387, // PR 24 (one template literal of help text)
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
   "lib/cli/launch/dry-run.js#runLaunchDryRun": 346, // PR 25
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
@@ -391,6 +392,31 @@ describe("structure: the delivery-gate registry", () => {
 
   it("asks the gates in the pinned order, each with its contract fields and a file of its own", () => {
     assert.deepEqual(gateRegistryProblems(GATES, { order: GATE_ORDER, files: GATE_FILES }), []);
+  });
+});
+
+/** Every row of the command registry, with the module its loader resolves to (null when it fails to load). */
+const COMMAND_ROWS = await Promise.all(
+  Object.entries(COMMAND_MODULES).map(async ([name, load]) => ({ name, module: await load().catch(() => null) })),
+);
+
+/** Every command file (lib/cli/commands/, all but the registry) and its module (null when it fails to load). */
+const COMMAND_FILES = await Promise.all(
+  FILES.filter((f) => f.rel.startsWith("lib/cli/commands/") && f.rel !== "lib/cli/commands/index.js").map(async ({ rel }) => ({
+    rel,
+    module: await import(pathToFileURL(path.join(root, rel)).href).catch(() => null),
+  })),
+);
+
+describe("structure: the command registry", () => {
+  const reference = readFileSync(path.join(root, "docs/reference.md"), "utf8");
+
+  it("reads the registry and its files", () => {
+    assert.ok(COMMAND_ROWS.some((r) => r.name === "unsettle") && COMMAND_FILES.some((f) => f.rel === "lib/cli/commands/settle.js"), "the registry and its files");
+  });
+
+  it("loads every row's module, with run and help, its help in --help and its command in docs/reference.md", () => {
+    assert.deepEqual(commandRegistryProblems(COMMAND_ROWS, { files: COMMAND_FILES, helpText: commandHelp(), reference }), []);
   });
 });
 
