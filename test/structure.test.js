@@ -149,7 +149,6 @@ const FILE_CEILINGS = {
   "lib/setup-ui/server.js": 482,
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 745,
-  "lib/watcher/core/pause/controller.js": 556,
   "lib/watcher/core/delivery.js": 1098,
   "lib/watcher/core/finals.js": 436,
   "lib/watcher/core/groups.js": 562,
@@ -175,7 +174,6 @@ const NO_SIZE_NOTE = [
   "lib/setup-ui/actions.js",
   "lib/setup-ui/page-client.js",
   "lib/setup-ui/server.js",
-  "lib/watcher/core/pause/controller.js",
   "lib/watcher/core/delivery.js",
   "lib/watcher/core/groups.js",
   "lib/watcher/core/index.js",
@@ -199,7 +197,6 @@ const FUNCTION_CEILINGS = {
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
-  "lib/watcher/core/pause/controller.js#plan": 256, // PR 14
   "lib/watcher/core/delivery.js#deliver": 627, // PRs 12 and 13
   "lib/watcher/core/delivery.js#settledNow": 168, // PR 12
   "lib/watcher/core/evaluate.js#evaluate": 159,
