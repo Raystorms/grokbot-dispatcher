@@ -148,7 +148,7 @@ const FILE_CEILINGS = {
   "lib/backend/codex/live.js": 570,
   "lib/backend/codex/session-ops.js": 544,
   "lib/backend/index.js": 405,
-  "lib/backend/t3/backend.js": 483,
+  "lib/backend/t3/backend.js": 475,
   "lib/backend/t3/renew.js": 513,
   "lib/cli/launch/check.js": 478,
   "lib/repo/merge-queue.js": 1253,
