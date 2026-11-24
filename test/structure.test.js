@@ -7,7 +7,8 @@
  * the same for the layer table.
  *
  * docs/EXTENDING.md is held to the tree too: what it names exists (or is marked planned) and its layer table is this one.
- * The wake-kind registry (lib/wake/kinds/) is held to its contract, its files and the wake table in docs/reference.md.
+ * The wake-kind registry (lib/wake/kinds/) is held to its contract, its files and the wake table in docs/reference.md,
+ * and the launch stages (lib/cli/launch/stages/) to their pinned order and their files.
  *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
  * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
@@ -20,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROVIDERS } from "../lib/usage/providers.js";
 import { KINDS, RESEND_KINDS } from "../lib/wake/kinds/index.js";
+import { STAGES } from "../lib/cli/launch/stages/index.js";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
 import {
   bannedLiteralProblems,
@@ -37,6 +39,7 @@ import {
   sizeProblems,
   unplacedFiles,
 } from "./structure-rules.js";
+import { stageRegistryProblems } from "./structure-rules-stages.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -138,11 +141,10 @@ const FILE_CEILINGS = {
   "lib/backend/index.js": 405,
   "lib/backend/t3/backend.js": 483,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/commands/launch.js": 580,
   "lib/cli/commands/next.js": 416,
   "lib/cli/help.js": 415,
-  "lib/cli/launch-check.js": 478,
-  "lib/cli/launch-dry-run.js": 421,
+  "lib/cli/launch/check.js": 478,
+  "lib/cli/launch/dry-run.js": 421,
   "lib/repo/merge-queue.js": 1253,
   "lib/setup-ui/actions.js": 450,
   "lib/setup-ui/page-client.js": 1283,
@@ -169,8 +171,8 @@ const NO_SIZE_NOTE = [
   "lib/backend/t3/backend.js",
   "lib/cli/commands/next.js",
   "lib/cli/help.js",
-  "lib/cli/launch-check.js",
-  "lib/cli/launch-dry-run.js",
+  "lib/cli/launch/check.js",
+  "lib/cli/launch/dry-run.js",
   "lib/setup-ui/actions.js",
   "lib/setup-ui/page-client.js",
   "lib/setup-ui/server.js",
@@ -188,12 +190,11 @@ const NO_SIZE_NOTE = [
 const FUNCTION_CEILINGS = {
   "lib/backend/claude/remote-control.js#disconnectRemoteControl": 180,
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
-  "lib/cli/commands/launch.js#launch": 505, // PR 16
   "lib/cli/commands/next.js#run": 208, // PR 25
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
   "lib/cli/help.js#commandHelp": 387, // PR 24 (one template literal of help text)
-  "lib/cli/launch-check.js#checkLaunchFlags": 247,
-  "lib/cli/launch-dry-run.js#runLaunchDryRun": 346, // PR 25
+  "lib/cli/launch/check.js#checkLaunchFlags": 247,
+  "lib/cli/launch/dry-run.js#runLaunchDryRun": 346, // PR 25
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
@@ -314,6 +315,30 @@ describe("structure: the wake-kind registry", () => {
 
   it("gives every kind its contract fields, a file of its own and a row in the reference wake table", () => {
     assert.deepEqual(wakeKindProblems(KINDS, { rows, resendKinds: RESEND_KINDS, files: KIND_FILES }), []);
+  });
+});
+
+/**
+ * The launch stages in the order launch runs them (lib/cli/launch/stages/index.js). A stage moved, added or taken out
+ * changes this list on purpose: a later stage may read what an earlier one patched into the context.
+ */
+const STAGE_ORDER = ["flags", "key", "usage-floor", "review", "worktree", "adopt", "thread", "record"];
+
+/** Every launch stage file (lib/cli/launch/stages/, all but the registry) and what it exports as `stage`. */
+const STAGE_FILES = await Promise.all(
+  FILES.filter((f) => f.rel.startsWith("lib/cli/launch/stages/") && f.rel !== "lib/cli/launch/stages/index.js").map(async ({ rel }) => ({
+    rel,
+    stage: (await import(pathToFileURL(path.join(root, rel)).href)).stage,
+  })),
+);
+
+describe("structure: the launch-stage registry", () => {
+  it("reads the registry and its files", () => {
+    assert.ok(STAGES.length > 0 && STAGE_FILES.some((f) => f.rel === "lib/cli/launch/stages/usage-floor.js"), "the registry and its files");
+  });
+
+  it("runs the stages in the pinned order, each with its contract fields and a file of its own", () => {
+    assert.deepEqual(stageRegistryProblems(STAGES, { order: STAGE_ORDER, files: STAGE_FILES }), []);
   });
 });
 

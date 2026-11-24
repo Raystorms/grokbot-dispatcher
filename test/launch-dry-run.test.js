@@ -15,7 +15,7 @@ import { findProject } from "../lib/projects-match.js";
 import { resolveProject } from "../lib/backend/t3/client.js";
 import { checkSettleBlockers } from "../lib/backend/t3/settle-orphaned.js";
 import { launchThread } from "../lib/backend/codex/session-ops.js";
-import { buildLaunchKeySpec } from "../lib/cli/launch-check.js";
+import { buildLaunchKeySpec } from "../lib/cli/launch/check.js";
 import { run as next } from "../lib/cli/commands/next.js";
 import { splitCommandLine } from "../lib/cli/commands/batch.js";
 

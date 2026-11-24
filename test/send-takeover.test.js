@@ -273,7 +273,7 @@ describe("next on a taken-over finished thread", () => {
     }));
 
   it("--despite-takeover stays next's own: launch's flag check refuses it", async () => {
-    const { KNOWN_LAUNCH_FLAGS } = await import("../lib/cli/launch-check.js");
+    const { KNOWN_LAUNCH_FLAGS } = await import("../lib/cli/launch/check.js");
     assert.equal(KNOWN_LAUNCH_FLAGS.has("despite-takeover"), false, "so next must not pass it on (the launch stub checks it doesn't)");
   });
 

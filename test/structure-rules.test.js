@@ -1,6 +1,6 @@
 /**
  * The structure checks (test/structure-rules.js) on inputs built to break them: a cycle, an oversized file, a long
- * function in every form the scanner reads, a new ctx edge, a part read at creation. test/structure.test.js runs the
+ * function in every form the scanner reads, a new ctx edge, a part read at creation, launch stages out of their order. test/structure.test.js runs the
  * same checks on the real tree, and tests the layer table itself.
  */
 import { describe, it } from "node:test";
@@ -21,6 +21,7 @@ import {
   sizeProblems,
   stringLiteralsIn,
 } from "./structure-rules.js";
+import { stageRegistryProblems } from "./structure-rules-stages.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 describe("structure rules: inputs built to break them", () => {
@@ -340,5 +341,38 @@ describe("structure rules: the wake-kind registry on inputs built to break it", 
     assert.deepEqual(wakeKindProblems([done], { rows: twoRows, resendKinds: ["unread"], files: [{ rel: "lib/wake/kinds/done.js", kind: done }] }), [
       "the wake table lists done in more than one row",
     ]);
+  });
+
+  it("flags launch stages out of their pinned order, without their fields, or without a file of their own", () => {
+    const stage = (name, extra = {}) => ({ name, run: () => undefined, ...extra });
+    const a = stage("a");
+    const b = stage("b", { dryRun: () => undefined });
+    const c = stage("c");
+    const files = (stages) => stages.map((s) => ({ rel: `lib/cli/launch/stages/${s.name}.js`, stage: s }));
+    const check = (stages, extraFiles = []) => stageRegistryProblems(stages, { order: ["a", "b", "c"], files: [...files(stages), ...extraFiles] });
+    assert.deepEqual(check([a, b, c]), []);
+    // Two stages swapped: the order is pinned.
+    assert.deepEqual(check([a, c, b]), ["STAGES runs [a, c, b], the pinned order is [a, b, c]"]);
+    // One left out, and one added.
+    assert.deepEqual(check([a, b]), ["STAGES runs [a, b], the pinned order is [a, b, c]"]);
+    assert.deepEqual(check([a, b, c, stage("d")]), ["STAGES runs [a, b, c, d], the pinned order is [a, b, c]"]);
+    const broken = [stage("a", { run: "go" }), stage("b", { dryRun: true }), a];
+    assert.deepEqual(check(broken, [{ rel: "lib/cli/launch/stages/stray.js", stage: undefined }]), [
+      "STAGES runs [a, b, a], the pinned order is [a, b, c]",
+      "launch stage a: run is missing or not a function",
+      "launch stage b: dryRun is not a function",
+      "launch stage a: registered twice",
+      "lib/cli/launch/stages/stray.js: its `stage` is not a row in STAGES",
+    ]);
+    // A stage without a name, one in a file named for another, and a row no file exports.
+    assert.deepEqual(
+      stageRegistryProblems([stage(""), b, c], { order: ["", "b", "c"], files: [{ rel: "lib/cli/launch/stages/x.js", stage: b }, { rel: "lib/cli/launch/stages/c.js", stage: c }] }),
+      [
+        'STAGES runs ["", b, c], the pinned order is [, b, c]',
+        'launch stage "": name is missing or not a string',
+        "lib/cli/launch/stages/x.js: exports the stage b, not one named after the file",
+        'launch stage "": comes from no file in lib/cli/launch/stages/',
+      ],
+    );
   });
 });
