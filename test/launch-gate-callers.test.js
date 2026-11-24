@@ -9,6 +9,7 @@ import { run as next } from "../lib/cli/commands/next.js";
 import { setBotName } from "../lib/state/bots.js";
 import { readHeldLaunches, updateHeldLaunch } from "../lib/state/held-launch-store.js";
 import { readNotifyConfig } from "../lib/state/notify-config.js";
+import { RESUME_MARGIN_MS } from "../lib/usage/pause/policy.js";
 import { createHeldLaunchWatch } from "../lib/watcher/held-launch-watch.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
@@ -130,7 +131,7 @@ describe("launch, next and a held launch decide a usage-floor hold the same way 
         assert.equal(viaLaunch.held, true);
         assert.equal(viaLaunch.instance, "claudeAgent");
         assert.deepEqual(viaLaunch.blockedBy.map((b) => b.windowId), ["five_hour"]);
-        assert.equal(viaLaunch.expectedStartAt, isoIn(2 * HOUR_MS + 60_000));
+        assert.equal(viaLaunch.expectedStartAt, isoIn(2 * HOUR_MS + RESUME_MARGIN_MS));
 
         const settled = [];
         const viaNext = await runNext({}, worktreePath, settled);
@@ -147,7 +148,7 @@ describe("launch, next and a held launch decide a usage-floor hold the same way 
         const autoLaunch = await launchWith({ model: "auto", difficulty: "5" });
         assert.equal(autoLaunch.held, true);
         assert.equal(autoLaunch.blockedBy.length, 2);
-        assert.equal(autoLaunch.expectedStartAt, isoIn(1 * HOUR_MS + 60_000), "the first relevant reset");
+        assert.equal(autoLaunch.expectedStartAt, isoIn(1 * HOUR_MS + RESUME_MARGIN_MS), "the first relevant reset");
 
         const autoSettled = [];
         const autoNext = await runNext({ model: "auto", difficulty: "5" }, worktreePath, autoSettled);
