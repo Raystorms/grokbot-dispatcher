@@ -34,6 +34,21 @@ describe("watcher core: state-file writes (persist.js), on fake timers", () => {
     assert.equal(writes.length, 2, "the next burst is the next write");
   });
 
+  it("reads a coalesceMs function on each burst", () => {
+    let ms = 1_000;
+    const writes = [];
+    const p = createPersist({ persist: () => writes.push(1), coalesceMs: () => ms, log: () => {} });
+    p.schedulePersist();
+    mock.timers.tick(1_000);
+    assert.equal(writes.length, 1);
+    ms = 5_000;
+    p.schedulePersist();
+    mock.timers.tick(4_999);
+    assert.equal(writes.length, 1);
+    mock.timers.tick(1);
+    assert.equal(writes.length, 2);
+  });
+
   it("takes its window from coalesceMs", () => {
     const { p, writes } = setup({ coalesceMs: 60_000 });
     p.schedulePersist();
@@ -110,5 +125,31 @@ describe("watcher core: hold times (hold-times.js)", () => {
     assert.equal(createHoldTimes({}).stallMsFor(undefined), DEFAULT_STALL_MS);
     assert.equal(createHoldTimes({}).worktreeStallMsFor({ worktreeStallMinutes: 5 }), 5 * 60_000);
     assert.equal(createHoldTimes({}).worktreeStallMsFor(undefined), DEFAULT_WORKTREE_STALL_MS);
+  });
+
+  it("routes each hold time to its own deps key and resolver", () => {
+    const fixed = createHoldTimes({ stallMs: 1, jobHoldMs: 2, monitorHoldMs: 3, worktreeStallMs: 4, groupHoldMs: 5 });
+    assert.deepEqual(
+      [fixed.stallMsFor(), fixed.jobHoldMsFor(), fixed.monitorHoldMsFor(), fixed.worktreeStallMsFor(), fixed.groupHoldMsFor()],
+      [1, 2, 3, 4, 5],
+    );
+    const env = {
+      GROKBOT_DISPATCHER_STALL_MINUTES: "2",
+      GROKBOT_DISPATCHER_JOB_HOLD_MINUTES: "3",
+      GROKBOT_DISPATCHER_MONITOR_HOLD_MINUTES: "4",
+      GROKBOT_DISPATCHER_WORKTREE_STALL_MINUTES: "5",
+      GROKBOT_DISPATCHER_GROUP_HOLD_MINUTES: "6",
+    };
+    const fromEnv = createHoldTimes({ env });
+    assert.deepEqual(
+      [fromEnv.stallMsFor(), fromEnv.jobHoldMsFor(), fromEnv.monitorHoldMsFor(), fromEnv.worktreeStallMsFor(), fromEnv.groupHoldMsFor()],
+      [2, 3, 4, 5, 6].map((m) => m * 60_000),
+    );
+    const config = { stallMinutes: 7, jobHoldMinutes: 8, monitorHoldMinutes: 9, worktreeStallMinutes: 10, groupHoldMinutes: 11 };
+    const fromConfig = createHoldTimes({});
+    assert.deepEqual(
+      [fromConfig.stallMsFor(config), fromConfig.jobHoldMsFor(config), fromConfig.monitorHoldMsFor(config), fromConfig.worktreeStallMsFor(config), fromConfig.groupHoldMsFor(config)],
+      [7, 8, 9, 10, 11].map((m) => m * 60_000),
+    );
   });
 });
