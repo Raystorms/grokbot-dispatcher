@@ -36,9 +36,8 @@ import {
   partsAssigned,
   sizeProblems,
   unplacedFiles,
-  wakeKindProblems,
-  wakeTableRows,
 } from "./structure-rules.js";
+import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 

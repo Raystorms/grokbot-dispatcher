@@ -20,9 +20,8 @@ import {
   partsAssigned,
   sizeProblems,
   stringLiteralsIn,
-  wakeKindProblems,
-  wakeTableRows,
 } from "./structure-rules.js";
+import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 describe("structure rules: inputs built to break them", () => {
   const lines = (n, line = "x;") => `${Array.from({ length: n }, () => line).join("\n")}\n`;
@@ -335,6 +334,11 @@ describe("structure rules: the wake-kind registry on inputs built to break it", 
     const oneRow = wakeTableRows("| `status` | `reason` | x |\n| - | - | - |\n| `done` | `done` | no |");
     assert.deepEqual(wakeKindProblems([done], { rows: oneRow, resendKinds: ["unread"], files: [] }), [
       "wake kind done: comes from no file in lib/wake/kinds/",
+    ]);
+    // A status in two rows, the second one contradicting the first.
+    const twoRows = wakeTableRows("| `status` | `reason` | x |\n| - | - | - |\n| `done` | `done` | no |\n| `done` | `other` | yes |");
+    assert.deepEqual(wakeKindProblems([done], { rows: twoRows, resendKinds: ["unread"], files: [{ rel: "lib/wake/kinds/done.js", kind: done }] }), [
+      "the wake table lists done in more than one row",
     ]);
   });
 });
