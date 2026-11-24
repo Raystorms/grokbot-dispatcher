@@ -120,14 +120,12 @@ const LAYER_EXCEPTIONS = {
   "lib/usage/pick-config.js -> lib/state/settings.js": "reads pick settings; none planned",
 };
 
-/** Today's import cycles (static and dynamic), each with the plan PR that breaks it. Empty after PR 5 and what is left of PR 4's. */
+/** Today's import cycles (static and dynamic), each with the plan PR that breaks it. None static; what is left of PR 4's is dynamic. */
 const CYCLE_EXCEPTIONS = [
   // PR 4 moved failureFields (read, settle, batch used it) to lib/cli/failure.js, which broke the cycle through read and
   // settle. What is left: batch still runs commands, so it imports run-command (runCommand, preloadCommands, its default
   // deps), which loads the command table, which lazily loads batch. Needs batch's step runner and the command table passed in, not imported. None planned.
   ["lib/cli/commands/batch.js", "lib/cli/commands/index.js", "lib/cli/run-command.js"],
-  // PR 5: merge.js imports the CLI-merge claims; merge-queue.js imports the merge-method helpers and runSyncs back.
-  ["lib/repo/merge-queue.js", "lib/repo/merge.js"],
 ];
 
 /**
