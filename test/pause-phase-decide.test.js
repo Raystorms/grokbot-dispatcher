@@ -46,7 +46,7 @@ const paused = (extra = {}) => ({
 /** Nothing in the way: no takeover, snooze, hold, step in flight; never asked or looked at. */
 const facts = (extra = {}) => ({ track: { bot: "CoreBot", threadId: "a" }, pickConfig: null, takeover: false, snoozed: false, heldForWork: false, heldByUser: false, inFlight: false, ready: true, ...extra });
 const decide = (p, live, { th = TH, now = NOW, ...f } = {}) => nextPausePhase(p, live, undefined, th, now, facts(f));
-const afterLook = (p, usage, { th = TH, now = NOW, ...f } = {}) => nextPausePhase(p, ended("run_2"), usage, th, now, facts(f));
+const afterLook = (p, usage, { th = TH, now = NOW, due = false, ...f } = {}) => nextPausePhase(p, ended("run_2"), usage, th, now, facts({ due, ...f }));
 
 describe("nextPausePhase: one pass", () => {
   const rows = [
@@ -178,7 +178,8 @@ describe("nextPausePhase: a paused pause's usage look", () => {
     assert.equal(back.resume, undefined);
   });
 
-  it("an unreadable usage at resumeAt resumes", () => {
+  it("an unreadable usage at resumeAt resumes, whether the read came back null or undefined", () => {
     assert.deepEqual(afterLook(paused(), null, { due: true }), { reschedule: null, resume: "reset" });
+    assert.deepEqual(afterLook(paused(), undefined, { due: true }), { reschedule: null, resume: "reset" });
   });
 });
