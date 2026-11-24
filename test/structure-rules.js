@@ -158,10 +158,14 @@ const BEFORE_REGEX = new Set("(,=:[!&|?{};+-*%<>~^".split(""));
  * `src` read as code: `code` is `src` with every string, template text, regex literal and comment blanked to spaces
  * (newlines kept, so offsets and lines still line up; code inside a template's `${…}` is kept), and `inText[i]` says
  * whether line i starts inside one of them. A line that starts in text says nothing about the code's indentation.
+ * `literals` is each string and each piece of template text, `{ start, end }` in `src` (quotes, `${` and `}` included).
  */
 export function scanText(src) {
   const inText = [false];
   const code = [];
+  const literals = [];
+  /** Where the string or template text the scan is in started. */
+  let litStart = -1;
   /** Brace depth inside each `${…}` the scan is in, innermost last. */
   const exprs = [];
   let mode = "code"; // code | line | block | sq | dq | tpl | re
@@ -218,6 +222,7 @@ export function scanText(src) {
         continue;
       }
       if (mode === "tpl" && c === "$" && n === "{") {
+        literals.push({ start: litStart, end: i + 2 });
         code.push(" ", " ");
         exprs.push(0);
         mode = "code";
@@ -229,7 +234,10 @@ export function scanText(src) {
         if (c === "[") inClass = true;
         else if (c === "]") inClass = false;
         else if (c === "/" && !inClass) mode = "code";
-      } else if (c === (mode === "sq" ? "'" : mode === "dq" ? '"' : "`")) mode = "code";
+      } else if (c === (mode === "sq" ? "'" : mode === "dq" ? '"' : "`")) {
+        mode = "code";
+        literals.push({ start: litStart, end: i + 1 });
+      }
       if (mode === "code") prev = i;
       continue;
     }
@@ -258,6 +266,7 @@ export function scanText(src) {
     }
     if (c === "'" || c === '"' || c === "`") {
       mode = c === "'" ? "sq" : c === '"' ? "dq" : "tpl";
+      litStart = i;
       code.push(" ");
       continue;
     }
@@ -268,6 +277,7 @@ export function scanText(src) {
       if (exprs[exprs.length - 1] === 0) {
         exprs.pop();
         mode = "tpl";
+        litStart = i;
         code.push(" ");
         continue;
       }
@@ -276,7 +286,7 @@ export function scanText(src) {
     code.push(c);
     if (!/\s/.test(c)) prev = i;
   }
-  return { code: code.join(""), inText };
+  return { code: code.join(""), inText, literals };
 }
 
 /** For each line of `src`, whether it starts inside a template, a string, a regex or a block comment (scanText). */
@@ -652,29 +662,10 @@ export function docLayerProblems(doc, names) {
 
 /**
  * The string literals and template text in `src`, as `[{ line, text }]` (1-based line; `text` with its quotes),
- * comments and regexes left out. Read off scanText: with the source's spaces and tabs swapped for no-break spaces
- * (still whitespace to the scan), the only plain spaces in its `code` are the text it blanked, so each run of them is
- * one string, template text, regex or comment, told apart by its first character.
+ * comments and regexes left out: scanText's `literals`, a template as its pieces of text around each `${…}`.
  */
 export function stringLiteralsIn(src) {
-  const { code } = scanText(src.replace(/[ \t]/g, " "));
-  const out = [];
-  let line = 1;
-  for (let i = 0; i < code.length; ) {
-    if (code[i] !== " ") {
-      if (code[i] === "\n") line++;
-      i++;
-      continue;
-    }
-    // A template or a block comment may run over lines; a string, a regex or a line comment ends at its line's end.
-    const multiLine = src[i] === "`" || src[i] === "}" || src.startsWith("/*", i);
-    let j = i;
-    while (j < code.length && (code[j] === " " || (multiLine && code[j] === "\n"))) j++;
-    if (`'"\`}`.includes(src[i])) out.push({ line, text: src.slice(i, j) });
-    line += (src.slice(i, j).match(/\n/g) ?? []).length;
-    i = j;
-  }
-  return out;
+  return scanText(src).literals.map(({ start, end }) => ({ line: src.slice(0, start).split("\n").length, text: src.slice(start, end) }));
 }
 
 /**

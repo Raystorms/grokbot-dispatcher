@@ -251,6 +251,11 @@ describe("structure rules: inputs built to break them", () => {
       "const e = 'a codex account', f = \"codexes\", g = `codex ${x}`;",
       "const h = `two",
       "lines`, i = 'codex';",
+      'const j = `${"codex"}`, k = `x`',
+      '"codex";',
+      "/* c */",
+      "'codex';",
+      "const l = \"codex\"// c",
       "",
     ].join("\n");
     assert.deepEqual(stringLiteralsIn('const a = "x y"; // "z"\nf(`t${u}v`, /"w"/);\n').map((s) => s.text), ['"x y"', "`t${", "}v`"]);
@@ -261,6 +266,11 @@ describe("structure rules: inputs built to break them", () => {
       "lib/x.js:8: }codex` is a banned name",
       "lib/x.js:9: `codex ${ is a banned name",
       "lib/x.js:11: 'codex' is a banned name",
+      // Inside a `${…}`, after a template or a block comment that ends a line, and right before a comment.
+      'lib/x.js:12: "codex" is a banned name',
+      'lib/x.js:13: "codex" is a banned name',
+      "lib/x.js:15: 'codex' is a banned name",
+      'lib/x.js:16: "codex" is a banned name',
     ]);
     assert.deepEqual(bannedLiteralProblems([{ rel: "lib/x.js", src }], ["claude"]), []);
   });
