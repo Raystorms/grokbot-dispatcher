@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { parseArgv } from "../lib/cli/parse-args.js";
-import { commandHelp, commandHelpFor } from "../lib/cli/help.js";
 import { printJson, fail } from "../lib/cli/output.js";
 import { failureFields, HELP_HINT } from "../lib/cli/failure.js";
 import { runCommand } from "../lib/cli/run-command.js";
@@ -24,6 +23,8 @@ async function main() {
   // `help <command>` / `--help <command>`: that command's help alone, as plain text (no JSON to unescape).
   const asksHelp = parsed.positional[0] === "help";
   if (parsed.flags.help || asksHelp || parsed.positional.length === 0) {
+    // Loaded only for help: it is put together from every command's module, which running one command doesn't load.
+    const { commandHelp, commandHelpFor } = await import("../lib/cli/help.js");
     const topic = parsed.positional[asksHelp ? 1 : 0];
     if (!topic) {
       printJson({ ok: true, help: commandHelp() });
