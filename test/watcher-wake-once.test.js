@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { withHome } from "./cli-env.js";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
-import { deriveNotifyState, IDLE_UNSETTLED_MS } from "../lib/watcher/core/planning.js";
+import { deriveNotifyState, IDLE_UNSETTLED_MS } from "../lib/wake/derive.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { MAX_DELIVERY_ROUNDS } from "../lib/watcher/core/constants.js";
 import { beginWait, endWait, sentByThread } from "../lib/state/sent-log.js";

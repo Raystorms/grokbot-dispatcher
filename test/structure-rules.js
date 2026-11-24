@@ -17,10 +17,11 @@ export const layerOf = (rel, layers) => layers.find((l) => l.match(rel)) ?? null
  * Import edges that break the layer table: `{ from, to }` pairs (repo-relative paths) where `to`'s layer sits above
  * `from`'s and isn't one `from`'s layer may also use (`layer.mayUse`), or `to` is in no layer; plus the backend rules:
  * a backend folder (`lib/backend/<x>/`) never loads another backend's folder, and code outside lib/backend/ loads only
- * the files `backendOpen` lists from it. `allowed` is the exceptions, `"from -> to"`; one that no longer happens is a
- * problem too, so the list only shrinks. An edge from a file in no layer is left to unplacedFiles.
+ * the files `backendOpen` lists from it. `closed` maps a folder to the only folder that may load it, the layers above it
+ * included (`{ "lib/watcher/core/": "lib/watcher/" }`: nothing outside the watcher loads its core). `allowed` is the exceptions, `"from -> to"`; one that no
+ * longer happens is a problem too, so the list only shrinks. An edge from a file in no layer is left to unplacedFiles.
  */
-export function layerProblems(edges, { layers, backendOpen, allowed }) {
+export function layerProblems(edges, { layers, backendOpen, closed = {}, allowed }) {
   const out = [];
   const seen = new Set();
   const backendFolder = (rel) => /^lib\/backend\/([^/]+)\//.exec(rel)?.[1] ?? null;
@@ -37,6 +38,10 @@ export function layerProblems(edges, { layers, backendOpen, allowed }) {
     if (fa && fb && fa !== fb) why.push(`backend ${fa} may not load backend ${fb}'s folder`);
     if (!from.startsWith("lib/backend/") && to.startsWith("lib/backend/") && !backendOpen.includes(to)) {
       why.push(`outside lib/backend/, only ${backendOpen.join(", ")} may be loaded from it`);
+    }
+    // A closed folder binds the layers above it too (one below is already flagged by its rank).
+    for (const [dir, openTo] of Object.entries(closed)) {
+      if (!why.length && to.startsWith(dir) && !from.startsWith(openTo)) why.push(`only ${openTo} may load ${dir}`);
     }
     if (!why.length) continue;
     if (key in allowed) {

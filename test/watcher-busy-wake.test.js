@@ -3,7 +3,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
-import { deriveNotifyState, isUnstartedEnd, messageAfter, planNotifications } from "../lib/watcher/core/planning.js";
+import { deriveNotifyState, isUnstartedEnd } from "../lib/wake/derive.js";
+import { messageAfter, planNotifications } from "../lib/watcher/core/planning.js";
 import { isBusy } from "../lib/wake/statuses.js";
 import { THREAD_ID } from "./fixtures.js";
 
