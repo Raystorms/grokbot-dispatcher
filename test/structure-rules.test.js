@@ -22,6 +22,7 @@ import {
   stringLiteralsIn,
 } from "./structure-rules.js";
 import { stageRegistryProblems } from "./structure-rules-stages.js";
+import { commandRegistryProblems, referenceCommands } from "./structure-rules-commands.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 describe("structure rules: inputs built to break them", () => {
@@ -374,5 +375,30 @@ describe("structure rules: the wake-kind registry on inputs built to break it", 
         'launch stage "": comes from no file in lib/cli/launch/stages/',
       ],
     );
+  });
+
+  it("flags a command module without run or help, help missing from --help, a command without a reference heading, and a stray file", () => {
+    const settle = { run: () => undefined, help: "settle | unsettle --bot <id>\n     Settles it." };
+    const pick = { run: () => undefined, help: "pick (--difficulty <1-5>)" };
+    const helpText = ["Commands:", "  settle | unsettle --bot <id>", "       Settles it.", "  pick (--difficulty <1-5>)", "", "Global."].join("\n");
+    const reference = ["## Commands", "#### `settle` / `unsettle --bot <id>`", "### `pick`", "Not a heading: `usage`."].join("\n");
+    const rows = [{ name: "settle", module: settle }, { name: "unsettle", module: settle }, { name: "pick", module: pick }];
+    const files = [{ rel: "lib/cli/commands/settle.js", module: settle }, { rel: "lib/cli/commands/pick.js", module: pick }];
+    assert.deepEqual([...referenceCommands(reference)], ["settle", "unsettle", "pick"]);
+    assert.deepEqual(commandRegistryProblems(rows, { files, helpText, reference }), []);
+    const usage = { run: "go", help: "usage" };
+    const bare = { run: () => undefined };
+    const broken = [...rows, { name: "usage", module: usage }, { name: "bare", module: bare }, { name: "gone", module: null }];
+    assert.deepEqual(commandRegistryProblems(broken, { files: [...files, { rel: "lib/cli/commands/stray.js", module: {} }], helpText, reference }), [
+      "command usage: no heading for it in docs/reference.md",
+      "command usage: its module has no run function",
+      "command usage: its help is in --help 0 times, not once",
+      "command bare: no heading for it in docs/reference.md",
+      "command bare: its module has no help",
+      "command gone: its module did not load",
+      "lib/cli/commands/stray.js: is not a row's module in COMMAND_MODULES",
+    ]);
+    // An entry twice in --help is as wrong as none.
+    assert.deepEqual(commandRegistryProblems(rows, { files, helpText: `${helpText}\n  pick (--difficulty <1-5>)\n`, reference }), ["command pick: its help is in --help 2 times, not once"]);
   });
 });
