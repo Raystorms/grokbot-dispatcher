@@ -7,6 +7,7 @@
  * the same for the layer table.
  *
  * docs/EXTENDING.md is held to the tree too: what it names exists (or is marked planned) and its layer table is this one.
+ * The wake-kind registry (lib/wake/kinds/) is held to its contract, its files and the wake table in docs/reference.md.
  *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
  * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
@@ -16,8 +17,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROVIDERS } from "../lib/usage/providers.js";
+import { KINDS, RESEND_KINDS } from "../lib/wake/kinds/index.js";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
 import {
   bannedLiteralProblems,
@@ -35,6 +37,7 @@ import {
   sizeProblems,
   unplacedFiles,
 } from "./structure-rules.js";
+import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -292,6 +295,27 @@ describe("structure: the real tree", () => {
 
   it("takes no core part off ctx while the factories run", () => {
     assert.deepEqual(CORE.flatMap((f) => earlyPartReads(f.rel, f.src, PARTS)), []);
+  });
+});
+
+/** Every wake kind descriptor file (lib/wake/kinds/, all but the registry) and what it exports as `kind`. */
+const KIND_FILES = await Promise.all(
+  FILES.filter((f) => f.rel.startsWith("lib/wake/kinds/") && f.rel !== "lib/wake/kinds/index.js").map(async ({ rel }) => ({
+    rel,
+    kind: (await import(pathToFileURL(path.join(root, rel)).href)).kind,
+  })),
+);
+
+describe("structure: the wake-kind registry", () => {
+  const rows = wakeTableRows(readFileSync(path.join(root, "docs/reference.md"), "utf8"));
+
+  it("reads the registry, its files and the wake table", () => {
+    assert.ok(KINDS.some((k) => k.status === "approval-pending") && KIND_FILES.some((f) => f.rel === "lib/wake/kinds/completed.js"), "the registry and its files");
+    assert.ok(rows.some((r) => r.statuses.includes("cancelled") && r.reason === "interrupted"), "the wake table");
+  });
+
+  it("gives every kind its contract fields, a file of its own and a row in the reference wake table", () => {
+    assert.deepEqual(wakeKindProblems(KINDS, { rows, resendKinds: RESEND_KINDS, files: KIND_FILES }), []);
   });
 });
 
