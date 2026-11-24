@@ -8,7 +8,8 @@
  *
  * docs/EXTENDING.md is held to the tree too: what it names exists (or is marked planned) and its layer table is this one.
  * The wake-kind registry (lib/wake/kinds/) is held to its contract, its files and the wake table in docs/reference.md,
- * and the launch stages (lib/cli/launch/stages/) to their pinned order and their files.
+ * and the launch stages (lib/cli/launch/stages/) to their pinned order and their files, and to the runners that run
+ * them (launch, its dry run and next), which load no stage file of their own.
  *
  * To add a check (a registry's rows, a pinned order, a banned literal), write it in test/structure-rules.js so it
  * returns a list of problems, add its table here with one `it` on the real tree, and one `it` in
@@ -39,7 +40,8 @@ import {
   sizeProblems,
   unplacedFiles,
 } from "./structure-rules.js";
-import { stageRegistryProblems } from "./structure-rules-stages.js";
+import { stage as nextResolve } from "../lib/cli/next/resolve.js";
+import { stageRegistryProblems, stageRunnerProblems } from "./structure-rules-stages.js";
 import { wakeKindProblems, wakeTableRows } from "./structure-rules-wake.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -141,10 +143,8 @@ const FILE_CEILINGS = {
   "lib/backend/index.js": 405,
   "lib/backend/t3/backend.js": 483,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/commands/next.js": 416,
   "lib/cli/help.js": 415,
   "lib/cli/launch/check.js": 478,
-  "lib/cli/launch/dry-run.js": 421,
   "lib/repo/merge-queue.js": 1253,
   "lib/setup-ui/actions.js": 450,
   "lib/setup-ui/page-client.js": 1283,
@@ -169,10 +169,8 @@ const NO_SIZE_NOTE = [
   "lib/backend/claude/control.js",
   "lib/backend/index.js",
   "lib/backend/t3/backend.js",
-  "lib/cli/commands/next.js",
   "lib/cli/help.js",
   "lib/cli/launch/check.js",
-  "lib/cli/launch/dry-run.js",
   "lib/setup-ui/actions.js",
   "lib/setup-ui/page-client.js",
   "lib/setup-ui/server.js",
@@ -190,11 +188,9 @@ const NO_SIZE_NOTE = [
 const FUNCTION_CEILINGS = {
   "lib/backend/claude/remote-control.js#disconnectRemoteControl": 180,
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
-  "lib/cli/commands/next.js#run": 208, // PR 25
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
   "lib/cli/help.js#commandHelp": 387, // PR 24 (one template literal of help text)
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
-  "lib/cli/launch/dry-run.js#runLaunchDryRun": 346, // PR 25
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
@@ -339,6 +335,12 @@ describe("structure: the launch-stage registry", () => {
 
   it("runs the stages in the pinned order, each with its contract fields and a file of its own", () => {
     assert.deepEqual(stageRegistryProblems(STAGES, { order: STAGE_ORDER, files: STAGE_FILES }), []);
+  });
+
+  it("is run by launch, its dry run and next, which load no stage file themselves (next adds only its resolve stage)", () => {
+    const runners = ["lib/cli/commands/next.js", "lib/cli/launch/pipeline.js"];
+    const extra = [{ rel: "lib/cli/next/resolve.js", stage: nextResolve }];
+    assert.deepEqual(stageRunnerProblems(EDGES, { stages: STAGES, registry: "lib/cli/launch/stages/index.js", runners, extra }), []);
   });
 });
 
