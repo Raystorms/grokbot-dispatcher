@@ -15,7 +15,8 @@ import { openRequests } from "../lib/backend/t3/thread-read.js";
 import { codexBackend } from "../lib/backend/codex/backend.js";
 import { threadIdOf } from "../lib/backend/codex/ids.js";
 import { requestEvents } from "../lib/backend/codex/feed.js";
-import { applyHookEvent } from "../lib/sessions/session-feed.js";
+import { applyHookEvent, ingestHookEvents } from "../lib/sessions/session-feed.js";
+import { writeHookEvent } from "../lib/sessions/hook-events.js";
 import { recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
@@ -128,6 +129,8 @@ describe("send into a thread waiting on input", () => {
       "answer --bot CoreBot --thread th_9 --request req_q --any-thread --answer <text>",
       "approve --bot CoreBot --thread th_9 --request req_b --any-thread --decision <accept|acceptForSession|decline|cancel>",
     ]);
+    // The send's --despite-takeover goes on the commands too: answer and approve refuse a taken-over thread without it.
+    assert.match(awaitingInputError([QUESTION], { bot: "CoreBot", threadId: "th_9", despiteTakeover: true }).details.resolveWith[0], / --despite-takeover --answer <text>$/);
     // A request with several questions is answered by number; an approval names only the well-formed decisions it offers.
     const several = awaitingInputError([{ ...QUESTION, questions: 2 }, { ...bare, decisions: ["accept", "acceptAlways", "<bad>", 7] }], { bot: "CoreBot", threadId: "th_9" });
     assert.deepEqual(several.details.resolveWith, [
@@ -229,6 +232,14 @@ describe("what a backend says is open (requests.pending)", () => {
       assert.deepEqual(await codexBackend.requests.pending({}, threadId), [{ type: "approval", requestId: "req_p", kind: "other", decisions: DEFAULT_DECISIONS }]);
       setApproval({ id: "req_x", kind: "other", input: true });
       assert.deepEqual(await codexBackend.requests.pending({}, threadId), []);
+      // Through the event file, as the live feed reports it: the input mark survives the write and the read.
+      for (const [n, method] of [[2, "item/tool/requestUserInput"], [3, "item/permissions/requestApproval"]]) {
+        recordSession({ bot: BOT_ID, backend: "codex", threadId: threadIdOf(codexUuid(n)), sessionId: codexUuid(n), state: "busy" });
+        writeHookEvent({ backend: "codex", event: "approval-requested", sessionId: codexUuid(n), approval: requestEvents(method, { threadId: codexUuid(n) }).candidates[0].event.approval });
+      }
+      ingestHookEvents("codex");
+      assert.deepEqual(await codexBackend.requests.pending({}, threadIdOf(codexUuid(2))), []);
+      assert.equal((await codexBackend.requests.pending({}, threadIdOf(codexUuid(3)))).length, 1);
       // The session moved on (an approval the registry still names, but it no longer waits on one).
       setApproval({ id: "req_a", kind: "command" }, "busy");
       assert.deepEqual(await codexBackend.requests.pending({}, threadId), []);
