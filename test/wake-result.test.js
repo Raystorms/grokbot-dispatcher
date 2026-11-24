@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { pendingWorkSummary } from "../lib/watcher/core/planning.js";
+import { pendingWorkSummary } from "../lib/wake/payload.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { redactSecrets, redactStrict } from "../lib/redact.js";
 import { formatLogLine } from "../lib/watcher/logger.js";

@@ -89,14 +89,15 @@ const LAYERS = [
 /** What code outside lib/backend/ may load from it: the contract and the leaves. */
 const BACKEND_OPEN = ["lib/backend/index.js", "lib/backend/status.js", "lib/backend/default.js", "lib/backend/errors.js"];
 
+/** Folders only one folder may load: the watcher core is the watcher's alone (the CLI and setup page sit above it too). */
+const CLOSED = { "lib/watcher/core/": "lib/watcher/" };
+
 /** Today's edges against the layer table: why each is there, and the plan PR that removes it ("none planned" if no PR does yet). */
 const LAYER_EXCEPTIONS = {
   // The shared wake sender (CLI notify and the watcher) sits at lib/ but picks the connector. None planned.
   "lib/notify-send.js -> lib/notifiers/index.js": "wake sender picks its connector; none planned",
   // Installing a new head restarts the watcher (stopWatcher, ensureWatcherRunning). None planned.
   "lib/repo/sync.js -> lib/watcher/supervisor.js": "sync restarts the watcher; none planned",
-  // isShellThreadSettled moves to lib/shell-thread.js.
-  "lib/sessions/overview.js -> lib/watcher/core/planning.js": "isShellThreadSettled; PR 6",
   // The notify config validates each entry against its connector's declared setup. None planned.
   "lib/state/notify-config.js -> lib/notifiers/grokbot.js": "validates against the connector; none planned",
   "lib/state/notify-config.js -> lib/notifiers/http.js": "validates the webhook URL; none planned",
@@ -109,7 +110,6 @@ const LAYER_EXCEPTIONS = {
   "lib/state/worktree-options.js -> lib/worktree/paths.js": "path helpers; PR 19",
   // The pause controller, actions and schedulers are watcher-only and move to lib/watcher/core/pause/.
   "lib/usage/pause/actions.js -> lib/watcher/core/runs.js": "watcher-only pause code; PR 7",
-  "lib/usage/pause/controller.js -> lib/watcher/core/planning.js": "watcher-only pause code; PR 6 and PR 7",
   "lib/usage/pause/controller.js -> lib/watcher/core/runs.js": "watcher-only pause code; PR 7",
   "lib/usage/pause/controller.js -> lib/watcher/core/constants.js": "watcher-only pause code; PR 7",
   "lib/usage/pause/controller.js -> lib/state/takeover-store.js": "watcher-only pause code; PR 7",
@@ -156,7 +156,6 @@ const FILE_CEILINGS = {
   "lib/watcher/core/groups.js": 562,
   "lib/watcher/core/holds-jobs.js": 456,
   "lib/watcher/core/index.js": 475,
-  "lib/watcher/core/planning.js": 565,
   "lib/watcher/core/snapshot.js": 432,
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 524,
@@ -202,7 +201,7 @@ const FUNCTION_CEILINGS = {
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
   "lib/usage/pause/controller.js#plan": 256, // PR 14
-  "lib/watcher/core/delivery.js#deliver": 628, // PRs 12 and 13
+  "lib/watcher/core/delivery.js#deliver": 627, // PRs 12 and 13
   "lib/watcher/core/delivery.js#settledNow": 168, // PR 12
   "lib/watcher/core/evaluate.js#evaluate": 159,
   "lib/watcher/runtime.js#runWatcher": 308,
@@ -257,7 +256,7 @@ describe("structure: the real tree", () => {
   });
 
   it("imports only down the layer table, with today's exceptions", () => {
-    assert.deepEqual(layerProblems(EDGES, { layers: LAYERS, backendOpen: BACKEND_OPEN, allowed: LAYER_EXCEPTIONS }), []);
+    assert.deepEqual(layerProblems(EDGES, { layers: LAYERS, backendOpen: BACKEND_OPEN, closed: CLOSED, allowed: LAYER_EXCEPTIONS }), []);
   });
 
   it("has no import cycles, static or dynamic, beyond today's", () => {
@@ -305,18 +304,22 @@ describe("structure: docs/EXTENDING.md", () => {
 
 describe("structure: the layer table on edges built to break it", () => {
   it("flags a banned edge, a backend reaching another's folder, and a stale exception", () => {
-    const check = (edges, allowed = {}) => layerProblems(edges, { layers: LAYERS, backendOpen: BACKEND_OPEN, allowed });
+    const check = (edges, allowed = {}) => layerProblems(edges, { layers: LAYERS, backendOpen: BACKEND_OPEN, closed: CLOSED, allowed });
     assert.deepEqual(check([{ from: "lib/state/x.js", to: "lib/cli/y.js" }]), ["lib/state/x.js -> lib/cli/y.js: state may not import cli"]);
     assert.deepEqual(check([{ from: "lib/wake/x.js", to: "lib/watcher/core/y.js" }]), ["lib/wake/x.js -> lib/watcher/core/y.js: wake may not import watcher/core"]);
     assert.match(check([{ from: "lib/backend/claude/x.js", to: "lib/backend/t3/y.js" }])[0], /backend claude may not load backend t3's folder/);
     assert.match(check([{ from: "lib/cli/x.js", to: "lib/backend/t3/y.js" }])[0], /only lib\/backend\/index\.js/);
     assert.match(check([{ from: "lib/repo/x.js", to: "lib/backend/t3/y.js" }])[0], /repo may not import backend/);
+    // The watcher core is closed to all but the watcher, even to the layers above it.
+    assert.deepEqual(check([{ from: "lib/cli/x.js", to: "lib/watcher/core/y.js" }]), ["lib/cli/x.js -> lib/watcher/core/y.js: only lib/watcher/ may load lib/watcher/core/"]);
+    assert.deepEqual(check([{ from: "bin/x.mjs", to: "lib/watcher/core/y.js" }]), ["bin/x.mjs -> lib/watcher/core/y.js: only lib/watcher/ may load lib/watcher/core/"]);
     // Allowed: down the table, a service through the backend contract, a backend through the leaves.
     for (const [from, to] of [
       ["lib/watcher/core/x.js", "lib/wake/y.js"],
       ["lib/repo/x.js", "lib/backend/index.js"],
       ["lib/backend/codex/x.js", "lib/backend/default.js"],
       ["lib/cli/x.js", "lib/setup-ui/y.js"],
+      ["lib/watcher/x.js", "lib/watcher/core/y.js"],
       ["bin/x.mjs", "lib/cli/y.js"],
     ]) {
       assert.deepEqual(check([{ from, to }]), [], `${from} -> ${to}`);

@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createWatcherCore, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
-import { planNotifications, wakeId } from "../lib/watcher/core/planning.js";
+import { planNotifications } from "../lib/watcher/core/planning.js";
+import { wakeId } from "../lib/wake/payload.js";
 
 // At most one wake per (thread, run, status) per watcher run; only a re-send or a final wake repeats one.
 // Also: a restart right after a wake went out sends nothing more for that turn, and a wake skipped on
