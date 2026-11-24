@@ -43,7 +43,7 @@ Two things cross the table on purpose: a service reaches a backend only through 
 `test/structure.test.js` runs these over the tree, with the checks themselves as pure functions in `test/structure-rules.js` (each fed an input built to break it in `test/structure-rules.test.js`). Every baseline in it is a ratchet: an entry that no longer applies fails until it is taken off, and a ceiling that went down fails until it comes down with it.
 
 - **Layers.** Every file is in a layer; every static and dynamic import goes down the table above, or is one of today's listed exceptions, each with its reason.
-- **No import cycles**, static or dynamic, beyond the listed two.
+- **No import cycles**, static or dynamic, beyond the listed one.
 - **Sizes.** A file stays under 400 lines and a named function under 150 (about 80 is the aim), except what is on the list at its current length; the list only shortens.
 - **`lib/watcher/core/` is pure**: it loads no `node:` built-in, reaches its other parts through `ctx` only along the edges the test lists, and takes no part off `ctx` while the factories run.
 - **This page.** Every repo path it names in backticks exists, unless it is marked **(planned)**; a `path#Name` names something that file exports; a planned path or registry is not in the tree yet; and the layer table above lists the test's layers in order. To name a path, write it in backticks. To name one that a later PR adds, put `(planned)` straight after its closing backtick, and the PR that adds it takes the mark off.
