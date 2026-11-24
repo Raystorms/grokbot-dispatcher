@@ -20,6 +20,8 @@ import {
   partsAssigned,
   sizeProblems,
   stringLiteralsIn,
+  wakeKindProblems,
+  wakeTableRows,
 } from "./structure-rules.js";
 
 describe("structure rules: inputs built to break them", () => {
@@ -273,5 +275,66 @@ describe("structure rules: inputs built to break them", () => {
       'lib/x.js:16: "codex" is a banned name',
     ]);
     assert.deepEqual(bannedLiteralProblems([{ rel: "lib/x.js", src }], ["claude"]), []);
+  });
+});
+
+describe("structure rules: the wake-kind registry on inputs built to break it", () => {
+  const TABLE = [
+    "Intro.",
+    "",
+    "| `status` | `reason` | Carries `result` | Re-sent (`input-only`) |",
+    "| --- | --- | --- | --- |",
+    "| `done` | `done` | yes | no |",
+    "| `ask`, `ask-again` | `ask` | no | yes, unless it can't be |",
+    "| `gone` | `gone` | no | no |",
+    "",
+    "| `status` | other |",
+  ].join("\n");
+  const kind = (o) => ({ status: "done", reason: "done", hint: () => "done: x", supersedesCompleted: false, completedStillSent: false, resend: "unread", capExempt: false, ...o });
+
+  it("reads the wake table's rows", () => {
+    assert.deepEqual(wakeTableRows(TABLE), [
+      { statuses: ["done"], reason: "done", resent: "no" },
+      { statuses: ["ask", "ask-again"], reason: "ask", resent: "yes, unless it can't be" },
+      { statuses: ["gone"], reason: "gone", resent: "no" },
+    ]);
+    assert.deepEqual(wakeTableRows("no table"), []);
+  });
+
+  it("flags a missing field, a bad resend, a twin, a missing or wrong table row, a stale row and a stray file", () => {
+    const done = kind();
+    const ask = kind({ status: "ask", reason: "ask", resend: "input" });
+    const askAgain = kind({ status: "ask-again", reason: "ask", resend: "input" });
+    const gone = kind({ status: "gone", reason: "gone" });
+    const files = (kinds) => kinds.map((k, i) => ({ rel: `lib/wake/kinds/k${i}.js`, kind: k }));
+    const check = (kinds, extraFiles = []) => wakeKindProblems(kinds, { rows: wakeTableRows(TABLE), resendKinds: ["input", "unread", "never"], files: [...files(kinds), ...extraFiles] });
+    assert.deepEqual(check([done, ask, askAgain, gone]), []);
+    const { hint: _h, ...noHint } = done;
+    const broken = [
+      { ...noHint, supersedesCompleted: "no", reason: "" },
+      kind({ status: "ask", reason: "ask", resend: "sometimes" }),
+      askAgain,
+      kind({ status: "ask-again", reason: "asked", resend: "unread" }),
+      kind({ status: "new" }),
+    ];
+    assert.deepEqual(check(broken, [{ rel: "lib/wake/kinds/stray.js", kind: undefined }]), [
+      "wake kind done: reason is missing or not a string",
+      "wake kind done: hint is missing or not a function",
+      "wake kind done: supersedesCompleted is missing or not a boolean",
+      "wake kind done: the wake table gives reason done, the descriptor ",
+      'wake kind ask: resend is "sometimes", not one of input, unread, never',
+      `wake kind ask: the wake table says re-sent "yes, unless it can't be", the descriptor's resend is sometimes`,
+      "wake kind ask-again: registered twice",
+      "wake kind ask-again: the wake table gives reason ask, the descriptor asked",
+      `wake kind ask-again: the wake table says re-sent "yes, unless it can't be", the descriptor's resend is unread`,
+      "wake kind new: no row in the wake table in docs/reference.md",
+      "the wake table lists gone, which has no wake kind",
+      "lib/wake/kinds/stray.js: its `kind` is not a row in the registry",
+    ]);
+    // A registered kind that no file exports.
+    const oneRow = wakeTableRows("| `status` | `reason` | x |\n| - | - | - |\n| `done` | `done` | no |");
+    assert.deepEqual(wakeKindProblems([done], { rows: oneRow, resendKinds: ["unread"], files: [] }), [
+      "wake kind done: comes from no file in lib/wake/kinds/",
+    ]);
   });
 });
