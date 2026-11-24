@@ -649,3 +649,45 @@ export function docLayerProblems(doc, names) {
     .flatMap((line) => [...(line.split("|")[1] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]));
   return listed.join(", ") === names.join(", ") ? [] : [`the layer table lists [${listed.join(", ")}], the test's layers are [${names.join(", ")}]`];
 }
+
+/**
+ * The string literals and template text in `src`, as `[{ line, text }]` (1-based line; `text` with its quotes),
+ * comments and regexes left out. Read off scanText: with the source's spaces and tabs swapped for no-break spaces
+ * (still whitespace to the scan), the only plain spaces in its `code` are the text it blanked, so each run of them is
+ * one string, template text, regex or comment, told apart by its first character.
+ */
+export function stringLiteralsIn(src) {
+  const { code } = scanText(src.replace(/[ \t]/g, " "));
+  const out = [];
+  let line = 1;
+  for (let i = 0; i < code.length; ) {
+    if (code[i] !== " ") {
+      if (code[i] === "\n") line++;
+      i++;
+      continue;
+    }
+    // A template or a block comment may run over lines; a string, a regex or a line comment ends at its line's end.
+    const multiLine = src[i] === "`" || src[i] === "}" || src.startsWith("/*", i);
+    let j = i;
+    while (j < code.length && (code[j] === " " || (multiLine && code[j] === "\n"))) j++;
+    if (`'"\`}`.includes(src[i])) out.push({ line, text: src.slice(i, j) });
+    line += (src.slice(i, j).match(/\n/g) ?? []).length;
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Literals that are a word they may not be: each string, or template text standing alone (stringLiteralsIn), in
+ * `files` whose content is one of `words`, in any case and whatever space is around it. Prose that mentions a word
+ * ("Claude Code") is not one. `files`: `[{ rel, src }]`, already narrowed to the files the ban covers.
+ */
+export function bannedLiteralProblems(files, words) {
+  const banned = new Set(words.map((w) => w.toLowerCase()));
+  const content = (text) => text.trim().replace(/^['"`}]/, "").replace(/(?:['"`]|\$\{)$/, "").trim().toLowerCase();
+  return files.flatMap(({ rel, src }) =>
+    stringLiteralsIn(src)
+      .filter((s) => banned.has(content(s.text)))
+      .map((s) => `${rel}:${s.line}: ${s.text.trim()} is a banned name`),
+  );
+}
