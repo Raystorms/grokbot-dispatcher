@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { executeWorktreePlan, listMergedBranches } from "../lib/worktree/git-runner.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { withHome } from "./cli-env.js";

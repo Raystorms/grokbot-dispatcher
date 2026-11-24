@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { evaluateWorktreeReuse, explainBotWorktrees, planBotWorktree } from "../lib/worktree/plan.js";
 import { findMergedPullRequestAtHead } from "../lib/worktree/git-runner.js";
-import { runWorktreeCommand } from "../lib/worktree/command.js";
+import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
 import { resolveBusyWorktreePaths, worktreeHolders } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/worktree/paths.js";
