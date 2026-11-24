@@ -93,11 +93,37 @@ describe("a stage added only in a test runs in launch, its dry run and next", ()
 
   it("a stage the test adds can stop each of them, as a stage of STAGES can", async () => {
     const stop = { name: "stop", run: () => ({ output: undefined }), dryRun: () => undefined };
-    const refusing = { name: "refuse", run: () => { throw new Error("refused by the test's stage"); } };
-    await inHome(async () => {
-      await assert.rejects(launch({ values: values(), flags: {}, lists: {} }, "launch", { stages: [STAGES[0], refusing, ...STAGES.slice(1)] }), /refused by the test's stage/);
+    const refuse = () => {
+      throw Object.assign(new Error("refused by the test's stage"), { code: "launch-invalid" });
+    };
+    const refusing = [STAGES[0], { name: "refuse", run: refuse, dryRun: refuse }, ...STAGES.slice(1)];
+    await inHome(async (home) => {
+      await assert.rejects(launch({ values: values(), flags: {}, lists: {} }, "launch", { stages: refusing }), /refused by the test's stage/);
+      await assert.rejects(launch({ values: values(), flags: { "dry-run": true }, lists: {} }, "launch", { stages: refusing }), /refused by the test's stage/);
       await assert.rejects(launch({ values: values(), flags: {}, lists: {} }, "launch", { stages: [STAGES[0], stop] }), /launch ended without output/);
+      // next on a new branch settles first: the launch that fails after it says so; a dry run reports it as the launch's problem.
+      mkdirSync(path.join(home, "wt"));
+      upsertThread({ bot: BOT_ID, threadId: "th_done", backend: fake.name, projectId: "proj_1", instanceId: "claudeAgent", model: "opus", worktreePath: path.join(home, "wt"), branch: "feature", title: "CoreBot · Done" });
+      const parsed = (flags) => ({ values: { bot: BOT_ID, thread: "th_done", branch: "feature-2", title: "Next", prompt: "Go.", review: "off" }, flags, lists: {} });
+      const settled = [];
+      const deps = { stages: refusing, organizeThread: async ({ thread }) => (settled.push(thread), { ok: true, threadId: thread }) };
+      await assert.rejects(next(parsed({}), "next", deps), /refused by the test's stage \(thread th_done was settled before the launch\)/);
+      assert.deepEqual(settled, ["th_done"]);
+      const dry = await next(parsed({ "dry-run": true }), "next", deps);
+      assert.deepEqual([dry.ok, dry.dryRun, dry.problems], [false, true, [{ check: "launch", error: "refused by the test's stage", fix: "Fix the launch flags and try again.", code: "launch-invalid" }]]);
       assert.equal(fx.launched.length, 0, "no thread was made");
     });
+  });
+});
+
+describe("next --dry-run reports a launch that can't be set up with its own problems", () => {
+  it("a backend that can't be selected for the launch is a launch problem, after next's", async () => {
+    const out = await inHome(async () => {
+      process.env[BACKEND_ENV] = "no-such-backend";
+      return next({ values: { thread: "th_done", title: "Next", prompt: "Go." }, flags: { "dry-run": true }, lists: {} }, "next", {});
+    });
+    assert.deepEqual([out.ok, out.dryRun], [false, true]);
+    assert.deepEqual(out.problems.map((p) => p.check), ["required", "launch"]);
+    assert.match(out.problems[1].error, /no-such-backend/);
   });
 });
