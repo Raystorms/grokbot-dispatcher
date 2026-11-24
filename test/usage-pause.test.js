@@ -37,7 +37,7 @@ import { usageAccount } from "../lib/backend/t3/usage.js";
 import { parseNotifyConfig, readNotifyConfig, setBotPauseAt, setBotPauseThresholds } from "../lib/state/notify-config.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
-import { createPauseController } from "../lib/usage/pause/controller.js";
+import { createPauseController } from "../lib/watcher/core/pause/controller.js";
 import { runNotifyCommand } from "../lib/cli/commands/notify.js";
 import { withHome } from "./cli-env.js";
 

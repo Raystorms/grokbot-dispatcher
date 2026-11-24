@@ -467,7 +467,8 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     "sent-log.js", "thread-log.js", "state/thread-log.js", "state/settled-store.js", "limit-resume.js", "worktree-claims.js", "worktree-options.js",
     "settings.js", "token-file.js", "notify-config.js",
     "worktree/busy.js",
-    "usage/limits.js", "usage/read.js", "usage/pause/dispatch-mode.js", "usage/held-launches.js",
+    "usage/limits.js", "usage/read.js", "usage/pause/dispatch-mode.js",
+    "usage/pause/controller.js", "usage/pause/actions.js", "usage/pause/schedulers.js", "usage/held-launches.js",
     "watch-stream.js",
   ].map((m) => `lib/${m}`);
 
@@ -605,7 +606,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
 
   it("scans the neutral modules", () => {
     const files = neutralFiles();
-    for (const rel of ["lib/setup-ui/server.js", "lib/setup-ui/actions.js", "lib/state/notify-config.js", "lib/wake/result.js", "lib/wake/usage.js", "lib/usage/pause/controller.js", "lib/usage/pause/actions.js", "lib/watcher/core/index.js", "lib/watcher/poll-loop.js", "lib/sessions/session-feed.js", "lib/sessions/hook-events.js", "lib/state/session-registry.js"]) {
+    for (const rel of ["lib/setup-ui/server.js", "lib/setup-ui/actions.js", "lib/state/notify-config.js", "lib/wake/result.js", "lib/wake/usage.js", "lib/watcher/core/pause/controller.js", "lib/watcher/core/pause/actions.js", "lib/watcher/core/index.js", "lib/watcher/poll-loop.js", "lib/sessions/session-feed.js", "lib/sessions/hook-events.js", "lib/state/session-registry.js"]) {
       assert.ok(files.includes(rel), rel);
     }
   });
@@ -659,7 +660,7 @@ describe("commands and the watcher reach T3 only through the contract", () => {
 
   it("nothing outside lib/backend/t3/ loads the t3 backend, except where backends are registered", () => {
     const files = codeFiles();
-    for (const rel of ["bin/grokbot-dispatcher.mjs", "lib/setup-ui/actions.js", "lib/wake/usage.js", "lib/usage/pause/actions.js", REGISTERS_BACKENDS]) {
+    for (const rel of ["bin/grokbot-dispatcher.mjs", "lib/setup-ui/actions.js", "lib/wake/usage.js", "lib/watcher/core/pause/actions.js", REGISTERS_BACKENDS]) {
       assert.ok(files.includes(rel), rel);
     }
     const leaks = files
