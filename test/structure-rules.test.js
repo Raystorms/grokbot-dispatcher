@@ -399,6 +399,16 @@ describe("structure rules: the wake-kind registry on inputs built to break it", 
       "lib/cli/commands/stray.js: is not a row's module in COMMAND_MODULES",
     ]);
     // An entry twice in --help is as wrong as none.
-    assert.deepEqual(commandRegistryProblems(rows, { files, helpText: `${helpText}\n  pick (--difficulty <1-5>)\n`, reference }), ["command pick: its help is in --help 2 times, not once"]);
+    const twice = helpText.replace("\n\n", "\n  pick (--difficulty <1-5>)\n\n");
+    assert.deepEqual(commandRegistryProblems(rows, { files, helpText: twice, reference }), ["command pick: its help is in --help 2 times, not once"]);
+    // Whole entries are compared: one that only starts another's text is not in it, nor is one outside "Commands:".
+    const longer = { run: () => undefined, help: "pick (--difficulty <1-5>)\n     More." };
+    const asLonger = helpText.replace("  pick (--difficulty <1-5>)", "  pick (--difficulty <1-5>)\n       More.");
+    assert.deepEqual(commandRegistryProblems([{ name: "pick", module: longer }], { files: [], helpText: asLonger, reference }), []);
+    assert.deepEqual(commandRegistryProblems([{ name: "pick", module: pick }], { files: [], helpText: asLonger, reference }), ["command pick: its help is in --help 0 times, not once"]);
+    const inNotes = helpText.replace("  pick (--difficulty <1-5>)\n", "") + "\n  pick (--difficulty <1-5>)";
+    assert.deepEqual(commandRegistryProblems([{ name: "pick", module: pick }], { files: [], helpText: inNotes, reference }), ["command pick: its help is in --help 0 times, not once"]);
+    // A command file that fails to load is named, not dropped.
+    assert.deepEqual(commandRegistryProblems(rows, { files: [...files, { rel: "lib/cli/commands/broken.js", module: null }], helpText, reference }), ["lib/cli/commands/broken.js: did not load"]);
   });
 });

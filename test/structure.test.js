@@ -348,11 +348,11 @@ const COMMAND_ROWS = await Promise.all(
   Object.entries(COMMAND_MODULES).map(async ([name, load]) => ({ name, module: await load().catch(() => null) })),
 );
 
-/** Every command file (lib/cli/commands/, all but the registry) and its module. */
+/** Every command file (lib/cli/commands/, all but the registry) and its module (null when it fails to load). */
 const COMMAND_FILES = await Promise.all(
   FILES.filter((f) => f.rel.startsWith("lib/cli/commands/") && f.rel !== "lib/cli/commands/index.js").map(async ({ rel }) => ({
     rel,
-    module: await import(pathToFileURL(path.join(root, rel)).href),
+    module: await import(pathToFileURL(path.join(root, rel)).href).catch(() => null),
   })),
 );
 
