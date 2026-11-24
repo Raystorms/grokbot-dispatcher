@@ -6,6 +6,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  bannedLiteralProblems,
   builtinsIn,
   ctxEdgeProblems,
   cycleProblems,
@@ -18,6 +19,7 @@ import {
   linesInText,
   partsAssigned,
   sizeProblems,
+  stringLiteralsIn,
 } from "./structure-rules.js";
 
 describe("structure rules: inputs built to break them", () => {
@@ -234,5 +236,42 @@ describe("structure rules: inputs built to break them", () => {
     assert.equal(docLayerProblems(layers(["`a`", "`c`, `b`"]), ["a", "b", "c"]).length, 1);
     assert.equal(docLayerProblems(layers(["`a`"]), ["a", "b"]).length, 1);
     assert.deepEqual(docLayerProblems("# nothing", ["a"]), ["no 'The layers' section"]);
+  });
+
+  it("flags a string or template that is a banned name, not a comment, a regex, an identifier or prose", () => {
+    const src = [
+      '// "codex" in a comment',
+      "/** 'codex' in a",
+      ' * block comment "codex" */',
+      "const codexWindows = /codex/i.test(x);",
+      'const a = inst === "Codex";',
+      "const b = [' claudeAgent ', 'gemini'];",
+      "const c = `codex`;",
+      "const d = `${x}codex`;",
+      "const e = 'a codex account', f = \"codexes\", g = `codex ${x}`;",
+      "const h = `two",
+      "lines`, i = 'codex';",
+      'const j = `${"codex"}`, k = `x`',
+      '"codex";',
+      "/* c */",
+      "'codex';",
+      "const l = \"codex\"// c",
+      "",
+    ].join("\n");
+    assert.deepEqual(stringLiteralsIn('const a = "x y"; // "z"\nf(`t${u}v`, /"w"/);\n').map((s) => s.text), ['"x y"', "`t${", "}v`"]);
+    assert.deepEqual(bannedLiteralProblems([{ rel: "lib/x.js", src }], ["codex", "claudeAgent"]), [
+      'lib/x.js:5: "Codex" is a banned name',
+      "lib/x.js:6: ' claudeAgent ' is a banned name",
+      "lib/x.js:7: `codex` is a banned name",
+      "lib/x.js:8: }codex` is a banned name",
+      "lib/x.js:9: `codex ${ is a banned name",
+      "lib/x.js:11: 'codex' is a banned name",
+      // Inside a `${…}`, after a template or a block comment that ends a line, and right before a comment.
+      'lib/x.js:12: "codex" is a banned name',
+      'lib/x.js:13: "codex" is a banned name',
+      "lib/x.js:15: 'codex' is a banned name",
+      'lib/x.js:16: "codex" is a banned name',
+    ]);
+    assert.deepEqual(bannedLiteralProblems([{ rel: "lib/x.js", src }], ["claude"]), []);
   });
 });

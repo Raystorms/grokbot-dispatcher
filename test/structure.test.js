@@ -17,8 +17,10 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PROVIDERS } from "../lib/usage/providers.js";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
 import {
+  bannedLiteralProblems,
   builtinsIn,
   ctxEdgeProblems,
   cycleProblems,
@@ -240,6 +242,13 @@ const CTX_EDGES = {
   "lib/watcher/core/wake-blocks.js": ["folds"],
 };
 
+/**
+ * Provider names stay in the provider table: no string or template literal in lib/usage/ outside lib/usage/providers.js
+ * is the name of one of its providers (an id or an alias, any case). Comments, and prose that mentions one, may.
+ */
+const PROVIDER_NAMES = PROVIDERS.flatMap((p) => [p.id, ...p.aliases]);
+const PROVIDER_NAME_FILES = (rel) => rel.startsWith("lib/usage/") && rel !== "lib/usage/providers.js";
+
 const CORE = FILES.filter((f) => f.rel.startsWith("lib/watcher/core/"));
 const PARTS = CORE.flatMap((f) => partsAssigned(f.src));
 
@@ -271,6 +280,12 @@ describe("structure: the real tree", () => {
 
   it("keeps functions under 150 lines, or at or under their ceiling", () => {
     assert.deepEqual(functionProblems(FILES, { ceilings: FUNCTION_CEILINGS }), []);
+  });
+
+  it("names a usage provider in a lib/usage/ literal only in the provider table", () => {
+    const usage = FILES.filter((f) => PROVIDER_NAME_FILES(f.rel));
+    assert.ok(usage.some((f) => f.rel === "lib/usage/windows.js") && PROVIDER_NAMES.includes("codex"), "the check covers the mapping and knows the providers");
+    assert.deepEqual(bannedLiteralProblems(usage, PROVIDER_NAMES), []);
   });
 
   it("keeps lib/watcher/core/ free of node: built-ins", () => {
