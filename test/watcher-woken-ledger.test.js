@@ -25,10 +25,10 @@ function ledger(state = { threads: {} }, { readSent } = {}) {
 describe("wake ledger: what it keeps", () => {
   it("caps each thread at 32 wakes, dropping the oldest first, and keeps other threads apart", () => {
     assert.equal(WOKEN_PER_THREAD_MAX, 32);
-    const { woken, state } = ledger();
+    const { woken } = ledger();
     for (let i = 1; i <= 40; i++) woken.noteWoken("th_1", `completed:run_${i}`, "completed", at(i), { status: "completed", at: at(i) });
     woken.noteWoken("th_2", "completed:run_1", "completed", at(1), { status: "completed", at: at(1) });
-    assert.equal(Object.keys(state.woken.th_1).length, 32);
+    assert.equal(Object.keys(woken.entriesOf("th_1")).length, 32);
     for (let i = 1; i <= 8; i++) assert.equal(woken.wasWoken("th_1", `completed:run_${i}`, "completed"), null, `run_${i} dropped`);
     for (let i = 9; i <= 40; i++) assert.ok(woken.wasWoken("th_1", `completed:run_${i}`, "completed"), `run_${i} kept`);
     assert.ok(woken.wasWoken("th_2", "completed:run_1", "completed"));
