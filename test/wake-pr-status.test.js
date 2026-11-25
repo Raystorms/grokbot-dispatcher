@@ -149,7 +149,11 @@ describe("idle-unsettled wake carries the thread's last message", () => {
     assert.equal(r.reason, "idle");
     assert.equal(r.runId, null, "an idle key with no run names none");
     assert.equal(r.lastMessage.text, "All done; the PR is up.");
-    assert.deepEqual(wakeHints({ status: "idle-unsettled", result: r }), { readNeeded: false, next: "idle: settle or follow up" });
+    assert.deepEqual(wakeHints({ status: "idle-unsettled", result: r }), {
+      readNeeded: false,
+      readNote: "Complete: result.lastMessage.text is the thread's whole final message (23 characters), and this wake holds everything needed to act. No read is needed.",
+      next: "idle: settle or follow up",
+    });
     assert.equal(wakeHints({ status: "idle-unsettled", result: { ...r, partial: true } }).readReason, "thread-idle");
     assert.equal(wakeHints({ status: "idle-unsettled", result: { ...r, lastMessage: { ...r.lastMessage, truncated: true } } }).readReason, "thread-idle");
   });

@@ -12,6 +12,7 @@ import {
   RESULT_PR_MAX,
 } from "../lib/wake/result.js";
 import { cutText, RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
+import { cutMarker } from "../lib/wake/message.js";
 import { T_DONE, at, MIN, RUN, flush, shell, projection, setup, BS, timed } from "./wake-helpers.js";
 
 describe("watcher: result block in the wake", () => {
@@ -24,7 +25,7 @@ describe("watcher: result block in the wake", () => {
     assert.deepEqual(posts[0].result, {
       reason: "completed",
       runId: RUN,
-      lastMessage: { text: "Opened https://github.com/o/r/pull/9 for this.", truncated: false, chars: 46, at: T_DONE },
+      lastMessage: { text: "Opened https://github.com/o/r/pull/9 for this.", truncated: false, complete: true, chars: 46, at: T_DONE },
       prUrls: ["https://github.com/o/r/pull/9"],
       branch: "corebot/feature",
       commit: "abc1234def5678abc1234def5678abc1234def56",
@@ -79,7 +80,11 @@ describe("watcher: result block in the wake", () => {
     await core.evaluate();
     const r = posts[0].result;
     assert.equal(r.lastMessage.truncated, true);
-    assert.equal(r.lastMessage.text.length, RESULT_TEXT_MAX);
+    assert.equal(r.lastMessage.complete, false);
+    // The guard's cut, then a plain line saying so and how much is missing.
+    assert.equal(r.lastMessage.text.slice(0, RESULT_TEXT_MAX), big.slice(0, RESULT_TEXT_MAX));
+    assert.equal(r.lastMessage.missingChars, big.length - RESULT_TEXT_MAX);
+    assert.ok(r.lastMessage.text.endsWith(cutMarker(big.length - RESULT_TEXT_MAX)));
     assert.equal(r.lastMessage.chars, big.length);
     assert.deepEqual(r.prUrls, ["https://github.com/o/r/pull/1"], "links past the cut are still found");
     // The cut message and a little else.
@@ -373,15 +378,19 @@ describe("redactStrict keeps full commit shas that are named as commits", () => 
 describe("folded ends carry their own message (lib/wake/result.js foldedMessage, lib/wake/hints.js)", () => {
   const projectionOf = (runId, text) => ({ visibleTurnItems: [{ position: 1, item: { id: "m1", type: "assistant_message", runId, text, completedAt: "2026-10-21T08:00:00.000Z" } }] });
 
-  it("the folded run's last message, redacted, whole when it fits; cut and marked past FOLDED_TEXT_MAX", async () => {
+  it("the folded run's last message, redacted, whole as the wake's own result is; cut and marked only past the same guard", async () => {
     const { foldedMessage, FOLDED_TEXT_MAX } = await import("../lib/wake/result.js");
     const msg = foldedMessage(projectionOf("r1", "Pushed. Token was Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123"), { status: "completed", runId: "r1" });
     assert.equal(msg.truncated, false);
     assert.match(msg.text, /Bearer \[redacted\]/);
     assert.ok(!msg.text.includes("sk-live"));
+    assert.equal(FOLDED_TEXT_MAX, RESULT_TEXT_MAX, "an earlier turn's report goes out as whole as this one's");
+    const report = foldedMessage(projectionOf("r1", "y".repeat(20_000)), { status: "completed", runId: "r1" });
+    assert.deepEqual([report.text.length, report.truncated, report.complete], [20_000, false, true]);
     const long = foldedMessage(projectionOf("r1", "x".repeat(FOLDED_TEXT_MAX + 10)), { status: "completed", runId: "r1" });
-    assert.equal(long.text.length, FOLDED_TEXT_MAX);
+    assert.equal(long.text, `${"x".repeat(FOLDED_TEXT_MAX)}${cutMarker(10)}`);
     assert.equal(long.truncated, true);
+    assert.equal(long.missingChars, 10);
     assert.equal(long.chars, FOLDED_TEXT_MAX + 10);
   });
 

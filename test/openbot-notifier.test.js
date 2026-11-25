@@ -4,7 +4,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { deliverWake } from "../lib/notify-send.js";
-import { MAX_BODY_BYTES, buildBody, deliveryIdFor, openbotEventType, openbotNotifier, signBody, validateSecret } from "../lib/notifiers/openbot.js";
+import { MAX_BODY_BYTES, buildBody, openbotEventType, openbotNotifier, validateSecret } from "../lib/notifiers/openbot.js";
+import { deliveryIdFor, signBody } from "../lib/notifiers/openbot-id.js";
 import { grokbotNotifier } from "../lib/notifiers/grokbot.js";
 import { redactSecrets, redactStrict } from "../lib/redact.js";
 import { toWake } from "../lib/wake/format.js";
@@ -418,7 +419,7 @@ describe("openbot size limit (64 KiB)", () => {
   it("the step that loses least while fixing the excess goes; when none does alone, the one that saves most", () => {
     const member = (n) => ({ threadId: "th_2", state: "carried", result: { text: big(n) } });
     // 4 x 25 KB: no block alone is enough, so the biggest saving (a whole block) goes, then the least of those that fix the rest.
-    const wake = wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(25_000) } }], group: { name: "g", members: [member(25_000)] }, foldedEnds: [{ status: "failed", x: big(25_000) }], result: { text: big(25_000) } });
+    const wake = wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(25_000) } }], group: { name: "g", members: [member(25_000)] }, foldedEnds: [{ status: "failed", x: big(26_000) }], result: { text: big(25_000) } });
     assert.deepEqual(buildBody(wake).omitted, ["foldedEnds", "group"]);
     // Both enough alone: the one that loses less goes (the carried wake's 20 KB, not this thread's 40 KB result).
     assert.deepEqual(buildBody(wakeOf({ pooled: [{ threadId: "th_3", result: { text: big(25_000) } }], result: { text: big(45_000) } })).omitted, ["pooled"]);

@@ -215,7 +215,8 @@ describe("default connector: grokbot", () => {
       assert.ok(init.signal instanceof AbortSignal);
       assert.deepEqual(Object.keys(init).sort(), ["body", "headers", "method", "signal"]);
     }
-    assert.deepEqual(Object.keys(JSON.parse(sends[0].init.body)), ["bot", "threadId", "title", "projectId", "status", "reason", "at", "usage", "resend", "readNeeded", "readReason", "next"]);
+    // `readNote` (a field added to v1) leads, so a receiver that cuts a long body's end still shows it.
+    assert.deepEqual(Object.keys(JSON.parse(sends[0].init.body)), ["readNote", "bot", "threadId", "title", "projectId", "status", "reason", "at", "usage", "resend", "readNeeded", "readReason", "next"]);
   });
 
   it("keeps the old retry rules: 408/429/5xx and network errors retried, other HTTP errors permanent", async () => {

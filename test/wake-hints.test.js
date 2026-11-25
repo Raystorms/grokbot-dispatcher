@@ -77,9 +77,10 @@ describe("wake hints: readNeeded and next", () => {
   const result = (o = {}) => ({ reason: "completed", runId: "r", lastMessage: { text: "Done.", truncated: false, chars: 5, at: T1 }, prUrls: [], branch: null, commit: null, ...o });
 
   it("needs no read when the run's whole final message is in the wake", () => {
-    assert.deepEqual(wakeHints({ status: "completed", result: result() }), { readNeeded: false, next: "completed: review the result" });
-    assert.deepEqual(wakeHints({ status: "completed", result: result({ prUrls: ["https://github.com/o/r/pull/9"] }) }), { readNeeded: false, next: "pr-ready: review and merge" });
-    assert.deepEqual(wakeHints({ status: "completed", awaiting: "asked-you", result: result() }), { readNeeded: false, next: "asked-you: reply" });
+    const whole = "Complete: result.lastMessage.text is the thread's whole final message (5 characters), and this wake holds everything needed to act. No read is needed.";
+    assert.deepEqual(wakeHints({ status: "completed", result: result() }), { readNeeded: false, readNote: whole, next: "completed: review the result" });
+    assert.deepEqual(wakeHints({ status: "completed", result: result({ prUrls: ["https://github.com/o/r/pull/9"] }) }), { readNeeded: false, readNote: whole, next: "pr-ready: review and merge" });
+    assert.deepEqual(wakeHints({ status: "completed", awaiting: "asked-you", result: result() }), { readNeeded: false, readNote: whole, next: "asked-you: reply" });
     assert.equal(wakeHints({ status: "failed", result: result({ lastMessage: null, error: "boom" }) }).readNeeded, false, "a failure says why in its error");
     assert.equal(wakeHints({ status: "cancelled", unstarted: true, result: result({ lastMessage: null }) }).readNeeded, false, "a run that never started did nothing");
   });
