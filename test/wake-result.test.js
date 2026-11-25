@@ -12,7 +12,6 @@ import {
   RESULT_PR_MAX,
 } from "../lib/wake/result.js";
 import { cutText, RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
-import { cutMarker } from "../lib/wake/message.js";
 import { T_DONE, at, MIN, RUN, flush, shell, projection, setup, BS, timed } from "./wake-helpers.js";
 
 describe("watcher: result block in the wake", () => {
@@ -81,10 +80,9 @@ describe("watcher: result block in the wake", () => {
     const r = posts[0].result;
     assert.equal(r.lastMessage.truncated, true);
     assert.equal(r.lastMessage.complete, false);
-    // The guard's cut, then a plain line saying so and how much is missing.
-    assert.equal(r.lastMessage.text.slice(0, RESULT_TEXT_MAX), big.slice(0, RESULT_TEXT_MAX));
+    // The guard's cut, the message's own first characters only, and how much is missing.
+    assert.equal(r.lastMessage.text, big.slice(0, RESULT_TEXT_MAX));
     assert.equal(r.lastMessage.missingChars, big.length - RESULT_TEXT_MAX);
-    assert.ok(r.lastMessage.text.endsWith(cutMarker(big.length - RESULT_TEXT_MAX)));
     assert.equal(r.lastMessage.chars, big.length);
     assert.deepEqual(r.prUrls, ["https://github.com/o/r/pull/1"], "links past the cut are still found");
     // The cut message and a little else.
@@ -388,7 +386,7 @@ describe("folded ends carry their own message (lib/wake/result.js foldedMessage,
     const report = foldedMessage(projectionOf("r1", "y".repeat(20_000)), { status: "completed", runId: "r1" });
     assert.deepEqual([report.text.length, report.truncated, report.complete], [20_000, false, true]);
     const long = foldedMessage(projectionOf("r1", "x".repeat(FOLDED_TEXT_MAX + 10)), { status: "completed", runId: "r1" });
-    assert.equal(long.text, `${"x".repeat(FOLDED_TEXT_MAX)}${cutMarker(10)}`);
+    assert.equal(long.text, "x".repeat(FOLDED_TEXT_MAX));
     assert.equal(long.truncated, true);
     assert.equal(long.missingChars, 10);
     assert.equal(long.chars, FOLDED_TEXT_MAX + 10);

@@ -18,7 +18,8 @@ import {
 import { RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
 import { toWake } from "../lib/wake/format.js";
 import { READ_REASONS } from "../lib/wake/hints.js";
-import { cutMarker } from "../lib/wake/message.js";
+import { rawCharsKept } from "../lib/wake/message.js";
+import { foldedMessage, FOLDED_TEXT_BUDGET } from "../lib/wake/result.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { buildBody, MAX_BODY_BYTES } from "../lib/notifiers/openbot.js";
 import { claimHookEvents, HOOK_EVENT_MAX_BYTES, HOOK_MESSAGE_MAX, writeHookEvent } from "../lib/sessions/hook-events.js";
@@ -72,8 +73,7 @@ describe("whole final reports in wakes", () => {
   it("a runaway message trips the guard, and the text and the wake say it was cut and how much is missing", () => {
     const whole = report(RESULT_TEXT_MAX + 5000);
     const long = resultFor(whole);
-    assert.equal(long.lastMessage.text, `${whole.slice(0, RESULT_TEXT_MAX)}${cutMarker(5000)}`, "cut cleanly, then a plain line saying so");
-    assert.match(long.lastMessage.text, /\[Cut: the last 5,000 characters of this message are missing\. Read the thread for the rest\.\]$/);
+    assert.equal(long.lastMessage.text, whole.slice(0, RESULT_TEXT_MAX), "cut cleanly; the text is only the message's own");
     assert.deepEqual([long.lastMessage.truncated, long.lastMessage.complete, long.lastMessage.missingChars], [true, false, 5000]);
     assert.equal(long.lastMessage.chars, RESULT_TEXT_MAX + 5000);
     const wake = wakeOf(long);
@@ -168,10 +168,8 @@ describe("a cut the receiving side forces is clean and said plainly", () => {
     assert.deepEqual(data.usage, { left: 80 });
     const m = data.result.lastMessage;
     assert.deepEqual([m.truncated, m.complete, m.chars], [true, false, cjk.length]);
-    const kept = m.text.slice(0, m.text.length - cutMarker(m.missingChars).length);
-    assert.ok(cjk.startsWith(kept) && kept.length > 15_000, "cut cleanly at a character, as much as fits");
-    assert.equal(m.missingChars, cjk.length - kept.length);
-    assert.ok(m.text.endsWith(cutMarker(m.missingChars)));
+    assert.ok(cjk.startsWith(m.text) && m.text.length > 15_000, "cut cleanly at a character, as much as fits");
+    assert.equal(m.missingChars, cjk.length - m.text.length);
     assert.equal(data.readNeeded, true);
     assert.equal(data.readReason, READ_REASONS.truncated);
     assert.equal(Object.keys(data)[0], "readNote");
@@ -182,13 +180,11 @@ describe("a cut the receiving side forces is clean and said plainly", () => {
     const whole = "測".repeat(RESULT_TEXT_MAX + 1000);
     const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, result: resultFor(whole) });
     const m = JSON.parse(buildBody(wake).body.toString("utf8")).data.result.lastMessage;
-    const kept = m.text.slice(0, m.text.length - cutMarker(m.missingChars).length);
-    assert.equal(m.missingChars, whole.length - kept.length);
+    assert.equal(m.missingChars, whole.length - m.text.length);
     assert.equal(m.chars, whole.length);
   });
 
   it("an earlier turn's 20,000-character report folded into a later wake goes out whole too", async () => {
-    const { foldedMessage } = await import("../lib/wake/result.js");
     const text = report(20_000);
     const msg = foldedMessage({ visibleTurnItems: [{ item: { type: "assistant_message", runId: "r1", text, completedAt: T_DONE } }] }, { status: "completed", runId: "r1" });
     assert.equal(msg.text, text);
@@ -201,14 +197,46 @@ describe("a cut the receiving side forces is clean and said plainly", () => {
     await withHome(home, () => {
       writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: report(HOOK_MESSAGE_MAX + 5000) });
       const [ev] = claimHookEvents("claude").events;
-      assert.deepEqual([ev.messageTruncated, ev.messageChars], [true, HOOK_MESSAGE_MAX + 5000]);
+      assert.deepEqual([ev.messageTruncated, ev.messageMissing], [true, HOOK_MESSAGE_MAX + 5000 - ev.message.length]);
       let rec = { threadId: "th_1", backend: "claude", state: "busy", activity: { turn: 1, runStatus: "running", runStartedAt: T_DONE } };
       rec = applyHookEvent(rec, { ...ev, id: "e1" });
       const r = buildWakeResult({ status: "completed", shellThread: {}, projection: sessionProjection(rec), runId: "th_1:turn:1" });
       assert.equal(r.lastMessage.chars, HOOK_MESSAGE_MAX + 5000);
       assert.equal(r.lastMessage.missingChars, HOOK_MESSAGE_MAX + 5000 - ev.message.length);
-      assert.ok(r.lastMessage.text.endsWith(cutMarker(r.lastMessage.missingChars)));
       assert.match(wakeOf(r).readNote, /^Cut: result\.lastMessage\.text is missing its last [\d,]+ characters \(of 37,000 characters\)/);
     });
+  });
+});
+
+describe("what a cut says is missing is counted on the message itself", () => {
+  it("redaction changing the text's length doesn't change the count", () => {
+    // 800 tokens that redaction shortens, then prose: the cut keeps all the tokens and some prose.
+    const tokens = Array.from({ length: 800 }, (_, i) => `token=${String(i).padStart(36, "a")} `).join("");
+    const whole = `${tokens}${report(RESULT_TEXT_MAX)}`;
+    const m = resultFor(whole).lastMessage;
+    assert.equal(m.truncated, true);
+    assert.ok(m.text.length <= RESULT_TEXT_MAX && m.text.startsWith("token=[redacted] "), "redacted");
+    const kept = rawCharsKept(whole.slice(0, RESULT_TEXT_MAX + 256), m.text.length);
+    assert.equal(m.missingChars, whole.length - kept);
+    assert.ok(m.missingChars < whole.length - m.text.length, "fewer than the redacted text's length would say");
+    assert.equal(m.chars, whole.length);
+  });
+
+  it("one character missing is said in the singular, and a cut wake with no read needed doesn't say to read", () => {
+    const one = resultFor(report(RESULT_TEXT_MAX + 1));
+    assert.equal(one.lastMessage.missingChars, 1);
+    assert.match(wakeOf(one).readNote, /missing its last 1 character \(of 32,001 characters\)/);
+    const stopped = toWake({ status: "interrupted", reason: "interrupted", stoppedOnPurpose: { by: "stop" }, result: one }).payload;
+    assert.equal(stopped.readNeeded, false);
+    assert.match(stopped.readNote, /^No read is needed: .*though result\.lastMessage\.text is missing its last 1 character/);
+  });
+
+  it("a wake's folded messages share one budget, the newest end's first; one past it is cut and says so", () => {
+    const projectionOf = (runs) => ({ visibleTurnItems: runs.map(([runId, text]) => ({ item: { type: "assistant_message", runId, text, completedAt: T_DONE } })) });
+    const p = projectionOf([["r1", report(20_000)], ["r2", report(20_000)]]);
+    const newest = foldedMessage(p, { status: "completed", runId: "r2" }, FOLDED_TEXT_BUDGET);
+    const older = foldedMessage(p, { status: "completed", runId: "r1" }, FOLDED_TEXT_BUDGET - newest.text.length);
+    assert.equal(newest.complete, true);
+    assert.deepEqual([older.complete, older.text.length, older.missingChars], [false, FOLDED_TEXT_BUDGET - 20_000, 40_000 - FOLDED_TEXT_BUDGET]);
   });
 });
