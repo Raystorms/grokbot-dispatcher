@@ -18,7 +18,7 @@ import {
 import { RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
 import { toWake } from "../lib/wake/format.js";
 import { READ_REASONS } from "../lib/wake/hints.js";
-import { rawCharsKept } from "../lib/wake/message.js";
+import { rawCharsKept, wakeMessage } from "../lib/wake/message.js";
 import { foldedMessage, FOLDED_TEXT_BUDGET } from "../lib/wake/result.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { buildBody, MAX_BODY_BYTES } from "../lib/notifiers/openbot.js";
@@ -238,5 +238,33 @@ describe("what a cut says is missing is counted on the message itself", () => {
     const older = foldedMessage(p, { status: "completed", runId: "r1" }, FOLDED_TEXT_BUDGET - newest.text.length);
     assert.equal(newest.complete, true);
     assert.deepEqual([older.complete, older.text.length, older.missingChars], [false, FOLDED_TEXT_BUDGET - 20_000, 40_000 - FOLDED_TEXT_BUDGET]);
+  });
+});
+
+describe("a connector's cut leaves out only what it must", () => {
+  const sentOf = (wake) => JSON.parse(buildBody(wake).body.toString("utf8")).data;
+
+  it("a result whose plan is what is too big goes alone; other threads' wakes and usage stay", () => {
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, usage: { left: 80 }, jobs: [{ cmd: "sleep" }], pooled: [{ threadId: "th_2", status: "completed", at: T_DONE }], result: { lastMessage: { text: "Done." }, plan: { text: "測".repeat(30_000) } } });
+    assert.deepEqual(sentOf(wake).omitted, ["result"]);
+  });
+
+  it("a message cut after other blocks were left out says both", () => {
+    // No block alone is enough: the message's cut waits for another block to go, then is cut only as far as needed.
+    const folded = [{ status: "completed", runId: "r0", at: T_DONE, lastMessage: { text: "y".repeat(45_000), truncated: false } }];
+    const pooled = [{ threadId: "th_2", status: "completed", at: T_DONE, result: resultFor(report(30_000)) }];
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, foldedEnds: folded, pooled, result: resultFor("測".repeat(16_000)) });
+    const data = sentOf(wake);
+    assert.equal(data.omitted.length, 2, JSON.stringify(data.omitted));
+    assert.equal(data.omitted[1], "result.lastMessage");
+    assert.ok(data.result.lastMessage.text.length > 1000, "the message is cut, not dropped");
+    assert.equal(data.readReason, READ_REASONS.trimmed);
+    assert.match(data.readNote, /^Cut: result\.lastMessage\.text is missing its last [\d,]+ characters .*\(readReason: payload-trimmed\)\.$/);
+  });
+
+  it("a message cut before it got here, with no count, says at least what arrived", () => {
+    const m = wakeMessage({ text: "x".repeat(32_000), truncated: true }, 10_000);
+    assert.deepEqual([m.text.length, m.chars, "missingChars" in m], [10_000, 32_000, false]);
+    assert.match(wakeOf({ lastMessage: m }).readNote, /missing its end \(how much is not known\)/);
   });
 });
