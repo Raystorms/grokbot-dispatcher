@@ -12,13 +12,14 @@ import { withHome } from "./cli-env.js";
 import { RUN, T_DONE, projection, setup, shell } from "./wake-helpers.js";
 import { buildWakeResult, foldedMessage, OPTION_MAX, QUESTION_MAX, questionBlock } from "../lib/wake/result.js";
 import { toWake } from "../lib/wake/format.js";
-import { READ_REASONS } from "../lib/wake/hints.js";
-import { messageFields } from "../lib/wake/message.js";
+import { leftOutMessages, READ_MAX_THREADS, READ_REASONS } from "../lib/wake/hints.js";
+import { messageFields, WAKE_MESSAGE_MAX_BYTES } from "../lib/wake/message.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { buildBody, MAX_BODY_BYTES } from "../lib/notifiers/openbot.js";
 import { claimHookEvents, HOOK_EVENT_MAX_BYTES, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { applyHookEvent, sessionProjection } from "../lib/sessions/session-feed.js";
 import { buildCodexReadView, readEntries } from "../lib/backend/codex/read.js";
+import { MAX_THREADS } from "../lib/cli/helpers.js";
 
 /** `chars` characters of prose, ending on a full stop (a message is trimmed). */
 const report = (chars) => `${"The change, the tests and the PR. ".repeat(Math.ceil(chars / 34)).slice(0, chars - 1)}.`;
@@ -134,7 +135,7 @@ describe("OpenBot's 64 KiB request: one wake, each message whole or left out, ne
   };
   /** The message length that brings the wake to exactly MAX_BODY_BYTES (ASCII text: a byte a character). */
   const exactFit = () => 60_000 + MAX_BODY_BYTES - buildBody(full("x".repeat(60_000))).body.length;
-  const command = (threads, last = true) => `grokbot-dispatcher read --bot CoreBot ${threads.map((t) => `--thread ${t}`).join(" ")} --role assistant${last ? " --last 1" : ""}`;
+  const command = (threads) => `grokbot-dispatcher read --bot CoreBot ${threads.map((t) => `--thread ${t}`).join(" ")}`;
 
   it("a message that brings the wake to exactly 64 KiB goes out whole, in one request", async () => {
     const n = exactFit();
@@ -161,7 +162,7 @@ describe("OpenBot's 64 KiB request: one wake, each message whole or left out, ne
   });
 
   it("one message far bigger than 64 KiB is left out, in one request, and nothing else is lost", async () => {
-    for (const text of [report(200_000), "測試報告".repeat(25_000)]) {
+    for (const text of [report(200_000), "測試報告".repeat(20_000)]) {
       const wake = full(text);
       const out = await sent(wake);
       assert.equal(out.requests.openbot, 1, "one wake, never parts");
@@ -186,10 +187,10 @@ describe("OpenBot's 64 KiB request: one wake, each message whole or left out, ne
     assert.equal(d.pooled[0].readReason, READ_REASONS.omitted, "the carried wake says so too");
     assert.equal(d.readReason, READ_REASONS.pooled);
     assert.match(d.readNote, /^Message left out \(too big to send whole\): pooled\[0\]\.result\.lastMessage \(40,000 characters, thread th_2\)/);
-    // Both too big: both left out, one read for both threads; an earlier turn's message reads everything new.
+    // Both too big: both left out, one read for both threads, and an earlier turn's message with them.
     const both = data(full(report(70_000), { pooled: [{ ...pooled[0], result: resultFor(report(70_000)) }], foldedEnds: [{ status: "completed", runId: "r0", at: T_DONE, ...messageFields({ text: report(70_000) }) }] }));
     assert.deepEqual([both.result.lastMessageOmitted?.chars, both.pooled[0].result.lastMessageOmitted?.chars, both.foldedEnds[0].lastMessageOmitted?.chars], [70_000, 70_000, 70_000]);
-    assert.ok(both.readNote.endsWith(`To read them, run: ${command(["th_1", "th_2"], false)}`), both.readNote);
+    assert.ok(both.readNote.endsWith(`To read them, run: ${command(["th_1", "th_2"])}`), both.readNote);
   });
 
   it("a plan too big for the request goes, and only it: the message stays whole", () => {
@@ -212,14 +213,14 @@ describe("OpenBot's 64 KiB request: one wake, each message whole or left out, ne
 });
 
 describe("whole final reports from a CLI session's hook", () => {
-  it("has no length cap of its own: 100,000 characters, and 100,000 of CJK, reach the wake whole", async () => {
+  it("has no length cap of its own: 100,000 characters, and 80,000 of CJK, reach the wake whole", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-fulltext-"));
     await withHome(home, () => {
-      const cjk = "測試報告".repeat(25_000);
+      const cjk = "測試報告".repeat(20_000);
       writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: report(100_000) });
       writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: cjk });
       const { events } = claimHookEvents("claude");
-      assert.deepEqual(events.map((e) => [e.message.length, e.messageTruncated ?? false]), [[100_000, false], [100_000, false]]);
+      assert.deepEqual(events.map((e) => [e.message.length, e.messageTruncated ?? false]), [[100_000, false], [80_000, false]]);
       let rec = { threadId: "th_1", backend: "claude", state: "busy", activity: { turn: 1, runStatus: "running", runStartedAt: T_DONE } };
       rec = applyHookEvent(rec, { ...events[1], id: "e1" });
       const r = buildWakeResult({ status: "completed", shellThread: {}, projection: sessionProjection(rec), runId: "th_1:turn:1" });
@@ -231,7 +232,7 @@ describe("whole final reports from a CLI session's hook", () => {
   it("a message too big for the event file is never sent cut: the wake leaves it out and says to read it", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-fulltext-"));
     await withHome(home, () => {
-      // Control characters escape to six bytes each: 200,002 characters are 1.2 MB as JSON, past the file's 1 MiB.
+      // Control characters escape to six bytes each: 200,002 characters are 1.2 MB as JSON, past the file's 264 KiB.
       const whole = `a${String.fromCharCode(1).repeat(200_000)}b`;
       writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: whole });
       const [ev] = claimHookEvents("claude").events;
@@ -244,7 +245,7 @@ describe("whole final reports from a CLI session's hook", () => {
       assert.equal(r.lastMessageOmitted.chars, whole.length);
       const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", result: r }).payload;
       assert.equal(wake.readReason, READ_REASONS.omitted);
-      assert.equal(wake.readNote, "Message left out (too big to send whole): result.lastMessage (200,002 characters, thread th_1). Everything else in this wake is whole. To read it, run: grokbot-dispatcher read --bot CoreBot --thread th_1 --role assistant --last 1");
+      assert.equal(wake.readNote, "Message left out (too big to send whole): result.lastMessage (200,002 characters, thread th_1). Everything else in this wake is whole. To read it, run: grokbot-dispatcher read --bot CoreBot --thread th_1");
     });
   });
 });
@@ -271,7 +272,7 @@ describe("what a wake says of a message", () => {
     const r = { ...resultFor("x"), lastMessage: undefined, lastMessageOmitted: { at: T_DONE } };
     const stopped = toWake({ bot: "CoreBot", threadId: "th_1", status: "interrupted", reason: "interrupted", stoppedOnPurpose: { by: "stop" }, result: r }).payload;
     assert.equal(stopped.readNeeded, false);
-    assert.equal(stopped.readNote, "No read is needed: this wake holds what is needed to act, though it left out (too big to send whole): result.lastMessage (thread th_1). To read it, run: grokbot-dispatcher read --bot CoreBot --thread th_1 --role assistant --last 1");
+    assert.equal(stopped.readNote, "No read is needed: this wake holds what is needed to act, though it left out (too big to send whole): result.lastMessage (thread th_1). To read it, run: grokbot-dispatcher read --bot CoreBot --thread th_1");
     assert.deepEqual(messageFields({ text: "x".repeat(10), truncated: true }), { lastMessageOmitted: { at: null } }, "a cut that arrived is never passed on");
   });
 });
@@ -306,5 +307,33 @@ describe("a run's message is carried once, and the wake still needs no read (rev
     assert.equal(wake.payload.readNeeded, false, "whole as built");
     const d = JSON.parse(buildBody(wake).body.toString("utf8")).data;
     assert.deepEqual([d.omitted, d.readReason], [["result.plan"], READ_REASONS.plan]);
+  });
+});
+
+describe("the read a wake names (review fixes)", () => {
+  it("a message over the runaway guard is left out on every connector, Grok Bot's too, never cut", async () => {
+    const text = report(300_000);
+    assert.ok(Buffer.byteLength(JSON.stringify(text)) > WAKE_MESSAGE_MAX_BYTES);
+    const r = resultFor(text);
+    assert.deepEqual(r.lastMessageOmitted, { chars: 300_000, at: T_DONE });
+    const out = await sent(toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, result: r }));
+    assert.equal(out.grokbot.result.lastMessageOmitted.chars, 300_000);
+    assert.equal(out.grokbot.readReason, READ_REASONS.omitted);
+  });
+
+  it("more threads than one read takes get one command per that many; a pooled entry's names the carrying wake's bot", () => {
+    assert.equal(READ_MAX_THREADS, MAX_THREADS);
+    const pooled = Array.from({ length: 60 }, (_, i) => ({ threadId: `th_${i}`, status: "completed", result: { lastMessageOmitted: { chars: 10, at: null } } }));
+    const left = leftOutMessages({ bot: "CoreBot", pooled });
+    const commands = left.command.split(", then ");
+    assert.deepEqual(commands.map((c) => c.split("--thread").length - 1), [50, 10]);
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", result: resultFor("Done."), pooled: pooled.slice(0, 1) }).payload;
+    assert.match(wake.pooled[0].readNote, /run: grokbot-dispatcher read --bot CoreBot --thread th_0$/);
+  });
+
+  it("the wake's own message left out, with a folded end of its run, says message-omitted", () => {
+    const r = { ...resultFor("x"), lastMessage: undefined, lastMessageOmitted: { chars: 90_000, at: T_DONE } };
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", result: r, foldedEnds: [{ status: "completed", runId: RUN, at: T_DONE }] }).payload;
+    assert.equal(wake.readReason, READ_REASONS.omitted);
   });
 });

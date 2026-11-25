@@ -280,7 +280,9 @@ describe("wake text is redacted", () => {
     const started = Date.now();
     for (const big of ["a.".repeat(64_000), "password".repeat(20_000), "https://a:".repeat(30_000)]) {
       const p = projection({ visibleTurnItems: [{ position: 1, item: { type: "assistant_message", runId: RUN, text: big } }] });
-      assert.equal(buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: RUN }).lastMessage.text.length, big.length);
+      const r = buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: RUN });
+      // Whole, or past the runaway guard left out (lib/wake/message.js): never cut.
+      assert.equal(r.lastMessage?.text.length ?? r.lastMessageOmitted.chars, big.length);
     }
     assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
   });
