@@ -946,6 +946,6 @@ describe("merge-when-green in a wake group", () => {
 
 describe("merge-result wake hints", () => {
   it("needs no read and says what to do", () => {
-    assert.deepEqual(wakeHints({ status: "merge-result", merge: { outcome: "not-merged", reason: "timeout" } }), { readNeeded: false, next: "not-merged (timeout): tell the user, fix or retry" });
+    assert.deepEqual(wakeHints({ status: "merge-result", merge: { outcome: "not-merged", reason: "timeout" } }), { readNeeded: false, readNote: "Complete: this wake holds everything needed to act. No read is needed.", next: "not-merged (timeout): tell the user, fix or retry" });
   });
 });

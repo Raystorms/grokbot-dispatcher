@@ -112,7 +112,7 @@ describe("background jobs: the completed wake waits for them", () => {
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
     // It carries the held turn's own last message, so the bot needn't read the thread for it.
     assert.deepEqual(posts[0].foldedEnds, [
-      { status: "completed", runId: RUN, at: T_DONE, lastMessage: { text: "Started the replay; it takes about an hour.", truncated: false, chars: 43, at: T_DONE } },
+      { status: "completed", runId: RUN, at: T_DONE, lastMessage: { text: "Started the replay; it takes about an hour.", truncated: false, complete: true, chars: 43, at: T_DONE } },
     ]);
   });
 

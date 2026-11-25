@@ -318,7 +318,7 @@ describe("watcher: a wake the bot can act on without a read", () => {
     assert.equal(posts.length, 1);
     const wake = posts[0];
     assert.equal(wake.result.lastMessage.text, "Review addressed; pushed.");
-    assert.deepEqual(wake.foldedEnds, [{ status: "completed", runId: "r1", at: at(0), lastMessage: { text: "Asked Codex for a review.", truncated: false, chars: 25, at: at(0) } }]);
+    assert.deepEqual(wake.foldedEnds, [{ status: "completed", runId: "r1", at: at(0), lastMessage: { text: "Asked Codex for a review.", truncated: false, complete: true, chars: 25, at: at(0) } }]);
     assert.equal(wake.threadStatus, "completed");
     assert.equal(wake.settled, false);
     assert.equal(wake.pendingWork, false);
