@@ -244,9 +244,16 @@ describe("what a cut says is missing is counted on the message itself", () => {
 describe("a connector's cut leaves out only what it must", () => {
   const sentOf = (wake) => JSON.parse(buildBody(wake).body.toString("utf8")).data;
 
-  it("a result whose plan is what is too big goes alone; other threads' wakes and usage stay", () => {
+  it("a result whose plan is what is too big loses its plan only: its message, other threads' wakes and usage stay", () => {
     const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, usage: { left: 80 }, jobs: [{ cmd: "sleep" }], pooled: [{ threadId: "th_2", status: "completed", at: T_DONE }], result: { lastMessage: { text: "Done." }, plan: { text: "測".repeat(30_000) } } });
-    assert.deepEqual(sentOf(wake).omitted, ["result"]);
+    const data = sentOf(wake);
+    assert.deepEqual(data.omitted, ["result.plan"]);
+    assert.equal(data.result.lastMessage.text, "Done.");
+  });
+
+  it("a stalled wake's whole message is called the thread's last, not its final one", () => {
+    const stalled = toWake({ status: "stalled", reason: "stalled", result: resultFor("Running the test suite now.") }).payload;
+    assert.match(stalled.readNote, /^Complete: result\.lastMessage\.text is the thread's whole last message \(27 characters\)/);
   });
 
   it("a message cut after other blocks were left out says both", () => {
