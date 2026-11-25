@@ -275,3 +275,36 @@ describe("what a wake says of a message", () => {
     assert.deepEqual(messageFields({ text: "x".repeat(10), truncated: true }), { lastMessageOmitted: { at: null } }, "a cut that arrived is never passed on");
   });
 });
+
+describe("a run's message is carried once, and the wake still needs no read (review fixes)", () => {
+  const done = (text, runId = RUN) => ({ ...resultFor(text), runId });
+
+  it("a folded end of the wake's own run has its message in the wake's result: no second copy, no read", () => {
+    const wake = toWake({ status: "idle-unsettled", reason: "idle", result: done("All done."), foldedEnds: [{ status: "completed", runId: RUN, at: T_DONE }] }).payload;
+    assert.equal(wake.readNeeded, false, wake.readReason);
+    const other = toWake({ status: "idle-unsettled", reason: "idle", result: done("All done."), foldedEnds: [{ status: "completed", runId: "r-other", at: T_DONE }] }).payload;
+    assert.equal(other.readReason, READ_REASONS.folded, "another run's end without its message still needs one");
+  });
+
+  it("a run that completed and then paused carries its message once, on the completed end, and needs no read", async () => {
+    const { lastMessage } = foldedMessage({ visibleTurnItems: [{ item: { type: "assistant_message", runId: "r1", text: "Committed.", completedAt: T_DONE } }] }, { status: "completed", runId: "r1" });
+    const ends = [{ status: "completed", runId: "r1", at: T_DONE, lastMessage }, { status: "paused-low-usage", runId: "r1", at: T_DONE }];
+    assert.equal(toWake({ status: "completed", reason: "completed", result: resultFor("Next."), foldedEnds: ends }).payload.readNeeded, false);
+    // Carried on a later completed end of its run instead: the earlier one is told too.
+    const twice = [{ status: "completed", runId: "r1", at: T_DONE }, { status: "completed", runId: "r1", at: T_DONE, lastMessage }];
+    assert.equal(toWake({ status: "completed", reason: "completed", result: resultFor("Next."), foldedEnds: twice }).payload.readNeeded, false);
+  });
+
+  it("a wake whose read is another thread's names that thread, not its own", () => {
+    const pooled = [{ threadId: "th_2", status: "completed", at: T_DONE, result: { reason: "completed", partial: true } }];
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, result: resultFor("Done."), pooled }).payload;
+    assert.equal(wake.readNote, "Read this thread before acting: th_2 (readReason: pooled-end-incomplete).");
+  });
+
+  it("over OpenBot's limit, a plan the wake waits on approval for that goes says the plan is missing", () => {
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", awaiting: "plan-ready", at: T_DONE, result: { ...resultFor("Plan ready."), plan: { text: "測".repeat(30_000), truncated: false } } });
+    assert.equal(wake.payload.readNeeded, false, "whole as built");
+    const d = JSON.parse(buildBody(wake).body.toString("utf8")).data;
+    assert.deepEqual([d.omitted, d.readReason], [["result.plan"], READ_REASONS.plan]);
+  });
+});
