@@ -70,7 +70,7 @@ describe("watcher: result block in the wake", () => {
     assert.equal(logs.filter((l) => l.event === "result-lookup-failed").length, 2);
   });
 
-  it("a huge message is cut, flagged and keeps the whole payload small", async () => {
+  it("a huge message goes out whole: no cap of its own (only a connector's size limit leaves one out, lib/notifiers/openbot.js)", async () => {
     const big = `${"word ".repeat(30_000)}https://github.com/o/r/pull/1`;
     const { core, posts } = setup({
       fetchResultProjection: async () => projection({ visibleTurnItems: [{ position: 1, item: { id: "m", type: "assistant_message", runId: RUN, text: big } }] }),
@@ -78,12 +78,11 @@ describe("watcher: result block in the wake", () => {
     core.applyHttpSnapshot({ threads: [shell({ pendingBackgroundTasks: [] })] });
     await core.evaluate();
     const r = posts[0].result;
-    assert.equal(r.lastMessage.truncated, true);
-    assert.equal(r.lastMessage.text.length, RESULT_TEXT_MAX);
-    assert.equal(r.lastMessage.chars, big.length);
-    assert.deepEqual(r.prUrls, ["https://github.com/o/r/pull/1"], "links past the cut are still found");
-    // The cut message and a little else.
-    assert.ok(Buffer.byteLength(JSON.stringify(posts[0])) < RESULT_TEXT_MAX + 4_000);
+    assert.deepEqual([r.lastMessage.truncated, r.lastMessage.chars], [false, big.length]);
+    assert.equal(r.lastMessage.text, big);
+    assert.deepEqual(r.prUrls, ["https://github.com/o/r/pull/1"], "links at the end are found");
+    // The message and a little else.
+    assert.ok(Buffer.byteLength(JSON.stringify(posts[0])) < big.length + 4_000);
   });
 
   it("a settle while the result is being built stops the wake as planned; the end goes out as the final wake instead", async () => {
@@ -213,19 +212,19 @@ describe("buildWakeResult", () => {
     assert.deepEqual(out.slice(0, 3), ["https://github.com/z/z/pull/7", "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"]);
   });
 
-  it("the serialized wake body is bounded even when JSON escaping expands the text", async () => {
-    const nul = String.fromCharCode(0).repeat(RESULT_TEXT_MAX);
+  it("text JSON escaping expands goes out whole too, and the title stays clipped", async () => {
+    const nul = `a${String.fromCharCode(0).repeat(RESULT_TEXT_MAX)}b`;
     const projection2 = { visibleTurnItems: [{ item: { type: "assistant_message", runId: RUN, text: nul, completedAt: T_DONE } }] };
     const r = buildWakeResult({ status: "completed", shellThread: shell(), projection: projection2, runId: RUN });
-    assert.ok(JSON.stringify(r.lastMessage.text).length - 2 <= RESULT_TEXT_MAX_BYTES);
-    assert.equal(r.lastMessage.truncated, true);
+    assert.equal(r.lastMessage.text, nul);
+    assert.equal(r.lastMessage.truncated, false);
     const { core, posts } = setup({ fetchResultProjection: async () => projection2 });
     core.applyHttpSnapshot({ threads: [shell({ title: "T".repeat(5000), pendingBackgroundTasks: [] })] });
     await core.evaluate();
     await flush();
     assert.equal(posts.length, 1);
     assert.ok(posts[0].title.length <= 300);
-    assert.ok(JSON.stringify(posts[0]).length < RESULT_TEXT_MAX_BYTES + 8_000, String(JSON.stringify(posts[0]).length));
+    assert.equal(posts[0].result.lastMessage.text, nul);
   });
 });
 
@@ -281,7 +280,9 @@ describe("wake text is redacted", () => {
     const started = Date.now();
     for (const big of ["a.".repeat(64_000), "password".repeat(20_000), "https://a:".repeat(30_000)]) {
       const p = projection({ visibleTurnItems: [{ position: 1, item: { type: "assistant_message", runId: RUN, text: big } }] });
-      assert.equal(buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: RUN }).lastMessage.truncated, true);
+      const r = buildWakeResult({ status: "completed", shellThread: shell(), projection: p, runId: RUN });
+      // Whole, or past the runaway guard left out (lib/wake/message.js): never cut.
+      assert.equal(r.lastMessage?.text.length ?? r.lastMessageOmitted.chars, big.length);
     }
     assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
   });
@@ -373,16 +374,14 @@ describe("redactStrict keeps full commit shas that are named as commits", () => 
 describe("folded ends carry their own message (lib/wake/result.js foldedMessage, lib/wake/hints.js)", () => {
   const projectionOf = (runId, text) => ({ visibleTurnItems: [{ position: 1, item: { id: "m1", type: "assistant_message", runId, text, completedAt: "2026-10-21T08:00:00.000Z" } }] });
 
-  it("the folded run's last message, redacted, whole when it fits; cut and marked past FOLDED_TEXT_MAX", async () => {
-    const { foldedMessage, FOLDED_TEXT_MAX } = await import("../lib/wake/result.js");
-    const msg = foldedMessage(projectionOf("r1", "Pushed. Token was Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123"), { status: "completed", runId: "r1" });
+  it("the folded run's last message, redacted, whole as the wake's own result is, however long", async () => {
+    const { foldedMessage } = await import("../lib/wake/result.js");
+    const { lastMessage: msg } = foldedMessage(projectionOf("r1", "Pushed. Token was Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123"), { status: "completed", runId: "r1" });
     assert.equal(msg.truncated, false);
     assert.match(msg.text, /Bearer \[redacted\]/);
     assert.ok(!msg.text.includes("sk-live"));
-    const long = foldedMessage(projectionOf("r1", "x".repeat(FOLDED_TEXT_MAX + 10)), { status: "completed", runId: "r1" });
-    assert.equal(long.text.length, FOLDED_TEXT_MAX);
-    assert.equal(long.truncated, true);
-    assert.equal(long.chars, FOLDED_TEXT_MAX + 10);
+    const { lastMessage: report } = foldedMessage(projectionOf("r1", "y".repeat(100_000)), { status: "completed", runId: "r1" });
+    assert.deepEqual([report.text.length, report.truncated, report.chars], [100_000, false, 100_000]);
   });
 
   it("none for an end with nothing of its own: unstarted, a compaction, a limit or pause notice, another run's message", async () => {

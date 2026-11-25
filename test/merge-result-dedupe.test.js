@@ -28,7 +28,7 @@ import { deliverWake } from "../lib/notify-send.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
-import { deliveryIdFor } from "../lib/notifiers/openbot.js";
+import { deliveryIdFor } from "../lib/notifiers/openbot-id.js";
 import { toWake } from "../lib/wake/format.js";
 import { wakeHints } from "../lib/wake/hints.js";
 import { getThread, upsertThread } from "../lib/state/thread-store.js";
@@ -760,7 +760,8 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
       result: { lastMessage: { text: "PR ready.", truncated: false }, pr: { state: "MERGED" } },
       merge: { outcome: "merged", pr: 7, repo: REPO },
     });
-    assert.deepEqual(hints, { readNeeded: false, next: "merged: tell the user, launch the next task" });
+    assert.deepEqual({ ...hints, readNote: undefined }, { readNeeded: false, readNote: undefined, next: "merged: tell the user, launch the next task" });
+    assert.match(hints.readNote, /^Complete: .*No read is needed\.$/);
   });
 
   // ── Codex Review Round 1 regressions ──────────────────────────────────────────────────────────────────────────────

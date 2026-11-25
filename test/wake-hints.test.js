@@ -11,7 +11,7 @@ import { toWake } from "../lib/wake/format.js";
 import { nextHint, READ_REASONS, wakeHints, withHints } from "../lib/wake/hints.js";
 import { approvalBlock, buildWakeResult, isCompactionRun, QUESTION_MAX, questionBlock } from "../lib/wake/result.js";
 import { applyHookEvent, sessionProjection } from "../lib/sessions/session-feed.js";
-import { claimHookEvents, HOOK_MESSAGE_MAX, writeHookEvent } from "../lib/sessions/hook-events.js";
+import { claimHookEvents, HOOK_EVENT_MAX_BYTES, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 
@@ -77,9 +77,10 @@ describe("wake hints: readNeeded and next", () => {
   const result = (o = {}) => ({ reason: "completed", runId: "r", lastMessage: { text: "Done.", truncated: false, chars: 5, at: T1 }, prUrls: [], branch: null, commit: null, ...o });
 
   it("needs no read when the run's whole final message is in the wake", () => {
-    assert.deepEqual(wakeHints({ status: "completed", result: result() }), { readNeeded: false, next: "completed: review the result" });
-    assert.deepEqual(wakeHints({ status: "completed", result: result({ prUrls: ["https://github.com/o/r/pull/9"] }) }), { readNeeded: false, next: "pr-ready: review and merge" });
-    assert.deepEqual(wakeHints({ status: "completed", awaiting: "asked-you", result: result() }), { readNeeded: false, next: "asked-you: reply" });
+    const whole = "Complete: result.lastMessage.text is the thread's whole final message (5 characters), and this wake holds everything needed to act. No read is needed.";
+    assert.deepEqual(wakeHints({ status: "completed", result: result() }), { readNeeded: false, readNote: whole, next: "completed: review the result" });
+    assert.deepEqual(wakeHints({ status: "completed", result: result({ prUrls: ["https://github.com/o/r/pull/9"] }) }), { readNeeded: false, readNote: whole, next: "pr-ready: review and merge" });
+    assert.deepEqual(wakeHints({ status: "completed", awaiting: "asked-you", result: result() }), { readNeeded: false, readNote: whole, next: "asked-you: reply" });
     assert.equal(wakeHints({ status: "failed", result: result({ lastMessage: null, error: "boom" }) }).readNeeded, false, "a failure says why in its error");
     assert.equal(wakeHints({ status: "cancelled", unstarted: true, result: result({ lastMessage: null }) }).readNeeded, false, "a run that never started did nothing");
   });
@@ -187,22 +188,23 @@ describe("wake hints: the result and request blocks", () => {
     assert.equal(buildWakeResult({ status: "completed", shellThread: {}, projection, runId: R(2) }).compaction, true);
   });
 
-  it("flags a message a session backend cut before it reached the watcher", () => {
+  it("leaves out a message a session backend cut before it reached the watcher, never sending it cut", () => {
     let rec = { threadId: "th_1", backend: "claude", state: "busy", activity: { turn: 1, runStatus: "running", runStartedAt: T0 } };
-    rec = applyHookEvent(rec, { id: "e1", event: "turn-ended", at: T1, message: "a".repeat(100), messageTruncated: true });
+    rec = applyHookEvent(rec, { id: "e1", event: "turn-ended", at: T1, message: "a".repeat(100), messageTruncated: true, messageChars: 5000 });
     const r = buildWakeResult({ status: "completed", shellThread: {}, projection: sessionProjection(rec), runId: "th_1:turn:1" });
-    assert.equal(r.lastMessage.truncated, true);
-    assert.equal(sent({ status: "completed", result: r }).readReason, READ_REASONS.truncated);
+    assert.equal("lastMessage" in r, false);
+    assert.deepEqual(r.lastMessageOmitted, { chars: 5000, at: T1 });
+    assert.equal(sent({ status: "completed", result: r }).readReason, READ_REASONS.omitted);
   });
 
-  it("the hook command marks a cut message, also one redaction lengthened past the cap", async () => {
+  it("the hook command keeps a long message whole and marks only one too big for its file", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-hints-"));
     await withHome(home, () => {
       writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "Done." });
-      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "word ".repeat(HOOK_MESSAGE_MAX / 4) });
-      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: `${"c ".repeat((HOOK_MESSAGE_MAX - 8) / 2)}token=x` });
+      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "word ".repeat(40_000) });
+      writeHookEvent({ backend: "claude", event: "turn-ended", sessionId: CLAUDE_SESSION_UUID, message: "w".repeat(HOOK_EVENT_MAX_BYTES) });
       const events = claimHookEvents("claude").events;
-      assert.deepEqual(events.map((e) => e.messageTruncated ?? false), [false, true, true]);
+      assert.deepEqual(events.map((e) => e.messageTruncated ?? false), [false, false, true]);
     });
   });
 

@@ -260,12 +260,13 @@ describe("the hint of a wake stopped on purpose", () => {
     assert.equal(nextHint(failed), "failed: inspect");
     assert.equal(readReason(failed), "no-final-message");
     const stopped = { ...failed, stoppedOnPurpose: { by: "stop", at: "2026-11-20T10:01:00.000Z" } };
-    assert.deepEqual(wakeHints(stopped), { readNeeded: false, next: "stopped-on-purpose: you stopped this thread while the run was going; don't resend" });
+    assert.deepEqual(wakeHints(stopped), { readNeeded: false, readNote: "Complete: this wake holds everything needed to act. No read is needed.", next: "stopped-on-purpose: you stopped this thread while the run was going; don't resend" });
     // A settle doesn't end a run: a run that failed after it still has its error to read and report.
     const settled = { ...failed, stoppedOnPurpose: { by: "settle", at: "2026-11-20T10:01:00.000Z" } };
     assert.deepEqual(wakeHints(settled), {
       readNeeded: true,
       readReason: "no-final-message",
+      readNote: "Read the thread before acting (readReason: no-final-message).",
       next: "stopped-on-purpose: you settled this thread while the run was going; don't resend, report the outcome if it matters",
     });
     // An earlier turn folded in that needs a read still asks for one.
