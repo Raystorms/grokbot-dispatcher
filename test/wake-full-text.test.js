@@ -12,14 +12,14 @@ import { withHome } from "./cli-env.js";
 import { RUN, T_DONE, projection, setup, shell } from "./wake-helpers.js";
 import { buildWakeResult, foldedMessage, OPTION_MAX, QUESTION_MAX, questionBlock } from "../lib/wake/result.js";
 import { toWake } from "../lib/wake/format.js";
-import { leftOutMessages, READ_MAX_THREADS, READ_REASONS } from "../lib/wake/hints.js";
-import { messageFields, WAKE_MESSAGE_MAX_BYTES } from "../lib/wake/message.js";
+import { leftOutMessages, READ_REASONS } from "../lib/wake/hints.js";
+import { messageFields, WAKE_MAX_BYTES, WAKE_MESSAGE_MAX_BYTES } from "../lib/wake/message.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { buildBody, MAX_BODY_BYTES } from "../lib/notifiers/openbot.js";
 import { claimHookEvents, HOOK_EVENT_MAX_BYTES, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { applyHookEvent, sessionProjection } from "../lib/sessions/session-feed.js";
 import { buildCodexReadView, readEntries } from "../lib/backend/codex/read.js";
-import { MAX_THREADS } from "../lib/cli/helpers.js";
+import { MAX_THREADS } from "../lib/thread-batch.js";
 
 /** `chars` characters of prose, ending on a full stop (a message is trimmed). */
 const report = (chars) => `${"The change, the tests and the PR. ".repeat(Math.ceil(chars / 34)).slice(0, chars - 1)}.`;
@@ -322,11 +322,10 @@ describe("the read a wake names (review fixes)", () => {
   });
 
   it("more threads than one read takes get one command per that many; a pooled entry's names the carrying wake's bot", () => {
-    assert.equal(READ_MAX_THREADS, MAX_THREADS);
     const pooled = Array.from({ length: 60 }, (_, i) => ({ threadId: `th_${i}`, status: "completed", result: { lastMessageOmitted: { chars: 10, at: null } } }));
     const left = leftOutMessages({ bot: "CoreBot", pooled });
     const commands = left.command.split(", then ");
-    assert.deepEqual(commands.map((c) => c.split("--thread").length - 1), [50, 10]);
+    assert.deepEqual(commands.map((c) => c.split("--thread").length - 1), [MAX_THREADS, 60 - MAX_THREADS]);
     const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", result: resultFor("Done."), pooled: pooled.slice(0, 1) }).payload;
     assert.match(wake.pooled[0].readNote, /run: grokbot-dispatcher read --bot CoreBot --thread th_0$/);
   });
@@ -335,5 +334,52 @@ describe("the read a wake names (review fixes)", () => {
     const r = { ...resultFor("x"), lastMessage: undefined, lastMessageOmitted: { chars: 90_000, at: T_DONE } };
     const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", result: r, foldedEnds: [{ status: "completed", runId: RUN, at: T_DONE }] }).payload;
     assert.equal(wake.readReason, READ_REASONS.omitted);
+  });
+});
+
+describe("round 3 review fixes", () => {
+  it("a wake over 1 MiB on any connector leaves out whole messages until it fits, its own put back first", () => {
+    const pooled = Array.from({ length: 6 }, (_, i) => ({ threadId: `th_${i + 2}`, status: "completed", at: T_DONE, result: resultFor(report(200_000)) }));
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, result: resultFor(report(200_000)), pooled }).payload;
+    assert.ok(Buffer.byteLength(JSON.stringify(wake)) <= WAKE_MAX_BYTES);
+    assert.equal(wake.result.lastMessage.text.length, 200_000, "its own whole");
+    const left = wake.pooled.filter((m) => m.result.lastMessageOmitted);
+    assert.ok(left.length >= 2 && left.length < 6, String(left.length));
+    assert.ok(wake.pooled.every((m) => m.result.lastMessageOmitted || m.result.lastMessage.text.length === 200_000), "never one cut");
+  });
+
+  it("a left-out message with another reason to read names that reason and its threads in the one command", () => {
+    const pooled = [
+      { threadId: "th_2", status: "completed", at: T_DONE, result: { reason: "completed", lastMessageOmitted: { chars: 90_000, at: T_DONE } } },
+      { threadId: "th_3", status: "completed", at: T_DONE, result: { reason: "completed", partial: true } },
+    ];
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, result: resultFor("Done."), pooled }).payload;
+    assert.equal(wake.readNote, "Message left out (too big to send whole): pooled[0].result.lastMessage (90,000 characters, thread th_2). Read before acting (readReason: pooled-end-incomplete): run: grokbot-dispatcher read --bot CoreBot --thread th_2 --thread th_3");
+  });
+
+  it("a carried group member whose message was left out needs a read, compaction or not", () => {
+    const member = { threadId: "th_2", state: "carried", status: "completed", result: { reason: "completed", compaction: true, lastMessageOmitted: { at: T_DONE } } };
+    const wake = toWake({ status: "completed", reason: "completed", result: resultFor("Done."), group: { name: "g", complete: true, members: [member] } }).payload;
+    assert.equal(wake.readReason, READ_REASONS.group);
+  });
+
+  it("over OpenBot's limit even without messages, a small block goes and other threads' messages are left out, not their wakes", () => {
+    const pooled = Array.from({ length: 3 }, (_, i) => ({ threadId: `th_${i + 2}`, status: "completed", at: T_DONE, result: resultFor(report(25_000)) }));
+    const wake = toWake({ bot: "CoreBot", threadId: "th_1", status: "completed", reason: "completed", at: T_DONE, result: resultFor("Done."), pooled, usage: { detail: "u".repeat(66_000) } });
+    const d = JSON.parse(buildBody(wake).body.toString("utf8")).data;
+    assert.deepEqual(d.omitted, ["usage"]);
+    assert.ok(d.pooled.every((m) => m.result.reason === "completed" && m.at === T_DONE), "each pooled wake whole but for its message");
+    const left = d.pooled.filter((m) => m.result.lastMessageOmitted);
+    assert.equal(left.length, 1);
+    assert.equal(left[0].readReason, READ_REASONS.omitted, "its own hints say so");
+  });
+
+  it("the session registry keeps a session's newest message whole, an older long one marked cut (a wake leaves it out)", () => {
+    let rec = { threadId: "th_1", backend: "claude", state: "busy", activity: { turn: 1, runStatus: "running", runStartedAt: T_DONE } };
+    rec = applyHookEvent(rec, { id: "e1", event: "turn-ended", at: T_DONE, message: report(40_000) });
+    rec = applyHookEvent(rec, { id: "e2", event: "prompt-submitted", at: T_DONE });
+    rec = applyHookEvent(rec, { id: "e3", event: "turn-ended", at: T_DONE, message: report(50_000) });
+    const [older, newest] = rec.activity.messages;
+    assert.deepEqual([older.truncated, older.chars, newest.text.length, newest.truncated], [true, 40_000, 50_000, undefined]);
   });
 });
