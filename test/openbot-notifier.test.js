@@ -381,7 +381,7 @@ describe("openbot size limit (64 KiB)", () => {
   it("a wake with something left out always tells the bot to read, even when its hints said it need not", () => {
     const wake = wakeOf({ readNeeded: false, result: { text: big(70_000) } });
     assert.equal(wake.payload.readNeeded, wakeOf({}).payload.readNeeded);
-    for (const extra of [{ result: { text: big(70_000) } }, { pooled: [{ x: big(70_000) }] }, { group: { members: [{ threadId: "th_2", result: { text: big(70_000) } }] } }, { foldedEnds: [{ x: big(70_000) }] }]) {
+    for (const extra of [{ jobs: [{ x: big(70_000) }] }, { pooled: [{ x: big(70_000) }] }, { group: { members: [{ threadId: "th_2", result: { text: big(70_000) } }] } }, { foldedEnds: [{ x: big(70_000) }] }]) {
       const built = buildBody(wakeOf(extra));
       const data = sentData(built);
       assert.equal(built.omitted.length, 1, JSON.stringify(Object.keys(extra)));
@@ -408,9 +408,9 @@ describe("openbot size limit (64 KiB)", () => {
     assert.notEqual(deliveryIdFor(wakeOf({ group: { name: "g", members: [member("working")] } })), deliveryIdFor(wakeOf({ group: { name: "g", members: [member("carried")] } })));
   });
 
-  it("only what is needed is left out: a big result alone goes, the small blocks stay", () => {
-    const built = buildBody(wakeOf({ result: { text: big(70_000) }, jobs: [{ cmd: "sleep" }] }));
-    assert.deepEqual(built.omitted, ["result"]);
+  it("only what is needed is left out: a big block alone goes, the small blocks stay", () => {
+    const built = buildBody(wakeOf({ foldedEnds: [{ status: "failed", x: big(70_000) }], jobs: [{ cmd: "sleep" }] }));
+    assert.deepEqual(built.omitted, ["foldedEnds"]);
     const data = sentData(built);
     assert.deepEqual(data.usage, { left: 80 });
     assert.deepEqual(data.jobs, [{ cmd: "sleep" }]);
@@ -427,14 +427,14 @@ describe("openbot size limit (64 KiB)", () => {
 
   it("what marking a cut adds is counted: a step that only just covers the excess is not taken for enough", () => {
     // Over by 100 bytes; cutting the carried wake saves a little more than that, but not once `omitted` and the read
-    // hints are added, so the result (which does fix it) goes alone and the carried wake is left whole.
+    // hints are added, so the earlier turns' ends (which do fix it) go alone and the carried wake is left whole.
     const pooled = [{ threadId: "th_2", status: "completed", at: AT, result: { text: big(120) } }];
-    const sized = (pad) => wakeOf({ pooled, result: { text: big(3_000) }, extra: big(pad) });
+    const sized = (pad) => wakeOf({ pooled, foldedEnds: [{ status: "failed", x: big(3_000) }], extra: big(pad) });
     const bytesOf = (w) => Buffer.byteLength(JSON.stringify({ type: openbotEventType(1), occurredAt: AT, data: w.payload }));
     const wake = sized(MAX_BODY_BYTES + 100 - bytesOf(sized(0)));
     assert.equal(bytesOf(wake), MAX_BODY_BYTES + 100);
     const built = buildBody(wake);
-    assert.deepEqual(built.omitted, ["result"]);
+    assert.deepEqual(built.omitted, ["foldedEnds"]);
     assert.equal(sentData(built).pooled[0].result.text.length, 120);
   });
 
@@ -477,8 +477,8 @@ describe("openbot size limit (64 KiB)", () => {
   it("a carried block is judged by what cutting it saves, not by its size: carried wakes with small results are left whole", () => {
     // The pooled block is big (its own small blocks) but its results are small, so cutting it would not fix the excess.
     const pooled = Array.from({ length: 4 }, (_, i) => ({ threadId: `th_p${i}`, status: "completed", question: { q: big(2_500) }, result: { text: "small" } }));
-    const built = buildBody(wakeOf({ pooled, result: { text: big(60_000) } }));
-    assert.deepEqual(built.omitted, ["result"]);
+    const built = buildBody(wakeOf({ pooled, foldedEnds: [{ status: "failed", x: big(60_000) }] }));
+    assert.deepEqual(built.omitted, ["foldedEnds"]);
     const data = sentData(built);
     assert.ok(data.pooled.every((e) => e.result?.text === "small" && e.readReason !== READ_REASONS.trimmed));
   });
@@ -551,11 +551,11 @@ describe("openbot size limit (64 KiB)", () => {
     assert.equal(data.group.name, "g");
   });
 
-  it("what is not the problem is left whole: a big result goes alone, small pooled wakes and group members stay", () => {
+  it("what is not the problem is left whole: a big block goes alone, small pooled wakes and group members stay", () => {
     const pooled = [{ threadId: "th_2", status: "failed", result: { text: "small" }, extra: "kept whole" }];
     const group = { name: "g", members: [{ threadId: "th_3", result: { text: "small" } }] };
-    const built = buildBody(wakeOf({ pooled, group, result: { text: big(70_000) } }));
-    assert.deepEqual(built.omitted, ["result"]);
+    const built = buildBody(wakeOf({ pooled, group, foldedEnds: [{ status: "failed", x: big(70_000) }] }));
+    assert.deepEqual(built.omitted, ["foldedEnds"]);
     const data = sentData(built);
     assert.equal(data.pooled[0].extra, "kept whole");
     assert.deepEqual(data.pooled[0].result, { text: "small" });
@@ -568,13 +568,13 @@ describe("openbot size limit (64 KiB)", () => {
     const built = buildBody(wakeOf({ group: { name: "g", members } }));
     assert.deepEqual(built.omitted, ["group"]);
     assert.deepEqual(sentData(built).group.members, [null, "x", 7, { threadId: "th_2", foldedEnds: [], result: {} }, { threadId: "th_3", readNeeded: true, readReason: READ_REASONS.trimmed }], "a cut member says so; the others are left as they were");
-    assert.deepEqual(buildBody(wakeOf({ group: { members: [null, { threadId: "th_2", foldedEnds: [], result: {} }] }, result: { text: big(70_000) } })).omitted, ["result"], "nothing to cut in the group: it is not named");
+    assert.deepEqual(buildBody(wakeOf({ group: { members: [null, { threadId: "th_2", foldedEnds: [], result: {} }] }, foldedEnds: [{ x: big(70_000) }] })).omitted, ["foldedEnds"], "nothing to cut in the group: it is not named");
   });
 
   it("an empty block is not counted as cut: only what is really left out is named", () => {
-    const built = buildBody(wakeOf({ pooled: [], foldedEnds: [], jobs: [], result: { text: big(70_000) } }));
-    assert.deepEqual(built.omitted, ["result"]);
-    assert.deepEqual(sentData(built).omitted, ["result"]);
+    const built = buildBody(wakeOf({ pooled: [], foldedEnds: [], jobs: [], usage: { x: big(70_000) } }));
+    assert.deepEqual(built.omitted, ["usage"]);
+    assert.deepEqual(sentData(built).omitted, ["usage"]);
   });
 
   it("every attempt of a wake sends the same bytes, built once", () => {
