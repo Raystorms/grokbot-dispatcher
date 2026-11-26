@@ -18,7 +18,7 @@ import { fetchWebSocketTicket, orchestrationRpc } from "../lib/backend/t3/ws-rpc
 import { findThreadFromLostLaunch } from "../lib/backend/t3/launch.js";
 import { withPreparedWorktree } from "../lib/worktree/prepared.js";
 import { planBotWorktree } from "../lib/worktree/plan.js";
-import { pathsEqual } from "../lib/worktree/paths.js";
+import { pathsEqual } from "../lib/fs-paths.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { cliEnv, withHome } from "./cli-env.js";

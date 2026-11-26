@@ -9,7 +9,7 @@ import { findMergedPullRequestAtHead } from "../lib/worktree/git-runner.js";
 import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
 import { resolveBusyWorktreePaths, worktreeHolders } from "../lib/backend/t3/worktree-busy.js";
-import { normalizePathNative } from "../lib/worktree/paths.js";
+import { normalizePathNative } from "../lib/fs-paths.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 

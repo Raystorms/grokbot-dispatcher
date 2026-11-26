@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { readJsonSafe, updateJsonFile, withFileLock, writeAtomic, writeJsonAtomic } from "../lib/json-store.js";
+import { fileIdentity, readJsonCached, readJsonSafe, updateJsonFile, withFileLock, writeAtomic, writeJsonAtomic } from "../lib/json-store.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { readTakeovers } from "../lib/state/takeover-store.js";
@@ -237,5 +237,38 @@ describe("readJsonSafe / writeJsonAtomic", () => {
     assert.equal(state.createdAt, createdAt);
     assert.deepEqual(state.threads, { th_1: { status: "done" } });
     assert.deepEqual(state.finalWatch, ["th_1"]);
+  });
+});
+
+describe("readJsonCached", () => {
+  it("keeps the parse until the file is replaced, and never keeps a missing file", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-json-cached-"));
+    const file = path.join(dir, "state.json");
+    const cache = new Map();
+    let reads = 0;
+    const read = (f) => {
+      reads++;
+      return readJsonSafe(f, () => ({ n: 0 }));
+    };
+
+    const missing = readJsonCached(cache, file, read);
+    assert.deepEqual(missing, { id: null, data: { n: 0 } });
+    assert.equal(fileIdentity(file), null);
+    readJsonCached(cache, file, read);
+    assert.equal(reads, 2);
+    assert.equal(cache.size, 0);
+
+    writeJsonAtomic(file, { n: 1 });
+    const first = readJsonCached(cache, file, read);
+    assert.deepEqual(first.data, { n: 1 });
+    assert.equal(first.id, fileIdentity(file));
+    assert.equal(readJsonCached(cache, file, read), first);
+    assert.equal(reads, 3);
+
+    writeJsonAtomic(file, { n: 22 });
+    const second = readJsonCached(cache, file, read);
+    assert.notEqual(second, first);
+    assert.deepEqual(second.data, { n: 22 });
+    assert.equal(reads, 4);
   });
 });

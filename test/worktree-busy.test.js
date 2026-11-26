@@ -9,7 +9,7 @@ import {
   worktreeHoldVerdict,
   worktreeHolders,
 } from "../lib/backend/t3/worktree-busy.js";
-import { normalizePathNative } from "../lib/worktree/paths.js";
+import { normalizePathNative } from "../lib/fs-paths.js";
 import { threadSummary } from "../lib/backend/t3/backend.js";
 import { ARCHIVED_NOTE, DELETED_NOTE, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
