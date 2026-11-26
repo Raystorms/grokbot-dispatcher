@@ -32,7 +32,8 @@ describe("dev servers: by their command line", () => {
     "pnpm --filter web dev",
     "pnpm exec vite",
     "yarn workspace web dev",
-    "yarn dev:web",
+    "npx wrangler -c wrangler.local.toml dev",
+    "vite --outDir build",
     "bun run dev",
     "ng serve",
     "python -m http.server 8000",
@@ -53,6 +54,9 @@ describe("dev servers: by their command line", () => {
     `${WT}\\node_modules\\@cloudflare\\workerd-windows-64\\bin\\workerd.exe serve --binary`,
     "node scripts/build.mjs serve",
     "python serve.py",
+    "node scripts/serve.mjs",
+    `${NODE} ${WT}\\tools\\http-server.js`,
+    "npm run dev:test",
     'bash.exe -c "npm run dev"',
     "",
   ];
@@ -155,7 +159,19 @@ describe("dev servers: a completed wake held only for them", () => {
     const s = await heldTurn(() => [...base(), ...wrangler(busy())]);
     await after(s, 10 * MIN);
     assert.deepEqual(s.posts, []);
-    assert.equal(s.state.jobHolds.a.releasedAt, undefined);
+    assert.ok(!s.logs.some((l) => l.event === "release-background-jobs"));
+  });
+
+  it("a compile the idle server starts between two looks counts all the CPU it used: no release on that look", async () => {
+    let compile = false;
+    const esbuild = () => proc(27, 25, "esbuild.exe", { cmd: "esbuild.exe --service", cwd: `${WT}\\`, createdMs: DONE_MS + 30_000, cpuMs: 40_000 });
+    const s = await heldTurn(() => [...base(), ...wrangler(5000), ...(compile ? [esbuild()] : [])]);
+    compile = true;
+    await after(s, 90_000);
+    assert.deepEqual(s.posts, [], "the new process used 40 s of CPU since the look before");
+    compile = false;
+    await after(s, 3 * MIN);
+    assert.deepEqual(s.posts.map((p) => p.status), ["completed"], "once it is done, the idle server lets the wake go");
   });
 
   it("a test run (busy or idle) is no dev server and keeps holding", async () => {
