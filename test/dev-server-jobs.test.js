@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { isDevServerCmd } from "../lib/worktree/jobs/dev-servers.js";
+import { isDevServerCmd, isLauncherCmd } from "../lib/worktree/jobs/dev-servers.js";
 import { jobHoldRelease } from "../lib/watcher/core/holds-jobs-release.js";
 import { nextHint } from "../lib/wake/hints.js";
 import { isDevServerJob, jobRecord, summarizeJobs } from "../lib/worktree/jobs/index.js";
@@ -74,11 +74,25 @@ describe("dev servers: by their command line", () => {
     "npm run vite",
     "yarn run next start",
     "parcel watch src/index.html",
+    // A flag's value is no sub-command or script; a flag known to take none doesn't hide one.
+    "flask --app run db upgrade",
+    "npx wrangler --env dev deploy",
+    "pnpm --filter dev build",
+    "npm --prefix preview run build",
+    "pnpm -F serve test",
+    "npm -w dev test",
+    "vite --force build",
+    "parcel --no-cache build src/index.html",
     'bash.exe -c "npm run dev"',
     "",
   ];
   for (const cmd of servers) it(`serves: ${cmd}`, () => assert.equal(isDevServerCmd(cmd), true));
   for (const cmd of notServers) it(`does not serve: ${cmd || "(empty)"}`, () => assert.equal(isDevServerCmd(cmd), false));
+
+  it("a package manager or npx only launches what runs; node running a script does not", () => {
+    for (const cmd of ["npm start", "npm run dev:web", `${NODE} "${NPM_BIN}\\npm-cli.js" start`, "npx vitest", "cross-env A=b vite"]) assert.equal(isLauncherCmd(cmd), true, cmd);
+    for (const cmd of ["node server.js", "vite", "bash.exe -c npm start", ""]) assert.equal(isLauncherCmd(cmd), false, cmd);
+  });
 });
 
 describe("dev servers: a job that is one", () => {
@@ -101,6 +115,21 @@ describe("dev servers: a job that is one", () => {
     assert.equal(isDevServerJob([shellRec]), false);
     const { ppid: _, ...old } = esbuild;
     assert.equal(isDevServerJob([shellRec, npm, viteShell, vite, old]), false, "a hold from before `ppid` was kept");
+  });
+
+  it("a script by another name above the server it starts (`npm run dev:web`, `npm start`) is the server's launcher", () => {
+    for (const script of ["run dev:web", "start"]) {
+      const launcher = rec(2, 1, "node.exe", `${NODE} "${NPM_BIN}\\npm-cli.js" ${script}`);
+      assert.equal(launcher.launcher, true);
+      assert.equal(isDevServerJob([shellRec, launcher, viteShell, vite, esbuild]), true, script);
+    }
+    // A launcher beside the server, not above it, is its own work: `vite & npm ci`.
+    const install = rec(7, 1, "node.exe", `${NODE} "${NPM_BIN}\\npm-cli.js" ci`);
+    assert.equal(isDevServerJob([shellRec, npm, viteShell, vite, install]), false);
+    // Nor does a launcher above other work count: `npx vitest`.
+    const npx = rec(2, 1, "node.exe", `${NODE} "${NPM_BIN}\\npx-cli.js" vitest`);
+    const vitest = rec(4, 3, "node.exe", `${NODE} ${WT}\\node_modules\\vitest\\vitest.mjs`);
+    assert.equal(isDevServerJob([shellRec, npx, viteShell, vitest]), false);
   });
 
   it("the wake marks a running dev server and counts them", () => {
@@ -186,7 +215,7 @@ describe("dev servers: a completed wake held only for them", () => {
     assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
     const wake = s.posts[0];
     assert.equal(wake.devServersRunning, 1);
-    assert.match(nextHint(wake), /^completed: review the result; a dev server it started still runs/);
+    assert.match(nextHint(wake), /^completed: review the result; a dev server is still running in the worktree/);
     const job = wake.jobs.find((j) => j.devServer);
     assert.equal(job.running, true);
     assert.match(job.cmd, /wrangler dev --port 8791/);
