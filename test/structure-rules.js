@@ -127,10 +127,11 @@ export const SIZE_NOTE = /Over 400 lines:/;
 /**
  * File sizes against the ratchet. `files` is `[{ rel, src }]`. A file over `maxLines` must have a ceiling in
  * `ceilings` (so a new file can't be over it) and be at exactly that ceiling: a file that grew fails, and one that
- * shrank fails until its ceiling comes down with it, so the baseline only goes down. A file over `maxLines` also needs
- * the size note in its first `noteWithin` lines unless it is in `noNote` (today's files without one).
+ * shrank fails until its ceiling comes down with it, so the baseline only goes down. Every file over `maxLines` also
+ * needs the size note in its first `noteWithin` lines, saying why it is kept whole: there is no list of files excused
+ * from it.
  */
-export function sizeProblems(files, { ceilings, noNote, maxLines = 400, noteWithin = 20 }) {
+export function sizeProblems(files, { ceilings, maxLines = 400, noteWithin = 20 }) {
   const out = [];
   const byRel = new Map(files.map((f) => [f.rel, f]));
   for (const { rel, src } of files) {
@@ -140,18 +141,14 @@ export function sizeProblems(files, { ceilings, noNote, maxLines = 400, noteWith
     if (ceiling == null) out.push(`${rel}: ${n} lines, over ${maxLines}; split it (a new file may not be over ${maxLines} lines)`);
     else if (n > ceiling) out.push(`${rel}: grew to ${n} lines, over its ceiling of ${ceiling}`);
     else if (n < ceiling) out.push(`${rel}: down to ${n} lines; lower its ceiling from ${ceiling} to ${n}`);
-    const hasNote = SIZE_NOTE.test(src.split("\n").slice(0, noteWithin).join("\n"));
-    if (!hasNote && !noNote.includes(rel)) out.push(`${rel}: ${n} lines with no "Over ${maxLines} lines: …" note in its first ${noteWithin} lines`);
-    if (hasNote && noNote.includes(rel)) out.push(`${rel}: has its size note now; take it off the no-note list`);
+    if (!SIZE_NOTE.test(src.split("\n").slice(0, noteWithin).join("\n"))) {
+      out.push(`${rel}: ${n} lines with no "Over ${maxLines} lines: …" note in its first ${noteWithin} lines`);
+    }
   }
   for (const rel of Object.keys(ceilings)) {
     const f = byRel.get(rel);
     if (!f) out.push(`${rel}: has a size ceiling but is gone; take it off the list`);
     else if (lineCount(f.src) <= maxLines) out.push(`${rel}: ${lineCount(f.src)} lines, no longer over ${maxLines}; take its ceiling off the list`);
-  }
-  for (const rel of noNote) {
-    const f = byRel.get(rel);
-    if (!f || lineCount(f.src) <= maxLines) out.push(`${rel}: on the no-note list but not over ${maxLines} lines; take it off`);
   }
   return out;
 }

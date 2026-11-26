@@ -53,19 +53,22 @@ describe("structure rules: inputs built to break them", () => {
 
   it("flags an oversized file, a grown or shrunk ceiling, and a missing size note", () => {
     const note = "// Over 400 lines: one state machine.\n";
-    assert.deepEqual(sizeProblems([{ rel: "lib/ok.js", src: lines(400) }], { ceilings: {}, noNote: [] }), []);
-    assert.deepEqual(sizeProblems([{ rel: "lib/new.js", src: note + lines(400) }], { ceilings: {}, noNote: [] }), [
+    const big = { "lib/big.js": 500 };
+    assert.deepEqual(sizeProblems([{ rel: "lib/ok.js", src: lines(400) }], { ceilings: {} }), []);
+    assert.deepEqual(sizeProblems([{ rel: "lib/new.js", src: note + lines(400) }], { ceilings: {} }), [
       "lib/new.js: 401 lines, over 400; split it (a new file may not be over 400 lines)",
     ]);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: { "lib/big.js": 500 }, noNote: [] }), [
-      'lib/big.js: 500 lines with no "Over 400 lines: …" note in its first 20 lines',
-    ]);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] }), []);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: note + lines(499) }], { ceilings: { "lib/big.js": 500 }, noNote: [] }), []);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(501) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] })[0], /grew to 501/);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(450) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] })[0], /lower its ceiling from 500 to 450/);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(300) }], { ceilings: { "lib/big.js": 500 }, noNote: [] })[0], /no longer over 400/);
-    assert.match(sizeProblems([{ rel: "lib/big.js", src: note + lines(499) }], { ceilings: { "lib/big.js": 500 }, noNote: ["lib/big.js"] })[0], /take it off the no-note list/);
+    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: note + lines(499) }], { ceilings: big }), []);
+    assert.match(sizeProblems([{ rel: "lib/big.js", src: note + lines(500) }], { ceilings: big })[0], /grew to 501/);
+    assert.match(sizeProblems([{ rel: "lib/big.js", src: note + lines(449) }], { ceilings: big })[0], /lower its ceiling from 500 to 450/);
+    assert.match(sizeProblems([{ rel: "lib/big.js", src: lines(300) }], { ceilings: big })[0], /no longer over 400/);
+    assert.match(sizeProblems([], { ceilings: big })[0], /is gone; take it off the list/);
+    // Strict: a file at its ceiling still needs the note, in its first 20 lines; nothing excuses one without it.
+    const noNote = 'lib/big.js: 500 lines with no "Over 400 lines: …" note in its first 20 lines';
+    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: big }), [noNote]);
+    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(20) + note + lines(479) }], { ceilings: big }), [noNote]);
+    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(19) + note + lines(480) }], { ceilings: big }), []);
+    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: big, noNote: ["lib/big.js"] }), [noNote]);
   });
 
   it("finds long functions of every form, checks a factory's inner ones, and leaves the factory and callbacks alone", () => {

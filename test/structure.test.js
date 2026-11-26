@@ -134,50 +134,34 @@ const CYCLE_EXCEPTIONS = [
 ];
 
 /**
- * Files over 400 lines today, at their length now: each may only get shorter (PR 21 sweeps them). A file not here may
- * not go over 400 lines.
+ * Files over 400 lines, at their length now: each may only get shorter, and each says why it is kept whole in an
+ * "Over 400 lines: …" note in its first 20 lines (no file is excused from the note). A file not here may not go over
+ * 400 lines.
  */
 const FILE_CEILINGS = {
-  "lib/backend/claude/control.js": 439,
+  "lib/backend/claude/control.js": 441,
   "lib/backend/codex/live.js": 570,
   "lib/backend/codex/session-ops.js": 544,
-  "lib/backend/index.js": 405,
-  "lib/backend/t3/backend.js": 475,
+  "lib/backend/index.js": 407,
+  "lib/backend/t3/backend.js": 477,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/launch/check.js": 478,
-  "lib/setup-ui/actions.js": 450,
+  "lib/cli/launch/check.js": 480,
+  "lib/setup-ui/actions.js": 452,
   "lib/setup-ui/page-client.js": 1283,
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 728,
   "lib/watcher/core/delivery.js": 610,
   "lib/watcher/core/finals.js": 433,
-  "lib/watcher/core/groups.js": 562,
+  "lib/watcher/core/groups.js": 564,
   "lib/watcher/core/holds-jobs.js": 456,
-  "lib/watcher/core/index.js": 450,
-  "lib/watcher/core/snapshot.js": 432,
+  "lib/watcher/core/index.js": 452,
+  "lib/watcher/core/snapshot.js": 434,
   "lib/watcher/lane.js": 457,
-  "lib/watcher/merge-watch.js": 511,
-  "lib/watcher/supervisor.js": 475,
-  "lib/worktree/git-runner.js": 613,
-  "lib/worktree/plan.js": 488,
+  "lib/watcher/merge-watch.js": 513,
+  "lib/watcher/supervisor.js": 477,
+  "lib/worktree/git-runner.js": 615,
+  "lib/worktree/plan.js": 490,
 };
-
-/** Of those, the ones without the "Over 400 lines: …" note in their first 20 lines (PR 21 adds it or splits them). */
-const NO_SIZE_NOTE = [
-  "lib/backend/claude/control.js",
-  "lib/backend/index.js",
-  "lib/backend/t3/backend.js",
-  "lib/cli/launch/check.js",
-  "lib/setup-ui/actions.js",
-  "lib/setup-ui/page-client.js",
-  "lib/watcher/core/groups.js",
-  "lib/watcher/core/index.js",
-  "lib/watcher/core/snapshot.js",
-  "lib/watcher/merge-watch.js",
-  "lib/watcher/supervisor.js",
-  "lib/worktree/git-runner.js",
-  "lib/worktree/plan.js",
-];
 
 /** Functions over 150 lines today (`create*` factories aside), at their length now: each may only get shorter. */
 const FUNCTION_CEILINGS = {
@@ -263,7 +247,7 @@ describe("structure: the real tree", () => {
   });
 
   it("keeps files under 400 lines, or at or under their ceiling", () => {
-    assert.deepEqual(sizeProblems(FILES, { ceilings: FILE_CEILINGS, noNote: NO_SIZE_NOTE }), []);
+    assert.deepEqual(sizeProblems(FILES, { ceilings: FILE_CEILINGS }), []);
   });
 
   it("keeps functions under 150 lines, or at or under their ceiling", () => {
