@@ -233,23 +233,24 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.equal(s.sends.length, 1);
   });
 
-  it("a dry run decides the nudge as a real watcher does, and logs it instead of posting it in the thread", async () => {
+  it("a dry run never nudges (only posting the nudge tells whether it lands): it goes the way of a nudge that could not be sent", async () => {
     const script = async (s) => {
       s.env.items = turn(1, { early: true });
       await s.start(running(1, 0));
       await s.show(60, completed(1, 0, 60));
       await s.show(106);
     };
-    const real = setup();
+    const failed = setup({ sendFails: true });
     const dry = setup({ dryRun: true });
-    await script(real);
+    await script(failed);
     await script(dry);
     assert.deepEqual([dry.sends, dry.sentIds, dry.posts], [[], [], []], "nothing in the thread, nor in the bot's sent log");
-    assert.deepEqual(dry.logs.filter((l) => l.event === "nudge-dry-run").map((l) => [l.threadId, l.runId]), [[THREAD_ID, run(1)]]);
-    // The whole state, read directly on purpose: the claim is that every store (the record, the nudge, the folds) ends
-    // the same, which no one reader shows.
-    assert.equal(real.state.threads[THREAD_ID].outcome, "nudged");
-    assert.deepEqual(dry.state, real.state);
+    assert.deepEqual(failed.posts.map((p) => p.earlyEnd), [true]);
+    assert.deepEqual(dry.logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload.earlyEnd), [true]);
+    // The whole state, read directly on purpose: the claim is that every store ends the same (but for `dry-run`), which
+    // no one reader shows.
+    const told = (state) => JSON.parse(JSON.stringify(state).replaceAll('"outcome":"notified"', '"outcome":"dry-run"'));
+    assert.deepEqual(dry.state, told(failed.state));
   });
 
   it("ending early again after the nudge wakes the bot, saying so", async () => {
