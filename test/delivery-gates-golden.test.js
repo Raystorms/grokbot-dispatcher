@@ -12,6 +12,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createDelivery } from "../lib/watcher/core/delivery.js";
 import { GATES } from "../lib/watcher/core/gates/index.js";
+import { dryRunLogged } from "../lib/watcher/core/send.js";
 
 const T = "2026-11-20T12:00:00.000Z";
 const NOW_MS = Date.parse("2026-11-20T12:05:00.000Z");
@@ -341,6 +342,24 @@ describe("delivery checks (golden): a dry run runs every check a real one does",
       // The record left is the one before or made meanwhile, never this wake's.
       assert.deepEqual(shown(await run({ ...input, dryRun: true })), { ...asDry(real), record: real.record });
     }
+  });
+
+  it("logs no turn text, account details or PR URLs: not its own, nor those of the ends it carries", () => {
+    const text = { result: { lastMessage: { text: "SECRET-TEXT" } }, question: { text: "SECRET-TEXT" }, approval: { detail: "SECRET-TEXT" }, pr: { url: "https://github.com/o/r/pull/1" } };
+    const wake = {
+      bot: "CoreBot",
+      threadId: "th_1",
+      status: "completed",
+      title: "T",
+      ...text,
+      usage: { accounts: [{ email: "alex@example.com", displayName: "Alex" }] },
+      foldedEnds: [{ status: "completed", runId: "run_0", lastMessage: { text: "SECRET-TEXT" } }],
+      pooled: [{ threadId: "th_2", status: "question-pending", ...text }],
+      group: { name: "g", members: [{ threadId: "th_3", state: "carried", ...text, foldedEnds: [{ runId: "run_9", lastMessage: { text: "SECRET-TEXT" } }] }] },
+    };
+    const logged = JSON.stringify(dryRunLogged(wake));
+    for (const leak of ["SECRET-TEXT", "alex@example.com", "Alex", "github.com"]) assert.ok(!logged.includes(leak), leak);
+    assert.deepEqual(JSON.parse(logged).pooled.map((p) => [p.threadId, p.status]), [["th_2", "question-pending"]], "what it carries is still listed");
   });
 
   it("logs the wake it would send, and records it as sent", async () => {
