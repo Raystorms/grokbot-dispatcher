@@ -119,12 +119,6 @@ const LAYER_EXCEPTIONS = {
   "lib/state/notify-config.js -> lib/notifiers/grokbot.js": "validates against the connector; none planned",
   "lib/state/notify-config.js -> lib/notifiers/http.js": "validates the webhook URL; none planned",
   "lib/state/notify-config.js -> lib/notifiers/index.js": "validates against the connector; none planned",
-  // Generic path comparison (normalizePathNative, pathsEqual) moves to a leaf lib/fs-paths.js.
-  "lib/state/session-registry.js -> lib/worktree/paths.js": "path helpers; PR 19",
-  "lib/state/thread-store-migrate.js -> lib/worktree/paths.js": "path helpers; PR 19",
-  "lib/state/thread-store.js -> lib/worktree/paths.js": "path helpers; PR 19",
-  "lib/state/worktree-claims.js -> lib/worktree/paths.js": "path helpers; PR 19",
-  "lib/state/worktree-options.js -> lib/worktree/paths.js": "path helpers; PR 19",
   // The pause policy and pick config read their defaults and settings from the stores. None planned.
   "lib/usage/pause/policy.js -> lib/state/notify-state-store.js": "reads the pause state; none planned",
   "lib/usage/pause/policy.js -> lib/state/settings.js": "reads pause defaults; none planned",
@@ -155,7 +149,7 @@ const FILE_CEILINGS = {
   "lib/setup-ui/page-client.js": 1283,
   "lib/setup-ui/server.js": 482,
   "lib/state/thread-store-migrate.js": 511,
-  "lib/state/thread-store.js": 745,
+  "lib/state/thread-store.js": 728,
   "lib/watcher/core/delivery.js": 610,
   "lib/watcher/core/finals.js": 433,
   "lib/watcher/core/groups.js": 562,

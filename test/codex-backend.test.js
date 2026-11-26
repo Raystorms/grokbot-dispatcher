@@ -18,7 +18,7 @@ import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
 import { buildCodexReadView } from "../lib/backend/codex/read.js";
 import { resolveThreadId, threadIdOf } from "../lib/backend/codex/ids.js";
 import { codexBackend, codexBusyWorktrees } from "../lib/backend/codex/backend.js";
-import { normalizePathNative } from "../lib/worktree/paths.js";
+import { normalizePathNative } from "../lib/fs-paths.js";
 import { openWorker } from "../lib/backend/index.js";
 import { buildUsageBlock } from "../lib/wake/usage.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";

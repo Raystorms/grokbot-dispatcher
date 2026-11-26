@@ -11,7 +11,7 @@ import {
   executeLocalBranchPlan,
 } from "../lib/worktree/local-branch.js";
 import { assertNoActiveTurnOnProject } from "../lib/backend/t3/worktree-busy.js";
-import { normalizePathNative } from "../lib/worktree/paths.js";
+import { normalizePathNative } from "../lib/fs-paths.js";
 
 function mockGit(responses) {
   const calls = [];
