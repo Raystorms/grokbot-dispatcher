@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { isDevServerCmd } from "../lib/worktree/jobs/dev-servers.js";
+import { jobHoldRelease } from "../lib/watcher/core/holds-jobs-release.js";
+import { nextHint } from "../lib/wake/hints.js";
 import { isDevServerJob, jobRecord, summarizeJobs } from "../lib/worktree/jobs/index.js";
 import { MIN, DONE_MS, at, WT, flush, proc, processTable, shell, setup } from "./job-hold-helpers.js";
 
@@ -39,6 +41,15 @@ describe("dev servers: by their command line", () => {
     "python -m http.server 8000",
     "C:\\Python312\\python.exe manage.py runserver",
     "python -m flask run",
+    "flask --debug run",
+    "npx wrangler --local dev",
+    "pnpm -w dev",
+    "npx -p wrangler wrangler dev --port 8791",
+    `${NODE} -r dotenv/config ${WT}\\node_modules\\vite\\bin\\vite.js`,
+    `${NODE} ${WT}\\node_modules\\@docusaurus\\core\\bin\\docusaurus.mjs start`,
+    '"C:\\Users\\me\\scoop\\shims\\hugo.exe" server',
+    "ruby C:/Ruby/bin/jekyll serve",
+    "cross-env NODE_ENV=development vite",
   ];
   const notServers = [
     "vite build",
@@ -57,6 +68,12 @@ describe("dev servers: by their command line", () => {
     "node scripts/serve.mjs",
     `${NODE} ${WT}\\tools\\http-server.js`,
     "npm run dev:test",
+    "node serve.mjs",
+    "node vite.js",
+    `${NODE} ${WT}\\node_modules\\@docusaurus\\core\\lib\\commands\\serve.js`,
+    "npm run vite",
+    "yarn run next start",
+    "parcel watch src/index.html",
     'bash.exe -c "npm run dev"',
     "",
   ];
@@ -135,6 +152,32 @@ const after = async (s, ms) => {
   await flush();
 };
 
+describe("dev servers: when a hold lets go (jobHoldRelease)", () => {
+  const iso = (ms) => new Date(DONE_MS + ms).toISOString();
+  const server = { pid: 2, ppid: 1, rootPid: 2, name: "node.exe", devServer: true, startedAt: iso(-10 * MIN), cpuMs: 5_100, prevCpuMs: 5_000, prevSampledAt: iso(MIN), sampledAt: iso(2 * MIN) };
+  const hold = (procs) => ({ since: iso(0), sampledAt: iso(2 * MIN), procs });
+
+  it("idle dev servers over a long enough look go; a short look or an unsampled hold waits", () => {
+    assert.equal(jobHoldRelease(hold([server])), "dev-servers-idle");
+    assert.equal(jobHoldRelease(hold([{ ...server, prevSampledAt: iso(2 * MIN - 10_000) }])), null, "a 10 s look");
+    const { prevCpuMs: _c, prevSampledAt: _s, ...first } = server;
+    assert.equal(jobHoldRelease(hold([first])), null, "one look only");
+  });
+
+  it("a child that used its CPU and exited between the two looks holds that look; the next one lets go", () => {
+    const compile = { pid: 3, ppid: 2, rootPid: 2, name: "esbuild.exe", startedAt: iso(70_000), cpuMs: 40_000, sampledAt: iso(MIN + 10_000), endedAt: iso(MIN + 50_000) };
+    assert.equal(jobHoldRelease(hold([server, compile])), null);
+    const later = { ...server, prevCpuMs: 5_100, cpuMs: 5_200, prevSampledAt: iso(2 * MIN), sampledAt: iso(3 * MIN) };
+    assert.equal(jobHoldRelease({ ...hold([later, compile]), sampledAt: iso(3 * MIN) }), "dev-servers-idle");
+  });
+
+  it("every process gone: exited once a look came after the last exit", () => {
+    const gone = { ...server, endedAt: iso(2 * MIN + 5_000) };
+    assert.equal(jobHoldRelease(hold([gone])), "resample");
+    assert.equal(jobHoldRelease({ ...hold([gone]), sampledAt: iso(3 * MIN) }), "exited");
+  });
+});
+
 describe("dev servers: a completed wake held only for them", () => {
   it("an idle dev server lets the completed wake go once a look sees it idle, and the wake says it still runs", async () => {
     const idle = growing(500);
@@ -143,6 +186,7 @@ describe("dev servers: a completed wake held only for them", () => {
     assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
     const wake = s.posts[0];
     assert.equal(wake.devServersRunning, 1);
+    assert.match(nextHint(wake), /^completed: review the result; a dev server it started still runs/);
     const job = wake.jobs.find((j) => j.devServer);
     assert.equal(job.running, true);
     assert.match(job.cmd, /wrangler dev --port 8791/);
@@ -194,7 +238,9 @@ describe("dev servers: a completed wake held only for them", () => {
     s.exits.at(-1).onEvent({ pid: 33, exitCode: 0, endedAt: new Date(s.clock.now).toISOString() });
     await flush();
     assert.deepEqual(s.posts, [], "not before a scan after the exit");
-    await after(s, 2 * MIN);
+    await after(s, MIN);
+    assert.deepEqual(s.posts, [], "nor on the look the test run exited in: its CPU went with it");
+    await after(s, MIN);
     assert.deepEqual(s.posts.map((p) => p.status), ["completed"]);
     const wake = s.posts[0];
     assert.equal(wake.jobs.find((j) => j.pid === 33).exitCode, 0);
