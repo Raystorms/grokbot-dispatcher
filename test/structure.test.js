@@ -156,7 +156,7 @@ const FILE_CEILINGS = {
   "lib/setup-ui/server.js": 482,
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 745,
-  "lib/watcher/core/delivery.js": 653,
+  "lib/watcher/core/delivery.js": 610,
   "lib/watcher/core/finals.js": 433,
   "lib/watcher/core/groups.js": 562,
   "lib/watcher/core/holds-jobs.js": 456,
@@ -178,7 +178,6 @@ const NO_SIZE_NOTE = [
   "lib/setup-ui/actions.js",
   "lib/setup-ui/page-client.js",
   "lib/setup-ui/server.js",
-  "lib/watcher/core/delivery.js",
   "lib/watcher/core/groups.js",
   "lib/watcher/core/index.js",
   "lib/watcher/core/snapshot.js",
@@ -195,7 +194,6 @@ const FUNCTION_CEILINGS = {
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
-  "lib/watcher/core/delivery.js#deliver": 455, // PR 13
   "lib/watcher/core/evaluate.js#evaluate": 159,
   "lib/watcher/runtime.js#runWatcher": 308,
   "lib/worktree/prepare.js#runWorktreeCommand": 283, // PR 15
@@ -221,11 +219,15 @@ const CTX_EDGES = {
   "lib/watcher/core/index.js": ["cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/keep-open.js": ["evaluate", "stepIn"],
   "lib/watcher/core/limit-arms.js": ["evaluate", "stepIn"],
+  // Merges folded into a wake (a wake group's own wake carries its members').
+  "lib/watcher/core/merge-fold.js": ["groups"],
   "lib/watcher/core/notices.js": ["limits"],
   "lib/watcher/core/planning.js": [],
   "lib/watcher/core/resends.js": ["afterFlight", "cap", "delivery", "limits", "stepIn", "woken"],
   "lib/watcher/core/retire.js": ["finals", "groups", "keepOpen", "snapshot", "woken"],
   "lib/watcher/core/runs.js": [],
+  // The send itself: a POST, or a dry run's log line (reaches no part).
+  "lib/watcher/core/send.js": [],
   "lib/watcher/core/settle.js": ["delivery", "finals", "folds", "tasks"],
   "lib/watcher/core/snapshot.js": ["delivery", "evaluate", "finals", "folds", "limits", "pauses", "settle", "tasks"],
   "lib/watcher/core/stale.js": [],

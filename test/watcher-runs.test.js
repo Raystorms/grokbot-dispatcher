@@ -384,4 +384,17 @@ describe("watcher: re-sending unread wakes", () => {
     const dry = logs.filter((l) => l.event === "notify-dry-run");
     assert.deepEqual(dry.map((l) => l.payload.resend), [undefined, 1]);
   });
+
+  it("a dry run makes a real re-send's checks: a wake the bot read since, or a thread that moved on, gets none", async () => {
+    for (const change of ["read", "moved-on"]) {
+      const { core, logs, env, clock, tick } = setup({ dryRun: true });
+      core.applyHttpSnapshot({ snapshotSequence: 1, threads: [shell()] });
+      await core.evaluate();
+      if (change === "read") env.readAt = new Date(clock.now + 1).toISOString();
+      else core.applyHttpSnapshot({ snapshotSequence: 2, threads: [shell({ status: "running", latestRunId: "r7", activeRunId: "r7" })] });
+      await tick(RESEND_FIRST_MS * 4);
+      await core.evaluate();
+      assert.deepEqual(logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload.resend), [undefined], change);
+    }
+  });
 });

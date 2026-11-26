@@ -54,7 +54,7 @@ const turn = (n, { early = false, id = THREAD_ID } = {}) => [
  * Core with fakes on a fake clock (the `act` policy unless `wake` says otherwise). `items`: the turn items the result
  * read sees; `sends`: what the core sent into threads (nudges); `mergeWake`: a stand-in for merge-watch's bridge.
  */
-function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, stallMs } = {}) {
+function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, stallMs, dryRun = false } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -88,6 +88,7 @@ function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, st
       return true;
     },
     ...(mergeWake ? { mergeWake } : {}),
+    dryRun,
   });
   let seq = 1;
   const show = async (sec, ...threads) => {
@@ -230,6 +231,26 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     );
     assert.equal(withHints(w).readNeeded, false, "the nudged end has nothing of its own to read");
     assert.equal(s.sends.length, 1);
+  });
+
+  it("a dry run never nudges (only posting the nudge tells whether it lands): it goes the way of a nudge that could not be sent", async () => {
+    const script = async (s) => {
+      s.env.items = turn(1, { early: true });
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+    };
+    const failed = setup({ sendFails: true });
+    const dry = setup({ dryRun: true });
+    await script(failed);
+    await script(dry);
+    assert.deepEqual([dry.sends, dry.sentIds, dry.posts], [[], [], []], "nothing in the thread, nor in the bot's sent log");
+    assert.deepEqual(failed.posts.map((p) => p.earlyEnd), [true]);
+    assert.deepEqual(dry.logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload.earlyEnd), [true]);
+    // The whole state, read directly on purpose: the claim is that every store ends the same (but for `dry-run`), which
+    // no one reader shows.
+    const told = (state) => JSON.parse(JSON.stringify(state).replaceAll('"outcome":"notified"', '"outcome":"dry-run"'));
+    assert.deepEqual(dry.state, told(failed.state));
   });
 
   it("ending early again after the nudge wakes the bot, saying so", async () => {
