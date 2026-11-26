@@ -193,7 +193,6 @@ const NO_SIZE_NOTE = [
 const FUNCTION_CEILINGS = {
   "lib/backend/claude/remote-control.js#disconnectRemoteControl": 180,
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
-  "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
   "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
