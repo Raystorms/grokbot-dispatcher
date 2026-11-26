@@ -22,7 +22,7 @@ import { fakeGh, makeRepos, prFields, quick } from "./repo-helpers.js";
 import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { runMerge } from "../lib/repo/merge.js";
-import { claimCliMerge, readDeliveredMerges, readPendingMerges } from "../lib/repo/merge-queue.js";
+import { claimCliMerge, readDeliveredMerges, readPendingMerges } from "../lib/repo/merge-store.js";
 import { pendingMergesPath } from "../lib/paths.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";

@@ -151,7 +151,6 @@ const FILE_CEILINGS = {
   "lib/backend/t3/backend.js": 475,
   "lib/backend/t3/renew.js": 513,
   "lib/cli/launch/check.js": 478,
-  "lib/repo/merge-queue.js": 1253,
   "lib/setup-ui/actions.js": 450,
   "lib/setup-ui/page-client.js": 1283,
   "lib/setup-ui/server.js": 482,
@@ -164,7 +163,7 @@ const FILE_CEILINGS = {
   "lib/watcher/core/index.js": 450,
   "lib/watcher/core/snapshot.js": 432,
   "lib/watcher/lane.js": 457,
-  "lib/watcher/merge-watch.js": 524,
+  "lib/watcher/merge-watch.js": 511,
   "lib/watcher/supervisor.js": 475,
   "lib/worktree/git-runner.js": 613,
   "lib/worktree/plan.js": 488,
@@ -195,7 +194,6 @@ const FUNCTION_CEILINGS = {
   "lib/backend/codex/ws-socket.js#openSocketWebSocket": 164,
   "lib/cli/commands/notify.js#runNotifyCommand": 186, // PR 17
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
-  "lib/repo/merge-queue.js#advanceMerge": 193, // PR 18
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
   "lib/watcher/core/delivery.js#deliver": 455, // PR 13
@@ -252,7 +250,7 @@ const PARTS = CORE.flatMap((f) => partsAssigned(f.src));
 describe("structure: the real tree", () => {
   it("scans what it guards (the scanners see known imports, functions and parts)", () => {
     assert.ok(EDGES.some((e) => e.from === "lib/cli/commands/index.js" && e.to === "lib/cli/commands/read.js"), "a dynamic import");
-    assert.ok(EDGES.some((e) => e.from === "lib/repo/merge.js" && e.to === "lib/repo/merge-queue.js"), "a static import");
+    assert.ok(EDGES.some((e) => e.from === "lib/repo/merge.js" && e.to === "lib/repo/merge-store.js"), "a static import");
     assert.ok(functionsIn(FILES.find((f) => f.rel === "lib/watcher/core/delivery.js").src).some((f) => f.name === "deliver"), "an inner function");
     for (const part of ["delivery", "evaluate", "afterFlight", "snapshot", "pauses"]) assert.ok(PARTS.includes(part), part);
   });
