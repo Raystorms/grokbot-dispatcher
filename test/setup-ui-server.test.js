@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createSetupServer, AFTER_SAVE_MS, IDLE_MS, LINK_MS, MAX_BAD_REQUESTS, TEST_RATE_MS } from "../lib/setup-ui/server.js";
+import { createSetupServer, AFTER_SAVE_MS, IDLE_MS, LINK_MS, TEST_RATE_MS } from "../lib/setup-ui/server.js";
+import { MAX_BAD_REQUESTS } from "../lib/setup-ui/http-guard.js";
 import { createSetupActions, pageBotId, SEND_TEST_TIMEOUT_MS } from "../lib/setup-ui/actions.js";
 import { readBots, validateBotName } from "../lib/state/bots.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
