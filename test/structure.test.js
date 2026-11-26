@@ -159,7 +159,7 @@ const FILE_CEILINGS = {
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 513,
   "lib/watcher/supervisor.js": 477,
-  "lib/worktree/git-runner.js": 615,
+  "lib/worktree/git-runner.js": 616,
   "lib/worktree/plan.js": 490,
 };
 

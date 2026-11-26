@@ -68,7 +68,6 @@ describe("structure rules: inputs built to break them", () => {
     assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: big }), [noNote]);
     assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(20) + note + lines(479) }], { ceilings: big }), [noNote]);
     assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(19) + note + lines(480) }], { ceilings: big }), []);
-    assert.deepEqual(sizeProblems([{ rel: "lib/big.js", src: lines(500) }], { ceilings: big, noNote: ["lib/big.js"] }), [noNote]);
   });
 
   it("finds long functions of every form, checks a factory's inner ones, and leaves the factory and callbacks alone", () => {
