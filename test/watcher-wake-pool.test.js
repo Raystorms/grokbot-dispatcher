@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { withHints } from "../lib/wake/hints.js";
+import { dryRunLogged } from "../lib/watcher/core/send.js";
 import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 
 const SEC = 1000;
@@ -519,13 +520,17 @@ describe("wake pool", () => {
     await script(dry);
     assert.ok(real.posts.length >= 2, "the script sends wakes");
     assert.deepEqual(dry.posts, []);
-    // Every record, hold, fold, ledger entry and count left the same; a wake told is `dry-run`, not `notified`.
+    // Every record, hold, fold, ledger entry and count left the same; a wake told is `dry-run`, not `notified`. The
+    // whole state is read directly on purpose: the claim is that every store ends the same, which no one reader shows.
     const told = (state) => JSON.parse(JSON.stringify(state).replaceAll('"outcome":"notified"', '"outcome":"dry-run"'));
     assert.deepEqual(dry.state, told(real.state));
     assert.equal(dry.core.stats.notified, real.core.stats.notified);
-    // Each wake logged is the one POSTed, without its result block (watch.log holds no turn text).
+    // Each wake logged is the one POSTed, its hints those of the real wake, less the thread's text (watch.log holds none).
     const logged = dry.logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload);
-    assert.deepEqual(logged, real.posts.map(({ result: _r, ...p }) => withHints(p)));
+    assert.deepEqual(logged, real.posts.map(dryRunLogged));
+    assert.deepEqual(logged.map((p) => p.readNeeded), real.posts.map((p) => withHints(p).readNeeded));
+    assert.ok(JSON.stringify(real.posts).includes("Done with th_a."), "the real wakes carry the turn text");
+    assert.ok(!JSON.stringify(dry.logs).includes("Done with"), "the dry run's log does not");
     // The same lines, but for the send's own.
     const lines = (logs, own) => logs.filter((l) => l.event !== own).map((l) => l.event);
     assert.deepEqual(lines(dry.logs, "notify-dry-run"), lines(real.logs, "notified"));

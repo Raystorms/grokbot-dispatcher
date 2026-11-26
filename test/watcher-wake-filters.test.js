@@ -246,6 +246,8 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     await script(dry);
     assert.deepEqual([dry.sends, dry.sentIds, dry.posts], [[], [], []], "nothing in the thread, nor in the bot's sent log");
     assert.deepEqual(dry.logs.filter((l) => l.event === "nudge-dry-run").map((l) => [l.threadId, l.runId]), [[THREAD_ID, run(1)]]);
+    // The whole state, read directly on purpose: the claim is that every store (the record, the nudge, the folds) ends
+    // the same, which no one reader shows.
     assert.equal(real.state.threads[THREAD_ID].outcome, "nudged");
     assert.deepEqual(dry.state, real.state);
   });
