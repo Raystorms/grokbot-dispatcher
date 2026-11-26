@@ -11,6 +11,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createDelivery } from "../lib/watcher/core/delivery.js";
+import { GATES } from "../lib/watcher/core/gates/index.js";
 
 const T = "2026-11-20T12:00:00.000Z";
 const NOW_MS = Date.parse("2026-11-20T12:05:00.000Z");
@@ -25,10 +26,10 @@ const item = (o = {}) => ({ bot: "CoreBot", threadId: "th_1", key: "completed:ru
 /**
  * Runs one delivery. `off`: the stubbed checks turned off. `live`: the thread now. `rec`: the thread's record before.
  * `during`: run while usage is read (between the first checks and the last ones before the POST).
- * `times`: delivered that many times in a row by the same delivery. Returns what it did: the log lines, the record left,
- * and the other effects in order.
+ * `times`: delivered that many times in a row by the same delivery. `dryRun`: a dry run's delivery. `gates`: the delivery
+ * gates walked, when not the real ones. Returns what it did: the log lines, the record left, and the other effects in order.
  */
-async function run({ it: wake, live, off = [], rec, policy = {}, during, takeoverOn = true, earlier = "drop", botHas = "waiting", behind = "run_2|completed", times = 1 }) {
+async function run({ it: wake, live, off = [], rec, policy = {}, during, takeoverOn = true, earlier = "drop", botHas = "waiting", behind = "run_2|completed", times = 1, dryRun = false, gates }) {
   const no = new Set(off);
   const logs = [];
   const effects = [];
@@ -64,7 +65,8 @@ async function run({ it: wake, live, off = [], rec, policy = {}, during, takeove
     persistNow: () => {},
     schedulePersist: () => {},
     takeoverOn,
-    dryRun: false,
+    dryRun,
+    ...(gates ? { gates } : {}),
     limits: { withLimitResume: (_t, _k, p) => p, limitChangeHolds: () => false },
     stepIn: { handbackGenOf: () => gen.n, checking: () => !no.has("checking") },
     notices: { stillCurrent: () => no.has("overdue"), foldFor: () => null },
@@ -132,65 +134,67 @@ const BEFORE_TAKEOVER = [...BEFORE_PAUSE, "pause-pending", "jobs-ended"];
 const BEFORE_JOBS = [...BEFORE_TAKEOVER, "taken-over", "snoozed", "checking", "bot-has"];
 const ALL = [...BEFORE_JOBS, "jobs-held", "earlier-run-jobs"];
 
+const overdue = item({ overdue: true });
+/** A completed wake through every check, one row a check that stops it (the last row: none does, it is sent). */
+const rows = [
+  ["an overdue notice no longer current", { it: overdue, live: idle({ settledAt: T }) }, { logs: [{ event: "skip-moved-on", status: "completed", overdue: true }], record: null, effects: [] }],
+  [
+    "the thread stopped by its bot after it",
+    { it: item(), live: idle({ settledAt: T }), off: ["overdue"] },
+    { logs: [{ event: "skip-stale-thread", status: "completed", reason: "stopped-after" }], record: { outcome: "dropped-stale", reason: "stopped-after", payload: true }, effects: [] },
+  ],
+  ["the thread settled", { it: item(), live: idle({ settledAt: T }), off: BEFORE_SETTLED }, { logs: [{ event: "skip-settled", status: "completed" }], record: null, effects: ["noteSettle"] }],
+  [
+    "sent once already",
+    { it: item(), live: idle(), off: BEFORE_SETTLED },
+    { logs: [{ event: "duplicate-wake-blocked", status: "completed", key: "completed:run_1" }], record: { outcome: "duplicate", sentAt: LATER, payload: true }, effects: [] },
+  ],
+  [
+    "behind a wake the bot already has",
+    { it: item(), live: idle(), off: [...BEFORE_SETTLED, "duplicate"] },
+    { logs: [{ event: "skip-stale", status: "completed", key: "completed:run_1", behind: "run_2|completed" }], record: { outcome: "superseded" }, effects: [] },
+  ],
+  ["held for pending work, still holding", { it: item(), live: idle(), off: BEFORE_PENDING }, { logs: [{ event: "hold-pending-work", status: "completed" }], record: null, effects: [] }],
+  [
+    "held for pending work, the thread moved on",
+    { it: item(), live: idle({ status: "queued", latestRunId: "run_2", latestRunStartedAt: null }), off: BEFORE_PENDING },
+    { logs: [{ event: "hold-pending-work", status: "completed", dropped: true }], record: { outcome: "delegated-pending" }, effects: ["folds.add:completed:run_1"] },
+  ],
+  [
+    "a follow-up queued behind it",
+    { it: item(), live: idle({ status: "queued", latestRunId: "run_2", latestRunStartedAt: null }), off: [...BEFORE_PENDING, "pending-work"] },
+    { logs: [{ event: "hold-queued", status: "completed", until: "2026-11-20T12:10:00.000Z" }], record: null, effects: ["scheduleAt:2026-11-20T12:10:00.000Z"] },
+  ],
+  [
+    "the thread moved on",
+    { it: item(), live: idle({ status: "running", latestRunId: "run_2", activeRunId: "run_2" }), off: [...BEFORE_PENDING, "pending-work", "queued"] },
+    { logs: [{ event: "skip-moved-on", status: "completed", now: "running" }], record: null, effects: ["folds.add:completed:run_1"] },
+  ],
+  ["a turn the low-usage pause took over", { it: item(), live: idle(), off: BEFORE_PAUSE }, { logs: [{ event: "skip-pause-pending", status: "completed" }], record: null, effects: [] }],
+  ["the user stepped in", { it: item(), live: idle(), off: BEFORE_TAKEOVER }, { logs: [{ event: "skip-paused", status: "completed" }], record: { outcome: "paused" }, effects: [] }],
+  ["snoozed", { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over"] }, { logs: [{ event: "skip-snoozed", status: "completed" }], record: { outcome: "paused" }, effects: [] }],
+  ["a user message still being checked", { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over", "snoozed"] }, { logs: [{ event: "skip-checking", status: "completed" }], record: null, effects: [] }],
+  ["the bot waits on the thread", { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over", "snoozed", "checking"] }, { logs: [], record: null, effects: ["later:3000"] }],
+  [
+    "the bot's wait already returned it",
+    { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over", "snoozed", "checking"], botHas: "seen" },
+    { logs: [{ event: "skip-seen-by-bot", status: "completed" }], record: { outcome: "seen-by-bot" }, effects: [] },
+  ],
+  ["held for background jobs", { it: item(), live: idle(), off: BEFORE_JOBS }, { logs: [], record: null, effects: [] }],
+  ["an earlier run's jobs still looked for", { it: item(), live: idle(), off: [...BEFORE_JOBS, "jobs-held"], earlier: "wait" }, { logs: [], record: null, effects: [] }],
+  [
+    "an earlier run's jobs still run",
+    { it: item(), live: idle(), off: [...BEFORE_JOBS, "jobs-held"] },
+    { logs: [{ event: "hold-background-jobs", status: "completed", dropped: true }], record: { outcome: "jobs-pending" }, effects: ["folds.add:completed:run_1"] },
+  ],
+  [
+    "nothing in the way: it is sent",
+    { it: item(), live: idle(), off: ALL },
+    { logs: [{ event: "notified", status: "completed", http: 200, attempts: 1 }], record: { outcome: "notified", sentAt: "2026-11-20T12:05:00.000Z", payload: true }, effects: ["post", "noteWoken", "folds.clear:completed:run_1:0"] },
+  ],
+];
+
 describe("delivery checks (golden): a completed wake, every check on that a stub decides", () => {
-  const overdue = item({ overdue: true });
-  const rows = [
-    ["an overdue notice no longer current", { it: overdue, live: idle({ settledAt: T }) }, { logs: [{ event: "skip-moved-on", status: "completed", overdue: true }], record: null, effects: [] }],
-    [
-      "the thread stopped by its bot after it",
-      { it: item(), live: idle({ settledAt: T }), off: ["overdue"] },
-      { logs: [{ event: "skip-stale-thread", status: "completed", reason: "stopped-after" }], record: { outcome: "dropped-stale", reason: "stopped-after", payload: true }, effects: [] },
-    ],
-    ["the thread settled", { it: item(), live: idle({ settledAt: T }), off: BEFORE_SETTLED }, { logs: [{ event: "skip-settled", status: "completed" }], record: null, effects: ["noteSettle"] }],
-    [
-      "sent once already",
-      { it: item(), live: idle(), off: BEFORE_SETTLED },
-      { logs: [{ event: "duplicate-wake-blocked", status: "completed", key: "completed:run_1" }], record: { outcome: "duplicate", sentAt: LATER, payload: true }, effects: [] },
-    ],
-    [
-      "behind a wake the bot already has",
-      { it: item(), live: idle(), off: [...BEFORE_SETTLED, "duplicate"] },
-      { logs: [{ event: "skip-stale", status: "completed", key: "completed:run_1", behind: "run_2|completed" }], record: { outcome: "superseded" }, effects: [] },
-    ],
-    ["held for pending work, still holding", { it: item(), live: idle(), off: BEFORE_PENDING }, { logs: [{ event: "hold-pending-work", status: "completed" }], record: null, effects: [] }],
-    [
-      "held for pending work, the thread moved on",
-      { it: item(), live: idle({ status: "queued", latestRunId: "run_2", latestRunStartedAt: null }), off: BEFORE_PENDING },
-      { logs: [{ event: "hold-pending-work", status: "completed", dropped: true }], record: { outcome: "delegated-pending" }, effects: ["folds.add:completed:run_1"] },
-    ],
-    [
-      "a follow-up queued behind it",
-      { it: item(), live: idle({ status: "queued", latestRunId: "run_2", latestRunStartedAt: null }), off: [...BEFORE_PENDING, "pending-work"] },
-      { logs: [{ event: "hold-queued", status: "completed", until: "2026-11-20T12:10:00.000Z" }], record: null, effects: ["scheduleAt:2026-11-20T12:10:00.000Z"] },
-    ],
-    [
-      "the thread moved on",
-      { it: item(), live: idle({ status: "running", latestRunId: "run_2", activeRunId: "run_2" }), off: [...BEFORE_PENDING, "pending-work", "queued"] },
-      { logs: [{ event: "skip-moved-on", status: "completed", now: "running" }], record: null, effects: ["folds.add:completed:run_1"] },
-    ],
-    ["a turn the low-usage pause took over", { it: item(), live: idle(), off: BEFORE_PAUSE }, { logs: [{ event: "skip-pause-pending", status: "completed" }], record: null, effects: [] }],
-    ["the user stepped in", { it: item(), live: idle(), off: BEFORE_TAKEOVER }, { logs: [{ event: "skip-paused", status: "completed" }], record: { outcome: "paused" }, effects: [] }],
-    ["snoozed", { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over"] }, { logs: [{ event: "skip-snoozed", status: "completed" }], record: { outcome: "paused" }, effects: [] }],
-    ["a user message still being checked", { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over", "snoozed"] }, { logs: [{ event: "skip-checking", status: "completed" }], record: null, effects: [] }],
-    ["the bot waits on the thread", { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over", "snoozed", "checking"] }, { logs: [], record: null, effects: ["later:3000"] }],
-    [
-      "the bot's wait already returned it",
-      { it: item(), live: idle(), off: [...BEFORE_TAKEOVER, "taken-over", "snoozed", "checking"], botHas: "seen" },
-      { logs: [{ event: "skip-seen-by-bot", status: "completed" }], record: { outcome: "seen-by-bot" }, effects: [] },
-    ],
-    ["held for background jobs", { it: item(), live: idle(), off: BEFORE_JOBS }, { logs: [], record: null, effects: [] }],
-    ["an earlier run's jobs still looked for", { it: item(), live: idle(), off: [...BEFORE_JOBS, "jobs-held"], earlier: "wait" }, { logs: [], record: null, effects: [] }],
-    [
-      "an earlier run's jobs still run",
-      { it: item(), live: idle(), off: [...BEFORE_JOBS, "jobs-held"] },
-      { logs: [{ event: "hold-background-jobs", status: "completed", dropped: true }], record: { outcome: "jobs-pending" }, effects: ["folds.add:completed:run_1"] },
-    ],
-    [
-      "nothing in the way: it is sent",
-      { it: item(), live: idle(), off: ALL },
-      { logs: [{ event: "notified", status: "completed", http: 200, attempts: 1 }], record: { outcome: "notified", sentAt: "2026-11-20T12:05:00.000Z", payload: true }, effects: ["post", "noteWoken", "folds.clear:completed:run_1:0"] },
-    ],
-  ];
   for (const [name, input, want] of rows) it(name, async () => assert.deepEqual(await run(input), want));
 
   it("logs a skip once while it repeats, unless it is logged every time or the wake is recorded", async () => {
@@ -304,5 +308,67 @@ describe("delivery checks (golden): the last checks after usage is read (absorbe
       record: null,
       effects: ["noteSettle"],
     });
+  });
+});
+
+/**
+ * A dry run goes through the same pipeline as a real watcher: only the send differs (lib/watcher/core/send.js). So a
+ * dry run of any wake does what a real one does, but for the POST: it logs `notify-dry-run` instead of `notified` and
+ * records `dry-run` instead of `notified`.
+ */
+describe("delivery checks (golden): a dry run runs every check a real one does", () => {
+  /** What a real run did, as a dry run would show it. */
+  const asDry = ({ logs, record, effects }) => ({
+    logs: logs.map((l) => (l.event === "notified" ? { event: "notify-dry-run" } : l)),
+    record: record?.outcome === "notified" ? { ...record, outcome: "dry-run" } : record,
+    effects: effects.filter((e) => e !== "post"),
+  });
+  /** A dry run's log line without the payload it logs. */
+  const shown = ({ logs, ...rest }) => ({ logs: logs.map((l) => (l.event === "notify-dry-run" ? { event: l.event } : l)), ...rest });
+
+  for (const [name, input] of rows) {
+    it(name, async () => {
+      for (const times of [1, 2]) assert.deepEqual(shown(await run({ ...input, times, dryRun: true })), asDry(await run({ ...input, times })));
+    });
+  }
+
+  it("a wake handed back while usage was read, or recorded meanwhile, is skipped in both", async () => {
+    const rec = { bot: "CoreBot", key: "completed:run_1", status: "completed", outcome: "notified" };
+    for (const during of [({ gen }) => gen.n++, ({ state }) => (state.threads.th_1 = rec), ({ liveById }) => liveById.set("th_1", idle({ settledAt: T }))]) {
+      const input = { it: item(), live: idle(), off: ALL, during };
+      const real = await run(input);
+      assert.ok(!real.effects.includes("post"));
+      // The record left is the one before or made meanwhile, never this wake's.
+      assert.deepEqual(shown(await run({ ...input, dryRun: true })), { ...asDry(real), record: real.record });
+    }
+  });
+
+  it("logs the wake it would send, and records it as sent", async () => {
+    const dry = await run({ it: item(), live: idle(), off: ALL, dryRun: true });
+    assert.deepEqual(dry.logs.map((l) => [l.event, l.payload?.status, l.payload?.threadId]), [["notify-dry-run", "completed", "th_1"]]);
+    assert.deepEqual(dry.record, { outcome: "dry-run", sentAt: "2026-11-20T12:05:00.000Z", payload: true });
+  });
+
+  /** A gate only this test has: it stops a wake whose payload asks it to, when it is planned or right before the send. */
+  const testGate = (when) => ({
+    name: `test-${when}`,
+    ...(when === "send" ? { atSend: true } : {}),
+    check: (it) => (it.payload.testStop === when ? { event: "skip-test", fields: { when }, outcome: "test-stopped", reason: when } : null),
+  });
+  const gates = [testGate("plan"), ...GATES, testGate("send")];
+
+  for (const when of ["plan", "send"]) {
+    it(`a gate added only in the test (${when === "plan" ? "when the wake is planned" : "right before the send"}) stops the wake in both`, async () => {
+      const input = { it: item({ payload: { testStop: when } }), live: idle(), off: ALL, gates };
+      const want = { logs: [{ event: "skip-test", status: "completed", when }], record: { outcome: "test-stopped", reason: when }, effects: [] };
+      assert.deepEqual(await run(input), want);
+      assert.deepEqual(await run({ ...input, dryRun: true }), want);
+    });
+  }
+
+  it("a wake the test's gates let on is sent, or logged in a dry run", async () => {
+    const input = { it: item(), live: idle(), off: ALL, gates };
+    assert.deepEqual((await run(input)).record.outcome, "notified");
+    assert.deepEqual((await run({ ...input, dryRun: true })).record.outcome, "dry-run");
   });
 });

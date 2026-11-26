@@ -54,7 +54,7 @@ const turn = (n, { early = false, id = THREAD_ID } = {}) => [
  * Core with fakes on a fake clock (the `act` policy unless `wake` says otherwise). `items`: the turn items the result
  * read sees; `sends`: what the core sent into threads (nudges); `mergeWake`: a stand-in for merge-watch's bridge.
  */
-function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, stallMs } = {}) {
+function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, stallMs, dryRun = false } = {}) {
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -88,6 +88,7 @@ function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, st
       return true;
     },
     ...(mergeWake ? { mergeWake } : {}),
+    dryRun,
   });
   let seq = 1;
   const show = async (sec, ...threads) => {
@@ -230,6 +231,23 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     );
     assert.equal(withHints(w).readNeeded, false, "the nudged end has nothing of its own to read");
     assert.equal(s.sends.length, 1);
+  });
+
+  it("a dry run decides the nudge as a real watcher does, and logs it instead of posting it in the thread", async () => {
+    const script = async (s) => {
+      s.env.items = turn(1, { early: true });
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+    };
+    const real = setup();
+    const dry = setup({ dryRun: true });
+    await script(real);
+    await script(dry);
+    assert.deepEqual([dry.sends, dry.sentIds, dry.posts], [[], [], []], "nothing in the thread, nor in the bot's sent log");
+    assert.deepEqual(dry.logs.filter((l) => l.event === "nudge-dry-run").map((l) => [l.threadId, l.runId]), [[THREAD_ID, run(1)]]);
+    assert.equal(real.state.threads[THREAD_ID].outcome, "nudged");
+    assert.deepEqual(dry.state, real.state);
   });
 
   it("ending early again after the nudge wakes the bot, saying so", async () => {

@@ -500,6 +500,37 @@ describe("wake pool", () => {
     assert.deepEqual(s.posts, []);
   });
 
+  it("a dry run of the same events ends in the same state as a real watcher, but for `dry-run` in place of `notified`", async () => {
+    /** One script: an end pooled, the wake carrying it, a request waiting on the user, a settle, then that thread's end. */
+    const script = async (s) => {
+      await s.start(running("th_a"), running("th_b"), running("th_c"));
+      await s.show(10, done("th_a", 1, 10));
+      await s.show(30, done("th_b", 1, 30));
+      await s.show(56);
+      await s.show(76);
+      await s.show(90, shell("th_c", { status: "running", latestRunId: run("th_c", 1), activeRunId: run("th_c", 1), latestRunCompletedAt: null, pendingRuntimeRequest: { id: "req_1", kind: "user-input" } }));
+      await s.show(100, done("th_b", 1, 30, { settledAt: at(100) }));
+      await s.show(200, done("th_c", 1, 200));
+      await s.show(300);
+    };
+    const real = setup();
+    const dry = setup({ dryRun: true });
+    await script(real);
+    await script(dry);
+    assert.ok(real.posts.length >= 2, "the script sends wakes");
+    assert.deepEqual(dry.posts, []);
+    // Every record, hold, fold, ledger entry and count left the same; a wake told is `dry-run`, not `notified`.
+    const told = (state) => JSON.parse(JSON.stringify(state).replaceAll('"outcome":"notified"', '"outcome":"dry-run"'));
+    assert.deepEqual(dry.state, told(real.state));
+    assert.equal(dry.core.stats.notified, real.core.stats.notified);
+    // Each wake logged is the one POSTed, without its result block (watch.log holds no turn text).
+    const logged = dry.logs.filter((l) => l.event === "notify-dry-run").map((l) => l.payload);
+    assert.deepEqual(logged, real.posts.map(({ result: _r, ...p }) => withHints(p)));
+    // The same lines, but for the send's own.
+    const lines = (logs, own) => logs.filter((l) => l.event !== own).map((l) => l.event);
+    assert.deepEqual(lines(dry.logs, "notify-dry-run"), lines(real.logs, "notified"));
+  });
+
   it("with settledFinal send, a held end settled while the carrying wake reads its result is left out of that wake, and goes out as its final wake (Codex review)", async () => {
     let s;
     const onFetch = async (threadId) => {
