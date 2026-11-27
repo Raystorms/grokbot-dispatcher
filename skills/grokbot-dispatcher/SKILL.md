@@ -29,13 +29,13 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false); @'
 
 Run every command yourself, in this turn, as one Shell call (prompt file and launch together). Never hand a launch, send, read, answer or settle to a background worker: its completion costs an extra wake.
 
-Several actions at once: one `batch` call, one command per line on stdin or `--file <path>` (or a JSON array of words). `batch --bot <agent id>` covers lines without `--bot`; stops at the first failure unless `--keep-going`. Multi-line launch prompts: `--prompt <<P1` … `P1` (not the shell's here-doc word). `--dry-run` on `launch`, `next` or `batch` validates everything without creating anything.
+Several actions at once: one `batch` call, one command per line on stdin or `--file <path>`. `batch --bot <agent id>` covers lines without `--bot`; stops at the first failure unless `--keep-going`. Multi-line launch prompts: `--prompt <<P1` … `P1` (not the shell's here-doc word). `--dry-run` on `launch`, `next` or `batch` validates everything without creating anything.
 
-If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it (tray or setup page), and an idle watcher fast-forwards itself to a newer `main`.
+If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it (tray or setup page), and an idle watcher fast-forwards its own install to a newer `main`: never `sync` another computer's after a merge.
 
 ## Who you are: `--bot <agent id>`
 
-Every command names you with `--bot <agent id>`: your own Grok Bot **agent ID** (a 36-character UUID; it survives renames and is not a secret). Pass `--bot-name <your current name>` on `launch` (it prefixes your thread titles). A `--bot` that isn't an ID fails with `bot-id-invalid`. Set up by name before IDs: `bot list` shows it under `legacy`; run `bot migrate --name <old name> --id <agent id>` once and tell the user.
+Every command names you with `--bot <agent id>`: your own Grok Bot **agent ID** (a UUID; it survives renames and is not a secret). Pass `--bot-name <your current name>` on `launch` (it prefixes your thread titles). A `--bot` that isn't an ID fails with `bot-id-invalid`. Set up by name before IDs: `bot list` shows it under `legacy`; run `bot migrate --name <old name> --id <agent id>` once and tell the user.
 
 A thread `<id>` is the full id or the start of its own id (after the last `:`, at least 4 characters). Thread commands other than `read` act only on your own threads; `--any-thread` only when the user asks.
 
@@ -56,19 +56,19 @@ Once per bot; the full steps are in `<install-path>/docs/bot-setup.md`.
 
 ## Launching
 
-`launch --bot <agent id> --bot-name <name> --project <id|title|path> --instance <id> --model <id> [--effort <id>] --title <text> (--prompt <text> | --prompt-file <path>) [--worktree ([--repo-path <repo path>] [--branch <name>] [--base <ref> | --pr <n>] | --worktree-path <path> --branch <name>) | --local [--branch <name> [--base <ref>]]] [--review auto|off] [--group <name>] [--key <id>] [--wait] [--dry-run]`; more options below
+`launch --bot <agent id> --bot-name <name> --project <id|title|path> --instance <id> --model <id> [--effort <id>] --title <text> (--prompt <text> | --prompt-file <path>) [--worktree ([--repo-path <repo path>] [--branch <name>] [--base <ref> | --pr <n>] | --worktree-path <path> --branch <name>) | --local [--branch <name> [--base <ref>]]] [--review auto|off] [--key <id>] [--wait]`; more options below
 
 - `--project` and `--instance` are T3's own (project id, title or folder; provider account). Without `--instance`, `launch` uses the project's default (`project instance`), else your latest thread's; `--model auto --difficulty <1-5>` picks instance, model, effort via `pick` (explicit wins). Under floor: `launch` holds (`held: true`, `expectedStartAt`) and starts on reset (`--force` skips). On `claude`, drop both (`--local` needs `--project <folder>`). On `codex`, drop both and use `--worktree`.
-- Save the thread id from the output. Pick model and effort per job, as the user prefers. The first time on a project, ask which account and workspace to use, then save the account with `project instance`.
+- Pick model and effort per job, as the user prefers. The first time on a project, ask which account and workspace to use, then save the account with `project instance`.
 - Worktrees: `--worktree --repo-path <repo path>` reuses a free worktree of yours (clean, merged, no unsettled thread holding it) and branches from the latest `origin` default branch (or `--base <ref>`). An existing `--branch` is used as it is and only fast-forwarded. A refusal (`code` with a `hint`, such as `worktree-dirty`) means stop and follow the hint or ask the user; never clean, reset or remove anything. `--skip-lfs`: read-only work on big LFS repos. `worktree --bot <agent id> --repo-path <repo path> --explain` lists your worktrees and which are reusable. Without `--repo-path`, `--worktree` uses the project's folder.
 - A pull request, also a fork's: `--worktree --pr <n>` bases the worktree on its head (branch `pr-<n>` unless `--branch`); never `--base <sha>` for it. When a checkout's `origin` is a fork lagging its source, ask the user once whether to set `project upstream --path <repo path> --upstream <remote or owner/name>`: new worktrees then start from that repository's default branch and `--pr` fetches from it.
 - `--local` works in the project folder; never run parallel threads in one checkout. If a local `--branch` refuses (uncommitted changes, an active turn), stop and ask the user.
-- `--wait` is only for jobs under a minute (default timeout 600 s). Otherwise launch and end your turn, and **don't poll** (no loops, no repeated `read`): the watcher wakes you.
-- Worktree and branch launches append a review loop to the prompt (PR, a reviewer picked each round by `pick --role review`, at most 3 rounds, a final test run, stop at "PR ready, review clean", never merge). `--review off` drops it for read-only work (review, question, research); `--review auto` adds it to any other launch.
+- `--wait` is only for jobs under a minute (`--timeout <sec>`, default 600). Otherwise launch and end your turn, and **don't poll** (no loops, no repeated `read`): the watcher wakes you.
+- Worktree and branch launches append a review loop to the prompt (PR, at most 3 rounds, each with a reviewer from `pick --role review`, a final test run, stop at "PR ready, review clean", never merge). `--review off` drops it for read-only work (review, question, research); `--review auto` adds it to any other launch.
 - Runtime: leave the default; `--allow-full-access` only when the user explicitly asks.
 - Threads whose next step needs **all** of them done (parts of one change, a fix and its review) share a `--group <name>`: the last member's wake carries every result; never group independent ones. `group --bot <agent id> --thread <id> --name <name>` adds a launched thread; `--off` removes it.
 - Claude Code and Codex: give the user the `session.open` command `launch` prints. `workspace-not-trusted`: the user runs `claude` once in that repo and trusts it. Codex is not available on Windows.
-- Files from the user: `--attach <path or https:// URL>` on `launch`, `next` or `send` (repeatable; images 10 MiB, other files 50 MiB).
+- Files from the user: `--attach <path or https:// URL>` on `launch`, `next` or `send` (repeatable; a public https link; images 10 MiB, other files 50 MiB, 100 per message).
 
 ### Prompts
 
@@ -88,7 +88,7 @@ Before ending your turn after a launch or send, save the thread id and your next
 
 `context-cold-large` from `send`: the thread is cold and large, so a follow-up would re-read it all uncached. Run the `next` command it gives (a fresh thread from its handoff; it settles the old one); never ask the old thread for a handoff. `--force-context` only if it must go on.
 
-Retries: give `send` and `launch` your own `--key <id>` (new per message, e.g. `fix-tests-2`). Timed out or dropped: rerun **with the same key** (`replayed: true`, nothing sent twice). `command-key-unfinished`: it may have gone out; `read` the thread (a launch: find its title in `threads --bot <agent id> --active --compact`) before retrying with a new key. A keyless first launch can be retried with a key (same title, prompt and attachments, within an hour): it replays it. `command-key-running`: wait, retry the same key. `command-key-reused`: pick a new key.
+Retries: give `send` and `launch` your own `--key <id>` (new per message, e.g. `fix-tests-2`). Timed out or dropped: rerun **with the same key** (`replayed: true`, nothing sent twice). `command-key-unfinished`: it may have gone out; `read` the thread (a launch: find its title in `threads --active --compact`, without `--bot`) before retrying with a new key. A keyless first launch can be retried with a key (same title, prompt and attachments, within an hour): it replays it. `command-key-running`: wait, retry the same key. `command-key-reused`: pick a new key.
 
 Others: `interrupt` (ends the run, keeps the session), `stop` (ends both; `runActive`: interrupt), `model --thread <id> --model <id> [--instance <id>] [--effort <id>]` (between turns only), `rename --title <text>`, `archive` / `unarchive`, `fork` (prefer a fresh thread: see Handing off). `snooze`/`unsnooze` (T3) only if the user asks: no wakes till unsnoozed or you `send`. Never undo, roll back, delete or pin; leave those to the user.
 
@@ -99,7 +99,7 @@ The user typing in a thread pauses it silently (`read` shows `takeover` and what
 ## Settling and reactivating
 
 - `doctor` says whether each backend is ready and how to fix it: run it when a launch or the watcher fails for no clear reason; pass the hint on.
-- Settle only when the work is truly done: a settled T3 thread stops auto-compacting, so one you'll keep using stays unsettled. `settle --bot <agent id> --thread <id>` any finished thread with no PR (reviews, questions, research); several: `--thread` each. T3 settles a thread itself when its PR merges, and `merge` and `merge-when-green` settle the owning thread. A settled thread releases its worktree and is no longer tracked, but is **kept**. If the user types in one you settled, you get no wake.
+- Settle only when the work is truly done: a settled T3 thread stops auto-compacting, so one you'll keep using stays unsettled (and keeps its worktree). `settle --bot <agent id> --thread <id>` any finished thread with no PR (reviews, questions, research); several: `--thread` each. T3 settles a thread itself when its PR merges, and `merge` and `merge-when-green` settle the owning thread. A settled thread releases its worktree and is no longer tracked, but is **kept**. If the user types in one you settled, you get no wake.
 - To reuse a settled thread, `send` into it, or `unsettle` it: one of yours that is archived is unarchived first, in the same call. Reuse one (`store --search`) whose context still helps.
 - To keep using a thread after its PR merges: `keep-open --bot <agent id> --thread <id>` (or `launch`/`send --keep-open`): the watcher unsettles it after the final wake. `settle` ends it.
 - On `claude` and `codex`, `stop` also counts as done. On `codex`, `settle` archives the thread in the ChatGPT app too (`session-archived`: `unsettle` it first), and commands it lacks (`archive`, `rename`, `fork`, `auto-resume`, `projects`, …) fail with `unsupported-capability`. On `claude`, `settle` has the watcher turn the session's Remote Control off once idle (`remoteControl`; `failed` says how the user can do it by hand): never do it yourself.
@@ -108,8 +108,8 @@ The user typing in a thread pauses it silently (`read` shows `takeover` and what
 
 - A thread that stops on the account's usage limit resumes at the reset on its own (**auto-resume**, on by default). Don't schedule its restart (no routines). `auto-resume --bot <agent id> --thread <id> --off` opts a thread out; without `--off` it is back on.
 - Graceful pause: 10% left on the 5-hour window, 2% weekly (`launch`/`send --pause-at` / `--pause-at-weekly <n|off>`, `pause-at --thread <id>`, `notify pause-at --percent <n>` / `--weekly <n>`): wraps up, compacts, resumes on reset. `--no-pause` (or `launch --force`) turns both off.
-- `usage` (and a wake's `usage`) shows percent left and resets; `pick --difficulty <1-5>` (or `--role review`; no `--bot`) picks by pace and load over signed-in accounts, no blocked model. On `claude`, `auto-resume`, `usage` and `pick` fail with `unsupported-capability`.
-- `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns. It refuses while a run or an approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
+- `usage` (and a wake's `usage`) shows percent left and resets; `pick --difficulty <1-5>` (or `--role review`; no `--bot`) picks by pace and load over signed-in accounts. On `claude`, `auto-resume`, `usage` and `pick` fail with `unsupported-capability`.
+- `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns. Not while a run or approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
 
 ## Handing off to a fresh thread on the same worktree
 
@@ -121,11 +121,11 @@ Threads never merge their own PR (`merge` refuses inside a dispatched thread wit
 
 For the go-ahead or a failure's logs, `pr-status --pr <n> --repo-path <repo path> --bot <agent id>` gives the checks, each failure's log excerpt and whether it also fails on the base (`onBase.hint`), mergeability and the owning thread (`headMatches` false: the thread's branch isn't the PR's). Don't run `gh` yourself. Report and ask for the go, then `merge` or `merge-when-green`.
 
-- `gate --pr <n> [--repo-path <repo path>] [--test-timeout <min>]` is read only: the PR head is pushed, current with its base and clean, the repo's privacy scan (if it has one) and full test run pass with no test process left behind, and GitHub says it is mergeable. A thread can run it on its own PR before saying it is done. A failure is `gate-failed`.
+- `gate --pr <n> [--repo-path <repo path>] [--test-timeout <min>]` is read only: the PR head is pushed, current with its base and clean, the repo's privacy scan (if it has one) and full test run pass with no test process left behind, and GitHub says it is mergeable. A thread can run it on its own PR before saying it is done; any branch name passes if its head is the PR's. A failure is `gate-failed`.
 - `merge --bot <agent id> --pr <n> [--method merge|squash|rebase] [--repo-path <repo path>] [--sync <checkout>]... [--restart-watcher] [--test-timeout <min>]` runs the gate (refusing on any failure), merges exactly the gated head (`--method`, else the user's setting, else a merge commit; `merge-method-not-allowed` names the allowed ones: tell the user), settles the owning thread (its worktree is kept) and fast-forwards each `--sync` checkout. `--restart-watcher` only when the PR changed grokbot-dispatcher itself. Report the `summary`, `mergeCommit` and the gate's test counts.
 - `merge-when-green --bot <agent id> --pr <n> [--repo-path <repo path> | --repo <owner/name>] [--method merge|squash|rebase] [--sync <checkout>]... [--rerun-failed-once] [--timeout <min>] [--repin]` is for repos with GitHub checks, only after the user's go. It pins the PR's head; the watcher merges that head when required checks pass, settles the thread, syncs, and wakes you once (`merge-result`). Cancelled checks and a race with the base retry once by themselves; `--rerun-failed-once` retries failed jobs once; `--repin` only after the user approves new commits (`head-moved`); `--cancel` drops a queued merge. Same method rules and in-thread refusal as `merge`.
 - `sync --repo-path <checkout> [--branch <name>] [--restart-watcher]` alone fast-forwards a checkout to origin. It refuses a dirty tree (`sync-dirty`), a diverged branch (`sync-diverged`) or a checkout an unsettled thread holds (`sync-held`).
-- None delete a branch or worktree (cleanup is the user's); all but `sync` need a signed-in GitHub CLI.
+- None delete a branch or worktree (cleanup is the user's); all need `git`, and all but `sync` a signed-in GitHub CLI.
 
 ## Safety and limits
 
