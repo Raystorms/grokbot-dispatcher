@@ -3,7 +3,7 @@
 // pause-phases.test.js.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { nextPausePhase } from "../lib/watcher/core/pause/phase.js";
+import { nextPausePhase, START_LAND_MS } from "../lib/watcher/core/pause/phase.js";
 import { BLOCKER_GONE_MS, COMPACT_WAIT_MS, lowUsage, PAUSE_CHECK_MS, RESUME_MARGIN_MS } from "../lib/usage/pause/policy.js";
 
 const NOW = Date.parse("2026-10-27T08:00:00.000Z");
@@ -69,8 +69,10 @@ describe("nextPausePhase: one pass", () => {
     ["in flight: a non-asked pause keeps the wake held", compacting(), running("run_2"), { inFlight: true }, { next: "compacting", hold: true }],
     ["asked: waits for the turn", asked(), running("run_1"), {}, { next: "asked", ask: false }],
     ["asked (startTurn, not sent): sends while idle with background work", asked({ startTurn: true, asked: undefined }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", ask: true }],
-    ["asked (startTurn, sent): waits while new turn has not appeared yet", asked({ startTurn: true, asked: "start" }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: true, ask: false }],
-    ["asked (startTurn, sent): adopts new run when it appears", asked({ startTurn: true, asked: "start" }), running("run_2"), {}, { next: "asked", pauseRunId: "run_2", ask: false }],
+    ["asked (startTurn, attempted): reconciles against projection when a new run appears", asked({ startTurn: true, asked: undefined, attempts: 1 }), running("run_2"), {}, { next: "asked", resolveStart: true }],
+    ["asked (startTurn, sent): waits with bounded deadline while new turn has not appeared yet", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - 1_000) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: true, ask: false, scheduleAt: NOW - 1_000 + START_LAND_MS }],
+    ["asked (startTurn, sent): releases hold and resolves at landing deadline", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - START_LAND_MS) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: false, resolveStart: true }],
+    ["asked (startTurn, sent): resolves against projection when a new run appears", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - 1_000) }), running("run_2"), {}, { next: "asked", hold: true, resolveStart: true, scheduleAt: NOW - 1_000 + START_LAND_MS }],
     ["asked (startTurn, adopted): waits while pause turn runs", asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), running("run_2"), {}, { next: "asked", ask: false }],
     ["asked (startTurn, adopted) -> compacting when pause turn completes", asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), ended("run_2"), {}, { next: "compacting", hold: true, ended: { runId: "run_2", at: iso(NOW - 1_000) }, compact: true }],
     ["asked (not sent): sends again", asked({ asked: undefined }), running("run_1"), {}, { next: "asked", ask: true }],

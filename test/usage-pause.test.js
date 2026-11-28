@@ -9,6 +9,8 @@ import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 // The watcher core sends the pause through T3's pause messages, as the t3 backend's events group does.
 import { pauseDelivery, pauseMessageCommand, pauseMessageIds } from "../lib/backend/t3/pause-messages.js";
+import { pendingWork as t3PendingWork } from "../lib/backend/t3/pending-work.js";
+import { START_LAND_MS } from "../lib/watcher/core/pause/phase.js";
 import {
   COMPACT_WAIT_MS,
   DEFAULT_PAUSE_AT,
@@ -446,7 +448,7 @@ function projectionFor(live, { steer = true, runs = [] } = {}) {
  * The tests read `t.state` (the core's notify state, `pauses` and `threads`) directly: the core keeps it in memory
  * here and never writes the state file that pauseView reads, and the wake records are what the planner decided.
  */
-function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false, pendingWork } = {}) {
+function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, weeklyLeft = () => 80, percentLeft = () => 12, dryRun = false, state, takeovers = {}, threshold, lastReadAt, steer = true, failCompact = false, failAsks = 0, gate, usageGate, hangCompact = false, messages, wakeDefaults = { wakePolicy: "all" }, failResume = false, pendingWork, projection } = {}) {
   /** Runs that ended, as the projection shows them (for a hidden run's end). */
   const pastRuns = [];
   let clock = START;
@@ -480,7 +482,7 @@ function setup({ usageForWake, own = () => ({}), pauseAt = 20, pauseAtWeekly, we
       }),
     fetchProjection: async () => {
       if (gate) await gate.promise;
-      return projectionFor(live, { steer, runs: pastRuns });
+      return projection ? projection(live, pastRuns) : projectionFor(live, { steer, runs: pastRuns });
     },
     messageIds: pauseMessageIds,
     deliveryFor: async (projection) => pauseDelivery(projection),
@@ -2070,12 +2072,14 @@ describe("low-usage pause: the watcher", () => {
       await t.show(ended("run_1"));
       assert.equal(t.dispatched.length, 1, "no duplicate while waiting for started turn");
 
-      // The pause message starts run_2: adopted as pauseRunId; still no duplicate.
+      // The pause message starts run_2 (with userMessageId === our messageId): verified via projection and adopted.
+      t.pastRuns.push({ id: "run_2", status: "running", userMessageId: t.dispatched[0].messageId });
       await t.show(running("run_2"));
       assert.equal(t.state.pauses.a.pauseRunId, "run_2");
       assert.equal(t.dispatched.length, 1);
 
       // run_2 finishes while subagents are still winding down: waits until background work clears.
+      t.pastRuns[0].status = "completed";
       await t.show(ended("run_2", "completed", t.now()));
       assert.equal(t.state.pauses.a.phase, "asked");
       assert.equal(t.dispatched.length, 1);
@@ -2182,6 +2186,174 @@ describe("low-usage pause: the watcher", () => {
       await t.show(ended("run_1"));
       assert.deepEqual(t.dispatched, []);
       assert.equal(t.logs.filter((l) => l.event === "pause-dry-run").length, 1);
+    });
+
+    it("does not adopt an unrelated run as the pause turn; adopts only the run matching messageId", async () => {
+      const bg = { value: true };
+      const t = setup({ ...LOW5H, steer: false, pendingWork: subagentWork(bg) });
+      await t.show(ended("run_1"));
+      assert.equal(t.dispatched.length, 1);
+      const askMsgId = t.dispatched[0].messageId;
+
+      // An unrelated run (e.g. subagent completion) appears and finishes first: must NOT be adopted or compacted.
+      t.pastRuns.push({ id: "run_2", status: "completed", userMessageId: "unrelated-subagent-msg" });
+      bg.value = false;
+      await t.show(ended("run_2", "completed", t.now()));
+      assert.equal(t.state.pauses.a.pauseRunId, undefined, "unrelated run not adopted");
+      assert.equal(t.state.pauses.a.phase, "asked");
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], "unrelated run not compacted");
+
+      // Once our pause message's own run appears (after retry backoff), it IS adopted and compacted on completion.
+      t.pastRuns.push({ id: "run_3", status: "completed", userMessageId: askMsgId });
+      t.advance(10_000);
+      await t.show(ended("run_3", "completed", t.now()));
+      assert.equal(t.state.pauses.a.pauseRunId, "run_3");
+      assert.equal(t.state.pauses.a.phase, "compacting");
+      assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE, "/compact"]);
+    });
+
+    it("reconciles a lost dispatch ack / restart before asked is persisted without dropping or duplicating", async () => {
+      const bg = { value: true };
+      const state = {
+        createdAt: T0,
+        threads: {},
+        pauses: {
+          a: {
+            bot: "CoreBot",
+            phase: "asked",
+            runId: "run_1",
+            startTurn: true,
+            pauseAt: 10,
+            pauseWindow: "session",
+            thresholds: { session: 10, weekly: 2 },
+            instanceId: "claudeAgent",
+            model: null,
+            percentLeft: 3,
+            resetAt: RESET,
+            windows: [{ id: "five_hour", label: "Session", kind: "session", scope: "session", pauseAt: 10, percentLeft: 3, resetsAt: RESET }],
+            askedAt: new Date(START - 5_000).toISOString(),
+            commandId: "cmd_lost",
+            messageId: "msg_lost",
+            attempts: 1,
+          },
+        },
+        pauseAsked: { a: "run_1" },
+      };
+      const t = setup({ ...LOW5H, steer: false, state, pendingWork: subagentWork(bg) });
+      // T3 already accepted msg_lost and started run_2 before the watcher restarted.
+      t.pastRuns.push({ id: "run_2", status: "running", userMessageId: "msg_lost" });
+      await t.show(running("run_2"));
+      assert.deepEqual(t.dispatched, [], "no duplicate send");
+      assert.equal(t.state.pauses.a.phase, "asked");
+      assert.equal(t.state.pauses.a.asked, "start");
+      assert.equal(t.state.pauses.a.pauseRunId, "run_2");
+      assert.equal(t.state.pauseAsked.a, "run_2");
+    });
+
+    it("validates fresher projection before dispatching start_immediately (stale snapshot on initial send and retry)", async () => {
+      // Case 1: projection shows pendingBackgroundTasks already cleared while shell snapshot is stale.
+      const cleared = setup({
+        ...LOW5H,
+        steer: false,
+        pendingWork: t3PendingWork,
+        projection: (live, runs) => ({
+          ...projectionFor(live, { steer: false, runs }),
+          thread: { id: "a", latestRunId: "run_1", pendingBackgroundTasks: [] },
+        }),
+      });
+      await cleared.show(ended("run_1", "completed", START, { pendingBackgroundTasks: [{ taskId: "sub_1", kind: "subagent", awaited: true }] }));
+      assert.deepEqual(cleared.dispatched, [], "no send when projection shows background work cleared");
+      assert.equal(cleared.state.pauses.a, undefined);
+
+      // Case 2: projection shows only a passive PR watch left.
+      const watchOnly = setup({
+        ...LOW5H,
+        steer: false,
+        pendingWork: t3PendingWork,
+        projection: (live, runs) => ({
+          ...projectionFor(live, { steer: false, runs }),
+          thread: { id: "a", latestRunId: "run_1", pendingBackgroundTasks: [{ taskId: "pull-request-watch:o/r#1", kind: "monitor", awaited: true }] },
+        }),
+      });
+      await watchOnly.show(ended("run_1", "completed", START, { pendingBackgroundTasks: [{ taskId: "sub_1", kind: "subagent", awaited: true }] }));
+      assert.deepEqual(watchOnly.dispatched, [], "no send when projection has only passive PR watch");
+
+      // Case 3: projection shows a queued follow-up or newer completed run on retry.
+      let projRuns = [{ id: "run_1", status: "completed" }];
+      const retryStale = setup({
+        ...LOW5H,
+        steer: false,
+        failAsks: 1,
+        pendingWork: t3PendingWork,
+        projection: (live) => ({
+          ...projectionFor(live, { steer: false, runs: projRuns }),
+          thread: { id: "a", latestRunId: "run_1", pendingBackgroundTasks: [{ taskId: "sub_1", kind: "subagent", awaited: true }] },
+        }),
+      });
+      await retryStale.show(ended("run_1", "completed", START, { pendingBackgroundTasks: [{ taskId: "sub_1", kind: "subagent", awaited: true }] }));
+      assert.equal(retryStale.state.pauses.a.phase, "asked");
+      projRuns = [{ id: "run_1", status: "completed" }, { id: "run_2", status: "queued" }];
+      retryStale.advance(10_000);
+      await retryStale.show(ended("run_1", "completed", START, { pendingBackgroundTasks: [{ taskId: "sub_1", kind: "subagent", awaited: true }] }));
+      assert.deepEqual(retryStale.dispatched, [], "retry sees queued run in projection and drops");
+      assert.equal(retryStale.state.pauses.a, undefined);
+      assert.deepEqual(retryStale.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["moved-on"]);
+    });
+
+    it("bounds waiting for a started pause turn to land (releases hold and drops start-timeout)", async () => {
+      const bg = { value: true };
+      const t = setup({ ...LOW5H, steer: false, pendingWork: subagentWork(bg) });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.asked, "start");
+      const msgId = t.dispatched[0].messageId;
+
+      // Background work clears but T3 never creates a run for our start message: after START_LAND_MS, drop and release wake.
+      bg.value = false;
+      t.advance(START_LAND_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["start-timeout"]);
+      assert.deepEqual(t.posts.map((p) => p.status), ["completed"], "original completion wake released");
+
+      // If our message does land late as run_2, askIds prevents asking it again.
+      t.pastRuns.push({ id: "run_2", status: "running", userMessageId: msgId });
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(running("run_2"));
+      assert.equal(t.dispatched.length, 1, "late landing of dropped ask is never asked again");
+    });
+
+    it("stops retrying after MAX_PAUSE_DISPATCHES failures and never sends duplicates", async () => {
+      const bg = { value: true };
+      const t = setup({ ...LOW5H, steer: false, failAsks: 5, pendingWork: subagentWork(bg) });
+      await t.show(ended("run_1"));
+      t.advance(10_000);
+      await t.show(ended("run_1"));
+      t.advance(10_000);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["ask-failed"]);
+      // Subsequent checks for run_1 do not re-attempt because pauseAsked records run_1.
+      t.advance(PAUSE_CHECK_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined);
+      assert.equal(t.logs.filter((l) => l.event === "pause-ask-failed").length, 3);
+    });
+
+    it("triggers on raw T3 command, background_task, and progress-monitor entries, but only arms on passive PR watch", async () => {
+      for (const [label, task] of [
+        ["command", { taskId: "cmd_1", kind: "command", awaited: true, description: "npm test" }],
+        ["background_task", { taskId: "bg_1", kind: "background_task", awaited: true, description: "worker" }],
+        ["progress monitor", { taskId: "mon_1", kind: "monitor", awaited: false, description: "tail build" }],
+      ]) {
+        const t = setup({ ...LOW5H, steer: false, pendingWork: t3PendingWork });
+        await t.show(ended("run_1", "completed", START, { pendingBackgroundTasks: [task] }));
+        assert.deepEqual(texts(t.dispatched), [PAUSE_MESSAGE], `${label} sends pause message`);
+        assert.equal(t.state.pauses.a.phase, "asked", label);
+      }
+      const watch = setup({ ...LOW5H, steer: false, pendingWork: t3PendingWork });
+      await watch.show(ended("run_1", "completed", START, { pendingBackgroundTasks: [{ taskId: "pull-request-watch:o/r#1", kind: "monitor", awaited: true }] }));
+      assert.deepEqual(watch.dispatched, [], "passive PR watch sends nothing");
+      assert.equal(watch.state.pauses.a.phase, "armed", "passive PR watch only arms");
     });
   });
 
