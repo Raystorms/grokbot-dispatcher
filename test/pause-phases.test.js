@@ -92,7 +92,7 @@ const paused = (extra = {}) => ({
  * `mode`: how the backend says a message would reach the running turn; `record`: the thread's wake record;
  * `pauseAsked` / `before`: runs asked already / a pass to run first (with its own live and pause); `at`: the clock.
  */
-async function pass({ pause, live, track = {}, tracked = true, usage = LOW, mode = "steer", record, pauseAsked = {}, takeover, snoozed = false, heldForWork = false, at = START, before, compactFails = false } = {}) {
+async function pass({ pause, live, track = {}, tracked = true, usage = LOW, mode = "steer", record, pauseAsked = {}, takeover, snoozed = false, heldForWork = false, backgroundWork = false, at = START, before, compactFails = false } = {}) {
   let clock = at;
   const logs = [];
   const sent = [];
@@ -123,6 +123,7 @@ async function pass({ pause, live, track = {}, tracked = true, usage = LOW, mode
     recordSent: () => {},
     snoozed: () => snoozed,
     heldForWork: () => heldForWork,
+    hasBackgroundWork: () => backgroundWork,
     heldByUser: () => false,
     reviveEnd: (threadId, runId) => revived.push(runId),
   });
@@ -155,6 +156,9 @@ describe("low-usage pause: every phase change (one plan() pass)", () => {
     // No pause yet.
     { name: "none -> asked: a running turn under its threshold is asked", pause: null, live: running("run_1"), phase: "asked", sent: [PAUSE_MESSAGE] },
     { name: "none -> armed: a turn held for pending work under its threshold", pause: null, live: ended("run_1"), heldForWork: true, phase: "armed", sent: [] },
+    { name: "none -> asked: an idle turn with active background work starts a pause turn", pause: null, live: ended("run_1"), heldForWork: true, backgroundWork: true, mode: "idle", phase: "asked", sent: [PAUSE_MESSAGE] },
+    { name: "armed -> asked: an idle turn with active background work starts a pause turn", pause: armed(), live: ended("run_1"), heldForWork: true, backgroundWork: true, mode: "idle", phase: "asked", sent: [PAUSE_MESSAGE] },
+    { name: "asked (startTurn) -> compacting: the started pause turn completed", pause: asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), live: ended("run_2"), phase: "compacting", hold: true, sent: ["/compact"], endedRunId: "run_2" },
     { name: "none: usage above the thresholds keeps the turn going", pause: null, live: running("run_1"), usage: FINE, phase: undefined, sent: [] },
     { name: "none: a turn that ended is not looked at", pause: null, live: ended("run_1"), phase: undefined, sent: [], logs: [] },
     { name: "none: a run asked already is not looked at again", pause: null, live: running("run_1"), pauseAsked: { a: "run_1" }, phase: undefined, sent: [], logs: [] },
