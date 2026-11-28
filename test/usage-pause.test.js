@@ -2322,13 +2322,20 @@ describe("low-usage pause: the watcher", () => {
       assert.equal(t.dispatched.length, 1, "late landing of dropped ask is never asked again");
     });
 
-    it("stops retrying after MAX_PAUSE_DISPATCHES failures and never sends duplicates", async () => {
+    it("stops retrying after MAX_PAUSE_DISPATCHES failures, reconciles for START_LAND_MS, then drops ask-failed without duplicates", async () => {
       const bg = { value: true };
       const t = setup({ ...LOW5H, steer: false, failAsks: 5, pendingWork: subagentWork(bg) });
       await t.show(ended("run_1"));
       t.advance(10_000);
       await t.show(ended("run_1"));
       t.advance(10_000);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "asked", "stays in reconciliation window after 3rd failure");
+      assert.ok(t.state.pauses.a.askExhaustedAt);
+      assert.equal(t.logs.filter((l) => l.event === "pause-ask-failed").length, 3, "no 4th send");
+
+      // After START_LAND_MS with no matching run in projection, drops ask-failed.
+      t.advance(START_LAND_MS);
       await t.show(ended("run_1"));
       assert.equal(t.state.pauses.a, undefined);
       assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["ask-failed"]);
@@ -2337,6 +2344,56 @@ describe("low-usage pause: the watcher", () => {
       await t.show(ended("run_1"));
       assert.equal(t.state.pauses.a, undefined);
       assert.equal(t.logs.filter((l) => l.event === "pause-ask-failed").length, 3);
+    });
+
+    it("adopts a run from the final retry if its ack was lost, even before the shell snapshot catches up", async () => {
+      const bg = { value: true };
+      const t = setup({ ...LOW5H, steer: false, failAsks: 3, pendingWork: subagentWork(bg) });
+      await t.show(ended("run_1"));
+      t.advance(10_000);
+      await t.show(ended("run_1"));
+      t.advance(10_000);
+      await t.show(ended("run_1"));
+      const msgId = t.state.pauses.a.messageId;
+      assert.ok(t.state.pauses.a.askExhaustedAt);
+
+      // T3 actually accepted the 3rd send: projection shows run_2 while shell snapshot STILL shows run_1.
+      t.pastRuns.push({ id: "run_2", status: "running", userMessageId: msgId });
+      t.advance(10_000);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.phase, "asked", "does not drop moved-on while shell still shows run_1");
+      assert.equal(t.state.pauses.a.asked, "start");
+      assert.equal(t.state.pauses.a.pauseRunId, "run_2");
+      assert.equal(t.state.pauses.a.askExhaustedAt, undefined);
+
+      // Shell catches up to run_2 completing and background work clearing -> compacts cleanly.
+      bg.value = false;
+      t.pastRuns[0].status = "completed";
+      await t.show(ended("run_2", "completed", t.now()));
+      assert.equal(t.state.pauses.a.phase, "compacting");
+      assert.deepEqual(texts(t.dispatched), ["/compact"]);
+    });
+
+    it("expires an acknowledged startTurn pause at START_LAND_MS even if projection reads keep failing", async () => {
+      const bg = { value: true };
+      let failProj = false;
+      const t = setup({
+        ...LOW5H,
+        steer: false,
+        pendingWork: subagentWork(bg),
+        projection: (live, runs) => {
+          if (failProj) throw new Error("projection unavailable");
+          return projectionFor(live, { steer: false, runs });
+        },
+      });
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a.asked, "start");
+      failProj = true;
+      bg.value = false;
+      t.advance(START_LAND_MS);
+      await t.show(ended("run_1"));
+      assert.equal(t.state.pauses.a, undefined, "dropped despite failed projection read");
+      assert.deepEqual(t.logs.filter((l) => l.event === "pause-dropped").map((l) => l.reason), ["start-timeout"]);
     });
 
     it("triggers on raw T3 command, background_task, and progress-monitor entries, but only arms on passive PR watch", async () => {
