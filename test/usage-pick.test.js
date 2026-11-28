@@ -342,6 +342,17 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.equal(liveWeeklyPick.pace.weeklyWindowId, "secondary");
     assert.equal(liveWeeklyPick.pace.weeklyLeft, 10);
     assert.equal(liveWeeklyPick.pace.slack, -40);
+
+    // Mixed prefixed buckets: an expired unreadable `secondary` must not mask a valid live weekly `primary`.
+    const expiredUnreadableSecondary = account("codex", [
+      { id: "extra:secondary", kind: "weekly", usedPercent: null, remainingPercent: null, resetsAt: isoIn(-HOUR_MS) },
+      win("codex:primary", 100, halfWeek, { kind: "weekly" }),
+    ]);
+    const liveOverUnreadable = pickCandidate({ role: "review", accounts: [expiredUnreadableSecondary], nowMs: NOW });
+    assert.equal(liveOverUnreadable.fallback, undefined);
+    assert.equal(liveOverUnreadable.pace.weeklyWindowId, "primary");
+    assert.equal(liveOverUnreadable.pace.weeklyLeft, 100);
+    assert.equal(liveOverUnreadable.pace.slack, 50);
   });
 
   it("keeps fallback behaviour and accurate missing-window reasons when limits are genuinely missing or invalid", () => {
