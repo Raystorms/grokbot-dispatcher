@@ -2357,13 +2357,14 @@ describe("low-usage pause: the watcher", () => {
       const msgId = t.state.pauses.a.messageId;
       assert.ok(t.state.pauses.a.askExhaustedAt);
 
-      // T3 actually accepted the 3rd send: projection shows run_2 while shell snapshot STILL shows run_1.
+      // T3 actually accepted the 3rd send: projection shows run_2 past original askedAt + START_LAND_MS while shell STILL shows run_1.
       t.pastRuns.push({ id: "run_2", status: "running", userMessageId: msgId });
-      t.advance(10_000);
+      t.advance(START_LAND_MS - 15_000);
       await t.show(ended("run_1"));
-      assert.equal(t.state.pauses.a.phase, "asked", "does not drop moved-on while shell still shows run_1");
+      assert.equal(t.state.pauses.a.phase, "asked", "does not drop moved-on or start-timeout while shell still shows run_1");
       assert.equal(t.state.pauses.a.asked, "start");
       assert.equal(t.state.pauses.a.pauseRunId, "run_2");
+      assert.ok(t.state.pauses.a.adoptedAt);
       assert.equal(t.state.pauses.a.askExhaustedAt, undefined);
 
       // Shell catches up to run_2 completing and background work clearing -> compacts cleanly.
