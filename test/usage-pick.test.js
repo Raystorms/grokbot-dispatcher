@@ -332,6 +332,16 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
       () => pickCandidate({ difficulty: 3, instance: "codex", accounts: [mixedWithSession], nowMs: NOW }),
       (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 1 && e.details.belowFloor[0].percentLeft === 8,
     );
+
+    // Mixed prefixed buckets: an expired weekly `primary` (1% stale) must not mask a live `secondary` (10% left).
+    const expiredPrimaryLiveSecondary = account("codex", [
+      win("codex:primary", 1, isoIn(-HOUR_MS), { kind: "weekly" }),
+      win("extra:secondary", 10, halfWeek, { kind: "weekly" }),
+    ]);
+    const liveWeeklyPick = pickCandidate({ role: "review", accounts: [expiredPrimaryLiveSecondary], nowMs: NOW });
+    assert.equal(liveWeeklyPick.pace.weeklyWindowId, "secondary");
+    assert.equal(liveWeeklyPick.pace.weeklyLeft, 10);
+    assert.equal(liveWeeklyPick.pace.slack, -40);
   });
 
   it("keeps fallback behaviour and accurate missing-window reasons when limits are genuinely missing or invalid", () => {
@@ -384,6 +394,16 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     const badDaemonPick = pickCandidate({ role: "review", accounts: [daemonBadPrimary, claudeHealthy], nowMs: NOW });
     assert.equal(badDaemonPick.instance, "claudeAgent");
     assert.ok(badDaemonPick.dropped.some((d) => d.instance === "codex" && d.reason === 'invalid session window "primary"'));
+
+    // Multi-bucket prefixed sessions: an unreadable session window in one bucket is preserved, not hidden by another bucket.
+    const mixedBadSession = account("codex", [
+      { id: "codex:primary", kind: "session", usedPercent: null, remainingPercent: null, resetsAt: soon5h },
+      win("extra:primary", 95, soon5h, { kind: "session" }),
+      win("extra:secondary", 90, halfWeek, { kind: "weekly" }),
+    ]);
+    const mixedBadPick = pickCandidate({ role: "review", accounts: [mixedBadSession, claudeHealthy], nowMs: NOW });
+    assert.equal(mixedBadPick.instance, "claudeAgent");
+    assert.ok(mixedBadPick.dropped.some((d) => d.instance === "codex" && d.reason === 'invalid session window "primary"'));
   });
 
   it("matches windows strictly by id, never by label", () => {
