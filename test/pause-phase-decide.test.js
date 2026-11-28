@@ -3,7 +3,7 @@
 // pause-phases.test.js.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { nextPausePhase } from "../lib/watcher/core/pause/phase.js";
+import { nextPausePhase, START_LAND_MS } from "../lib/watcher/core/pause/phase.js";
 import { BLOCKER_GONE_MS, COMPACT_WAIT_MS, lowUsage, PAUSE_CHECK_MS, RESUME_MARGIN_MS } from "../lib/usage/pause/policy.js";
 
 const NOW = Date.parse("2026-10-27T08:00:00.000Z");
@@ -54,16 +54,33 @@ describe("nextPausePhase: one pass", () => {
     ["no pause: a running turn's usage is looked at", null, running("run_1"), {}, { next: null, check: true }],
     ["no pause: not again inside PAUSE_CHECK_MS", null, running("run_1"), { lastCheck: NOW - PAUSE_CHECK_MS + 1 }, { next: null }],
     ["no pause: a turn held for pending work is looked at", null, ended("run_1"), { heldForWork: true }, { next: null, check: true }],
+    ["no pause: idle with background work already asked is not looked at again", null, ended("run_1"), { heldForWork: true, backgroundWork: true, pauseAsked: "run_1" }, { next: null }],
+    ["no pause: idle with background work ignores notSteerable (it starts a turn)", null, ended("run_1"), { heldForWork: true, backgroundWork: true, notSteerable: "run_1" }, { next: null, check: true }],
     ["no pause: an ended turn is not", null, ended("run_1"), {}, { next: null }],
     ["no pause: nor a run already asked", null, running("run_1"), { pauseAsked: "run_1" }, { next: null }],
     ["no pause: nor one that can't take the ask", null, running("run_1"), { notSteerable: "run_1" }, { next: null }],
     ["no pause: nor with every threshold off", null, running("run_1"), { th: { session: null, weekly: null } }, { next: null }],
     ["armed: a new run is looked at at once (and remembered)", armed, running("run_2"), { lastCheck: NOW - 1 }, { next: "armed", look: "run_2|running|run_2", check: true }],
+    ["armed: idle with background work is looked at at once (even if notSteerable)", armed, ended("run_1"), { lastCheck: NOW - 1, heldForWork: true, backgroundWork: true, notSteerable: "run_1" }, { next: "armed", look: "run_1|completed||bg", check: true }],
+    ["armed: idle with background work waits while a question is pending", armed, ended("run_1", "completed", QUESTION), { heldForWork: true, backgroundWork: true }, { next: "armed" }],
     ["armed: the same run again within ARMED_RETRY_MS is not", armed, running("run_2"), { lastCheck: NOW - 1, armedLooked: "run_2|running|run_2" }, { next: "armed", look: "run_2|running|run_2", check: false }],
     ["armed: waits while a question is pending", armed, running("run_2", QUESTION), {}, { next: "armed" }],
     ["armed: nothing while a step is in flight", armed, running("run_2"), { inFlight: true }, { next: "armed" }],
     ["in flight: a non-asked pause keeps the wake held", compacting(), running("run_2"), { inFlight: true }, { next: "compacting", hold: true }],
+    ["in flight: startTurn reconciliation keeps the wake held before START_LAND_MS (unless question pending)", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - 1_000) }), ended("run_2"), { inFlight: true }, { next: "asked", hold: true }],
+    ["in flight: startTurn reconciliation does not hold a pending question", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - 1_000) }), ended("run_2", "completed", QUESTION), { inFlight: true }, { next: "asked", hold: false }],
+    ["in flight: startTurn reconciliation releases hold past START_LAND_MS", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - START_LAND_MS) }), ended("run_2"), { inFlight: true }, { next: "asked", hold: false }],
     ["asked: waits for the turn", asked(), running("run_1"), {}, { next: "asked", ask: false }],
+    ["asked (startTurn, not sent): sends while idle with background work", asked({ startTurn: true, asked: undefined }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", ask: true }],
+    ["asked (startTurn, attempted): reconciles against projection when a new run appears", asked({ startTurn: true, asked: undefined, attempts: 1 }), running("run_2"), {}, { next: "asked", resolveStart: true }],
+    ["asked (startTurn, sent): waits with bounded deadline while new turn has not appeared yet", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - 1_000) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: true, ask: false, scheduleAt: NOW - 1_000 + START_LAND_MS }],
+    ["asked (startTurn, sent): releases hold and resolves at landing deadline", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - START_LAND_MS) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: false, resolveStart: true }],
+    ["asked (startTurn, sent): resolves against projection when a new run appears", asked({ startTurn: true, asked: "start", askedAt: iso(NOW - 1_000) }), running("run_2"), {}, { next: "asked", hold: true, resolveStart: true, scheduleAt: NOW - 1_000 + START_LAND_MS }],
+    ["asked (startTurn, adopted): waits while pause turn runs", asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), running("run_2"), {}, { next: "asked", ask: false }],
+    ["asked (startTurn, adopted): waits while shell snapshot still shows original run", asked({ startTurn: true, asked: "start", pauseRunId: "run_2", askedAt: iso(NOW - 1_000) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: true, ask: false, scheduleAt: NOW - 1_000 + START_LAND_MS }],
+    ["asked (startTurn, adopted): shell catch-up counts from adoptedAt, not an older askedAt", asked({ startTurn: true, asked: "start", pauseRunId: "run_2", askedAt: iso(NOW - START_LAND_MS - 5_000), adoptedAt: iso(NOW - 1_000) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: true, ask: false, scheduleAt: NOW - 1_000 + START_LAND_MS }],
+    ["asked (startTurn, exhausted): reconciles without sending again", asked({ startTurn: true, asked: undefined, attempts: 3, askExhaustedAt: iso(NOW - 1_000) }), ended("run_1"), { heldForWork: true, backgroundWork: true }, { next: "asked", hold: false, resolveStart: true, scheduleAt: NOW - 1_000 + START_LAND_MS }],
+    ["asked (startTurn, adopted) -> compacting when pause turn completes", asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), ended("run_2"), {}, { next: "compacting", hold: true, ended: { runId: "run_2", at: iso(NOW - 1_000) }, compact: true }],
     ["asked (not sent): sends again", asked({ asked: undefined }), running("run_1"), {}, { next: "asked", ask: true }],
     ["asked (not sent): not during a back-off", asked({ asked: undefined }), running("run_1"), { ready: false }, { next: "asked", ask: false }],
     ["asked (not sent): not before retryAt", asked({ asked: undefined, retryAt: iso(NOW + 1) }), running("run_1"), {}, { next: "asked", ask: false }],
@@ -122,8 +139,13 @@ describe("nextPausePhase: every drop reason", () => {
     ["snoozed", compacting(), running("run_2"), { snoozed: true }],
     ["off", armed, running("run_2"), { th: { session: null, weekly: 2 } }],
     ["already-asked", armed, running("run_1"), { pauseAsked: "run_1" }],
+    ["already-asked", armed, ended("run_1"), { heldForWork: true, backgroundWork: true, pauseAsked: "run_1" }],
     ["cannot-steer", armed, running("run_1"), { notSteerable: "run_1" }],
     ["moved-on", asked(), running("run_2")],
+    ["moved-on", asked({ startTurn: true, asked: undefined }), running("run_2")],
+    ["ended-on-its-own", asked({ startTurn: true, asked: undefined }), ended("run_1")],
+    ["moved-on", asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), running("run_3")],
+    ["ended-failed", asked({ startTurn: true, asked: "start", pauseRunId: "run_2" }), ended("run_2", "failed")],
     ["off", asked({ asked: undefined }), running("run_1"), { th: { session: null, weekly: 2 } }],
     ["ended-failed", asked(), ended("run_1", "failed")],
     ["ended-on-its-own", asked({ asked: undefined }), ended("run_1")],
