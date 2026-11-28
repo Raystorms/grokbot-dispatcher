@@ -309,6 +309,29 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.equal(daemonPick.instance, "codex");
     assert.equal(daemonPick.fallback, undefined);
     assert.equal(daemonPick.pace.slack, 35);
+
+    // Mixed prefixed buckets: a weekly `primary` + another bucket's `secondary` must never trip the session floor.
+    const mixedWeeklyOnly = account("codex", [
+      win("codex:primary", 10, halfWeek, { kind: "weekly" }),
+      win("extra:secondary", 80, halfWeek, { kind: "weekly" }),
+    ]);
+    const mixedPick = pickCandidate({ role: "review", accounts: [mixedWeeklyOnly], nowMs: NOW });
+    assert.equal(mixedPick.instance, "codex");
+    assert.equal(mixedPick.fallback, undefined);
+    assert.equal(mixedPick.forced, undefined);
+    assert.equal(mixedPick.pace.weeklyWindowId, "primary");
+    assert.equal(mixedPick.pace.weeklyLeft, 10);
+    assert.equal(mixedPick.pace.sessionLeft, null);
+
+    // Mixed prefixed buckets: a tighter weekly `primary` must not hide a real session `primary` in another bucket.
+    const mixedWithSession = account("codex", [
+      win("codex:primary", 5, halfWeek, { kind: "weekly" }),
+      win("extra:primary", 8, soon5h, { kind: "session" }),
+    ]);
+    assert.throws(
+      () => pickCandidate({ difficulty: 3, instance: "codex", accounts: [mixedWithSession], nowMs: NOW }),
+      (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 1 && e.details.belowFloor[0].percentLeft === 8,
+    );
   });
 
   it("keeps fallback behaviour and accurate missing-window reasons when limits are genuinely missing or invalid", () => {
@@ -348,6 +371,19 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.equal(aloneEmpty.instance, "codex");
     assert.equal(aloneEmpty.fallback, true);
     assert.match(aloneEmpty.reason, /missing weekly window "secondary"; only option left/);
+
+    // Native codex backend preserves an unreadable primary window so the picker falls back instead of skipping the floor.
+    const daemonBadPrimary = codexUsageSummary({
+      rateLimits: {
+        planType: "plus",
+        primary: { usedPercent: null, windowDurationMins: 300, resetsAt: Math.floor((NOW + 2 * HOUR_MS) / 1000) },
+        secondary: { usedPercent: 10, windowDurationMins: 7 * 24 * 60, resetsAt: Math.floor((NOW + 3.5 * DAY_MS) / 1000) },
+      },
+    });
+    assert.equal(daemonBadPrimary.minRemainingPercent, 90);
+    const badDaemonPick = pickCandidate({ role: "review", accounts: [daemonBadPrimary, claudeHealthy], nowMs: NOW });
+    assert.equal(badDaemonPick.instance, "claudeAgent");
+    assert.ok(badDaemonPick.dropped.some((d) => d.instance === "codex" && d.reason === 'invalid session window "primary"'));
   });
 
   it("matches windows strictly by id, never by label", () => {
