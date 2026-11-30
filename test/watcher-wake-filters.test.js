@@ -216,8 +216,9 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
   it("nudges the thread once instead of waking the bot; the turn that carries on wakes it, listing the nudged end", async () => {
     const s = setup();
     s.env.items = turn(1, { early: true });
+    s.env.messages = [{ id: "monitor", role: "user", createdBy: "agent", creationSource: "server", createdAt: at(25) }];
     await s.start(running(1, 0));
-    await s.show(60, completed(1, 0, 60));
+    await s.show(60, completed(1, 0, 60, { latestUserMessageAt: at(25) }));
     await s.show(106);
     assert.deepEqual(s.posts, [], "no wake for the cut-off turn");
     assert.deepEqual(s.sends.map((m) => [m.threadId, m.text]), [[THREAD_ID, NUDGE_MESSAGE]]);
@@ -285,17 +286,18 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
   });
 
-  for (const [label, fields] of [
+  for (const [label, fields, shellFields] of [
     ["a T3 bot message", { id: "steer", createdBy: "agent", creationSource: "mcp" }],
     ["a relayed user answer", { id: "async-answer:req_1", createdBy: "user", creationSource: "server" }],
     ["a message outside the projection", null],
+    ["a native bot message outside the projection", null, { latestUserMessageAt: at(25) }],
   ]) {
     it(`wakes the bot when a run took ${label} without replying`, async () => {
       const s = setup();
       s.env.items = turn(1, { early: true }).slice(1);
       s.env.messages = fields ? [{ ...fields, role: "user", createdAt: at(25) }] : [];
       await s.start(running(1, 0));
-      await s.show(60, completed(1, 0, 60, fields ? {} : { latestUserAuthoredMessageAt: at(25) }));
+      await s.show(60, completed(1, 0, 60, shellFields ?? (fields ? {} : { latestUserAuthoredMessageAt: at(25) })));
       await s.show(106);
       assert.deepEqual(s.sends, []);
       assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
@@ -337,23 +339,28 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.deepEqual(dry.state, told(failed.state));
   });
 
-  it("ending early again after the nudge wakes the bot, saying so", async () => {
-    const s = setup();
-    s.env.items = turn(1, { early: true });
-    await s.start(running(1, 0));
-    await s.show(60, completed(1, 0, 60));
-    await s.show(106);
-    const nudge = { type: "user_message", messageId: s.sends[0].messageId, runId: run(2), startedAt: at(109) };
-    const [reply, ...tail] = turn(2, { early: true });
-    s.env.items = [...turn(1, { early: true }), { item: nudge }, { item: { ...reply.item, completedAt: at(180) } }, ...tail];
-    await s.show(110, running(2, 110));
-    await s.show(200, completed(2, 110, 200, { latestUserAuthoredMessageAt: at(109) }));
-    await s.show(246);
-    assert.equal(s.sends.length, 1, "nudged once only");
-    assert.equal(s.posts.length, 1);
-    assert.deepEqual([s.posts[0].earlyEnd, s.posts[0].nudged?.runId], [true, run(1)]);
-    assert.match(withHints(s.posts[0]).next, /^ended-early-again:/);
-  });
+  for (const kind of ["recorded", "truncated", "legacy"]) {
+    it(`ending early again after a ${kind} nudge wakes the bot, saying so`, async () => {
+      const s = setup();
+      s.env.items = turn(1, { early: true });
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+      const { messageId } = s.sends[0];
+      const nudge = { type: "user_message", messageId, runId: run(2), startedAt: at(109), text: NUDGE_MESSAGE };
+      s.env.runs = [{ id: run(2), userMessageId: messageId }];
+      if (kind === "legacy") delete s.sentIds[0].kind;
+      const [reply, ...tail] = turn(2, { early: true });
+      s.env.items = [...turn(1, { early: true }), ...(kind === "truncated" ? [] : [{ item: nudge }]), { item: { ...reply.item, completedAt: at(180) } }, ...tail];
+      await s.show(110, running(2, 110));
+      await s.show(200, completed(2, 110, 200, { latestUserAuthoredMessageAt: at(109) }));
+      await s.show(246);
+      assert.equal(s.sends.length, 1, "nudged once only");
+      assert.equal(s.posts.length, 1);
+      assert.deepEqual([s.posts[0].earlyEnd, s.posts[0].nudged?.runId], [true, run(1)]);
+      assert.match(withHints(s.posts[0]).next, /^ended-early-again:/);
+    });
+  }
 
   it("a nudge that starts nothing: the turn still wakes the bot a stall window later", async () => {
     const s = setup({ stallMs: 10 * 60_000 });
