@@ -11,6 +11,7 @@ import { endedMidStep } from "../lib/wake/result.js";
 import { staleReason } from "../lib/watcher/core/stale.js";
 import { withHints } from "../lib/wake/hints.js";
 import { NUDGE_MESSAGE } from "../lib/wake/policy.js";
+import { PAUSE_MESSAGE } from "../lib/usage/pause/policy.js";
 import { THREAD_ID } from "./fixtures.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,10 +80,13 @@ function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, st
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     ...(stallMs ? { stallMs } : {}),
-    fetchResultProjection: async () => ({ runs: env.runs ?? [], visibleTurnItems: env.items, messages: env.messages }),
+    fetchResultProjection: async () => ({ runs: env.runs ?? [], visibleTurnItems: env.items, messages: env.messages, turnItems: env.turnItems }),
     messageIds: () => ({ commandId: `cmd_${++ids}`, messageId: `msg_${ids}` }),
     recordSent: (bot, threadId, messageId, kind) => sentIds.push({ bot, threadId, messageId, kind }),
-    readSent: () => ({ messageKinds: new Map(sentIds.map(({ messageId, kind }) => [messageId, kind])) }),
+    readSent: () => ({
+      messages: new Map(sentIds.map(({ messageId, bot }) => [messageId, bot])),
+      messageKinds: new Map(sentIds.map(({ messageId, kind }) => [messageId, kind])),
+    }),
     sendMessage: async (threadId, message) => {
       if (sendFails) throw new Error("T3 is unreachable");
       sends.push({ threadId, ...message });
@@ -269,20 +273,32 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
   });
 
-  it("wakes the bot when a turn starts from a dispatcher pause and ends before replying", async () => {
+  it("uses raw run items when a user message was queued before the run and steered into it later", async () => {
     const s = setup();
-    s.sentIds.push({ bot: "CoreBot", messageId: "pause", kind: "pause", threadId: THREAD_ID });
-    s.env.runs = [{ id: run(1), userMessageId: "pause" }];
-    s.env.items = [
-      { item: { type: "user_message", messageId: "pause", runId: run(1), createdBy: "user", startedAt: at(-1) } },
-      ...turn(1, { early: true }).slice(1),
-    ];
+    s.env.runs = [{ id: run(1), userMessageId: "prompt" }];
+    s.env.turnItems = [{ type: "user_message", messageId: "steer", runId: run(1), createdBy: "user", startedAt: at(-1) }];
+    s.env.items = turn(1, { early: true }).slice(1);
     await s.start(running(1, 0));
     await s.show(60, completed(1, 0, 60));
     await s.show(106);
     assert.deepEqual(s.sends, []);
     assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
   });
+
+  for (const kind of ["pause", undefined]) {
+    it(`wakes the bot when a turn starts from a ${kind ? "" : "legacy "}dispatcher pause and ends before replying`, async () => {
+      const s = setup();
+      s.sentIds.push({ bot: "CoreBot", messageId: "pause", kind, threadId: THREAD_ID });
+      s.env.runs = [{ id: run(1), userMessageId: "pause" }];
+      s.env.messages = [{ id: "pause", role: "user", createdBy: "user", createdAt: at(-1), ...(kind ? {} : { text: PAUSE_MESSAGE }) }];
+      s.env.items = turn(1, { early: true }).slice(1);
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+      assert.deepEqual(s.sends, []);
+      assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+    });
+  }
 
   it("a dry run never nudges (only posting the nudge tells whether it lands): it goes the way of a nudge that could not be sent", async () => {
     const script = async (s) => {
