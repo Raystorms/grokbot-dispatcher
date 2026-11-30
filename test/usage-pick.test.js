@@ -17,6 +17,7 @@ import {
 } from "../lib/usage/pick-config.js";
 import { countWorkingThreads, pickCandidate, readWorkingThreads } from "../lib/usage/pick.js";
 import { computeWeeklyPace } from "../lib/usage/pick-evaluate.js";
+import { usageSummary as codexUsageSummary } from "../lib/backend/codex/usage.js";
 import { summarizeProvider } from "../lib/backend/t3/usage.js";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
@@ -232,19 +233,22 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     }
   });
 
-  it("requires a usable session window before ranking: missing session window goes to noLimits pool", () => {
+  it("ranks weekly-only accounts normally without fallback for every role and difficulty", () => {
+    // Weekly window at the configured weeklyWindowId with no session window -> skips session floor, ranks on weekly slack.
     const accounts = [
-      // Valid weekly (+40% slack) but missing five_hour session window -> routed to noLimits, NOT eligible.
-      account("claudeAgent", [win("seven_day", 90, halfWeek)]),
-      // Eligible candidate with lower slack (+5%) must still beat the missing-session candidate.
-      account("antigravity", [win("gemini-5h", 50, soon5h, { kind: "session" }), win("gemini-weekly", 55, halfWeek)]),
+      account("claudeAgent", [win("seven_day", 90, halfWeek)]), // +40% weekly slack, no 5h window
+      account("antigravity", [win("gemini-5h", 50, soon5h, { kind: "session" }), win("gemini-weekly", 55, halfWeek)]), // +5% slack
     ];
-    const picked = pickCandidate({ difficulty: 5, accounts, nowMs: NOW });
-    assert.equal(picked.instance, "antigravity");
+    const picked = pickCandidate({ difficulty: 5, accounts, minSession: "50", nowMs: NOW });
+    assert.equal(picked.instance, "claudeAgent");
     assert.equal(picked.fallback, undefined);
-    assert.ok(picked.dropped.some((d) => d.instance === "claudeAgent" && /missing session window/.test(d.reason)));
+    assert.equal(picked.pace.weeklyWindowId, "seven_day");
+    assert.equal(picked.pace.sessionWindowId, undefined);
+    assert.equal(picked.pace.sessionLeft, null);
+    assert.equal(picked.pace.slack, 40);
+    assert.doesNotMatch(picked.reason, /fallback|session left/);
 
-    // Settings override omitting sessionWindowId also routes to noLimits, never enters eligible with sessionLeft: null.
+    // Settings override omitting sessionWindowId also ranks normally on weekly slack.
     const noSessionCfg = {
       pick: {
         difficulties: {
@@ -256,8 +260,161 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
       },
     };
     const pickedNoSess = pickCandidate({ difficulty: 5, accounts, settings: noSessionCfg, nowMs: NOW });
-    assert.equal(pickedNoSess.instance, "antigravity");
-    assert.ok(pickedNoSess.dropped.some((d) => d.instance === "claudeAgent" && /no session window configured/.test(d.reason)));
+    assert.equal(pickedNoSess.instance, "claudeAgent");
+    assert.equal(pickedNoSess.fallback, undefined);
+    assert.equal(pickedNoSess.pace.sessionLeft, null);
+
+    // Codex Pro: single weekly window in the `primary` slot (`kind: "weekly"`), no `secondary` window.
+    const codexPro = account("codex", [win("primary", 85, halfWeek, { kind: "weekly", label: "Weekly" })]);
+    const claudeLower = account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 60, halfWeek)]);
+    const claudeHigher = account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 95, halfWeek)]);
+
+    // Review role and coding difficulties (3, 2, 1): Codex Pro wins on +35% slack vs Claude's +10%, not as fallback.
+    for (const opts of [{ role: "review" }, { difficulty: 3 }, { difficulty: 2 }, { difficulty: 1 }]) {
+      const winPick = pickCandidate({ ...opts, accounts: [codexPro, claudeLower], nowMs: NOW });
+      assert.equal(winPick.instance, "codex", JSON.stringify(opts));
+      assert.equal(winPick.fallback, undefined);
+      assert.equal(winPick.pace.weeklyWindowId, "primary");
+      assert.equal(winPick.pace.sessionWindowId, undefined);
+      assert.equal(winPick.pace.sessionLeft, null);
+      assert.equal(winPick.pace.slack, 35);
+
+      // Loses normally when another account has higher weekly slack.
+      const losePick = pickCandidate({ ...opts, accounts: [codexPro, claudeHigher], nowMs: NOW });
+      assert.equal(losePick.instance, "claudeAgent", JSON.stringify(opts));
+      assert.equal(losePick.fallback, undefined);
+      assert.equal(losePick.runnerUp.instance, "codex");
+      assert.equal(losePick.runnerUp.slack, 35);
+      assert.equal(losePick.runnerUp.sessionLeft, null);
+    }
+
+    // Prefixed single-slot weekly Codex Pro (`<limit>:primary`, `kind: "weekly"`).
+    const prefixedPro = account("codex", [win("codex_pro:primary", 90, halfWeek, { kind: "weekly" })]);
+    const prefixedPick = pickCandidate({ role: "review", accounts: [prefixedPro, claudeLower], nowMs: NOW });
+    assert.equal(prefixedPick.instance, "codex");
+    assert.equal(prefixedPick.fallback, undefined);
+    assert.equal(prefixedPick.pace.weeklyWindowId, "primary");
+    assert.equal(prefixedPick.pace.slack, 40);
+
+    // Native codex backend usageSummary marks a 7-day primary window as `kind: "weekly"` so picker ranks it normally.
+    const daemonPro = codexUsageSummary({
+      rateLimits: {
+        planType: "pro",
+        primary: { usedPercent: 15, windowDurationMins: 7 * 24 * 60, resetsAt: Math.floor((NOW + 3.5 * DAY_MS) / 1000) },
+      },
+    });
+    assert.equal(daemonPro.windows.length, 1);
+    assert.equal(daemonPro.windows[0].kind, "weekly");
+    const daemonPick = pickCandidate({ role: "review", accounts: [daemonPro, claudeLower], nowMs: NOW });
+    assert.equal(daemonPick.instance, "codex");
+    assert.equal(daemonPick.fallback, undefined);
+    assert.equal(daemonPick.pace.slack, 35);
+
+    // Mixed prefixed buckets: a weekly `primary` + another bucket's `secondary` must never trip the session floor.
+    const mixedWeeklyOnly = account("codex", [
+      win("codex:primary", 10, halfWeek, { kind: "weekly" }),
+      win("extra:secondary", 80, halfWeek, { kind: "weekly" }),
+    ]);
+    const mixedPick = pickCandidate({ role: "review", accounts: [mixedWeeklyOnly], nowMs: NOW });
+    assert.equal(mixedPick.instance, "codex");
+    assert.equal(mixedPick.fallback, undefined);
+    assert.equal(mixedPick.forced, undefined);
+    assert.equal(mixedPick.pace.weeklyWindowId, "primary");
+    assert.equal(mixedPick.pace.weeklyLeft, 10);
+    assert.equal(mixedPick.pace.sessionLeft, null);
+
+    // Mixed prefixed buckets: a tighter weekly `primary` must not hide a real session `primary` in another bucket.
+    const mixedWithSession = account("codex", [
+      win("codex:primary", 5, halfWeek, { kind: "weekly" }),
+      win("extra:primary", 8, soon5h, { kind: "session" }),
+    ]);
+    assert.throws(
+      () => pickCandidate({ difficulty: 3, instance: "codex", accounts: [mixedWithSession], nowMs: NOW }),
+      (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 1 && e.details.belowFloor[0].percentLeft === 8,
+    );
+
+    // Mixed prefixed buckets: an expired weekly `primary` (1% stale) must not mask a live `secondary` (10% left).
+    const expiredPrimaryLiveSecondary = account("codex", [
+      win("codex:primary", 1, isoIn(-HOUR_MS), { kind: "weekly" }),
+      win("extra:secondary", 10, halfWeek, { kind: "weekly" }),
+    ]);
+    const liveWeeklyPick = pickCandidate({ role: "review", accounts: [expiredPrimaryLiveSecondary], nowMs: NOW });
+    assert.equal(liveWeeklyPick.pace.weeklyWindowId, "secondary");
+    assert.equal(liveWeeklyPick.pace.weeklyLeft, 10);
+    assert.equal(liveWeeklyPick.pace.slack, -40);
+
+    // Mixed prefixed buckets: an expired unreadable `secondary` must not mask a valid live weekly `primary`.
+    const expiredUnreadableSecondary = account("codex", [
+      { id: "extra:secondary", kind: "weekly", usedPercent: null, remainingPercent: null, resetsAt: isoIn(-HOUR_MS) },
+      win("codex:primary", 100, halfWeek, { kind: "weekly" }),
+    ]);
+    const liveOverUnreadable = pickCandidate({ role: "review", accounts: [expiredUnreadableSecondary], nowMs: NOW });
+    assert.equal(liveOverUnreadable.fallback, undefined);
+    assert.equal(liveOverUnreadable.pace.weeklyWindowId, "primary");
+    assert.equal(liveOverUnreadable.pace.weeklyLeft, 100);
+    assert.equal(liveOverUnreadable.pace.slack, 50);
+  });
+
+  it("keeps fallback behaviour and accurate missing-window reasons when limits are genuinely missing or invalid", () => {
+    const claudeHealthy = account("claudeAgent", [win("five_hour", 80, soon5h, { kind: "session" }), win("seven_day", 55, halfWeek)]);
+
+    // Session-only account (no weekly window at all) -> missing weekly window "secondary", routed to noLimits.
+    const sessionOnly = account("codex", [win("primary", 90, soon5h, { kind: "session" })]);
+    const withHealthy = pickCandidate({ role: "review", accounts: [sessionOnly, claudeHealthy], nowMs: NOW });
+    assert.equal(withHealthy.instance, "claudeAgent");
+    assert.ok(withHealthy.dropped.some((d) => d.instance === "codex" && d.reason === 'missing weekly window "secondary"'));
+
+    const aloneSessionOnly = pickCandidate({ role: "review", accounts: [sessionOnly], nowMs: NOW });
+    assert.equal(aloneSessionOnly.instance, "codex");
+    assert.equal(aloneSessionOnly.fallback, true);
+    assert.match(aloneSessionOnly.reason, /missing weekly window "secondary"; only option left/);
+
+    // Invalid weekly window on a Codex Pro weekly-only account names "primary", not "secondary".
+    const invalidPro = account("codex", [{ id: "primary", kind: "weekly", usedPercent: null, remainingPercent: null, resetsAt: halfWeek }], { limitsAvailable: true });
+    const aloneInvalidPro = pickCandidate({ role: "review", accounts: [invalidPro], nowMs: NOW });
+    assert.equal(aloneInvalidPro.instance, "codex");
+    assert.equal(aloneInvalidPro.fallback, true);
+    assert.match(aloneInvalidPro.reason, /invalid weekly window "primary"; only option left/);
+
+    // Present but unreadable session window still routes to noLimits naming the session window.
+    const badSession = account("claudeAgent", [
+      { id: "five_hour", kind: "session", usedPercent: null, remainingPercent: null, resetsAt: soon5h },
+      win("seven_day", 90, halfWeek),
+    ]);
+    const agHealthy = account("antigravity", [win("gemini-5h", 50, soon5h, { kind: "session" }), win("gemini-weekly", 55, halfWeek)]);
+    const pickedBadSess = pickCandidate({ difficulty: 5, accounts: [badSession, agHealthy], nowMs: NOW });
+    assert.equal(pickedBadSess.instance, "antigravity");
+    assert.ok(pickedBadSess.dropped.some((d) => d.instance === "claudeAgent" && d.reason === 'invalid session window "five_hour"'));
+
+    // Empty windows array with limitsAvailable: true -> missing weekly window.
+    const emptyWindows = account("codex", [], { limitsAvailable: true });
+    const aloneEmpty = pickCandidate({ role: "review", accounts: [emptyWindows], nowMs: NOW });
+    assert.equal(aloneEmpty.instance, "codex");
+    assert.equal(aloneEmpty.fallback, true);
+    assert.match(aloneEmpty.reason, /missing weekly window "secondary"; only option left/);
+
+    // Native codex backend preserves an unreadable primary window so the picker falls back instead of skipping the floor.
+    const daemonBadPrimary = codexUsageSummary({
+      rateLimits: {
+        planType: "plus",
+        primary: { usedPercent: null, windowDurationMins: 300, resetsAt: Math.floor((NOW + 2 * HOUR_MS) / 1000) },
+        secondary: { usedPercent: 10, windowDurationMins: 7 * 24 * 60, resetsAt: Math.floor((NOW + 3.5 * DAY_MS) / 1000) },
+      },
+    });
+    assert.equal(daemonBadPrimary.minRemainingPercent, 90);
+    const badDaemonPick = pickCandidate({ role: "review", accounts: [daemonBadPrimary, claudeHealthy], nowMs: NOW });
+    assert.equal(badDaemonPick.instance, "claudeAgent");
+    assert.ok(badDaemonPick.dropped.some((d) => d.instance === "codex" && d.reason === 'invalid session window "primary"'));
+
+    // Multi-bucket prefixed sessions: an unreadable session window in one bucket is preserved, not hidden by another bucket.
+    const mixedBadSession = account("codex", [
+      { id: "codex:primary", kind: "session", usedPercent: null, remainingPercent: null, resetsAt: soon5h },
+      win("extra:primary", 95, soon5h, { kind: "session" }),
+      win("extra:secondary", 90, halfWeek, { kind: "weekly" }),
+    ]);
+    const mixedBadPick = pickCandidate({ role: "review", accounts: [mixedBadSession, claudeHealthy], nowMs: NOW });
+    assert.equal(mixedBadPick.instance, "claudeAgent");
+    assert.ok(mixedBadPick.dropped.some((d) => d.instance === "codex" && d.reason === 'invalid session window "primary"'));
   });
 
   it("matches windows strictly by id, never by label", () => {
