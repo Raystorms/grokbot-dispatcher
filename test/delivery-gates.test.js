@@ -46,6 +46,8 @@ function view(it, o = {}) {
   // `current: undefined` is the thread gone: only a row without `current` gets the idle thread.
   const v = { current: "current" in o ? current : idle(), rec, takeoverOn, stallMs: 600_000, nowMs: () => NOW_MS, runOrdinal: (r) => Number(String(r).replace(/\D/g, "")) || 0 };
   for (const [k, val] of Object.entries({ ...reads, ...rest })) v[k] = () => val;
+  // The request the thread shows: its own unless a row names one (a delegated helper's).
+  if (!("shownRequestId" in rest)) v.shownRequestId = () => v.current?.pendingRuntimeRequest?.id ?? null;
   return v;
 }
 
@@ -120,6 +122,8 @@ table("request-gone", [
   ["another request shown in its place: left unrecorded", question, { current: idle({ pendingRuntimeRequest: { id: "req_2" } }) }, { event: "skip-request-gone", once: true, outcome: null }],
   ["over a held wake: left unrecorded", question, { rec: { outcome: "cap-held" } }, { event: "skip-request-gone", once: true, outcome: null }],
   ["still waiting", question, { current: idle({ pendingRuntimeRequest: { id: "req_1" } }) }, null],
+  ["still waiting on a delegated helper", approval, { shownRequestId: "req_1" }, null],
+  ["a helper's other request shown in its place: left unrecorded", approval, { shownRequestId: "req_2" }, { event: "skip-request-gone", once: true, outcome: null }],
   ["not a request", item(), {}, null],
   ["the thread gone", question, { current: undefined }, null],
 ]);
