@@ -465,6 +465,20 @@ describe("wake groups: a member the bot already read", () => {
     assert.deepEqual([a.state, a.runId, a.alreadyRead, a.foldedEnds], ["carried", run("th_a", 2), undefined, undefined]);
   });
 
+  it("a held end folded when the member moved on, then read, is not carried in its next wake", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    await s.show(2, running("th_a", 2), running("th_b"));
+    await s.show(5, completed("th_a", 2, 5), running("th_b"));
+    // The bot read A at 3 (after run 1, before run 2 ended); the watcher first sees it once run 2 is held.
+    s.reads.th_a = iso(3);
+    await s.show(9, completed("th_a", 2, 5), completed("th_b", 1, 9));
+    const [a] = s.posts[0].group.members;
+    assert.deepEqual([a.state, a.runId, a.foldedEnds], ["carried", run("th_a", 2), undefined], "run 1 was read after it ended");
+    assert.ok(s.logs.some((l) => l.event === "skip-folded-read" && l.threadId === "th_a"));
+  });
+
   it("every held member read and nobody left working: no wake at all", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"));
