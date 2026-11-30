@@ -561,7 +561,7 @@ describe("low-usage pause: the watcher", () => {
     });
     await t.show(running("run_1"));
     assert.equal(projections.length, 1, "asked how to reach the turn, with the thread's projection");
-    assert.deepEqual(sent, [{ threadId: "a", text: PAUSE_MESSAGE, commandId: "cmd-1", messageId: "msg-1", delivery: { into: "turn" } }]);
+    assert.deepEqual(sent, [{ threadId: "a", text: PAUSE_MESSAGE, commandId: "cmd-1", messageId: "msg-1", kind: "pause", delivery: { into: "turn" } }]);
     assert.deepEqual(t.recorded, ["msg-1"], "in the sent log first");
     assert.equal(t.state.pauses.a.asked, "steer");
     await t.show(ended("run_1", "completed", t.now()));

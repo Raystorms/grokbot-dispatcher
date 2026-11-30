@@ -11,6 +11,7 @@ import { endedMidStep } from "../lib/wake/result.js";
 import { staleReason } from "../lib/watcher/core/stale.js";
 import { withHints } from "../lib/wake/hints.js";
 import { NUDGE_MESSAGE } from "../lib/wake/policy.js";
+import { PAUSE_MESSAGE } from "../lib/usage/pause/policy.js";
 import { THREAD_ID } from "./fixtures.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,9 +80,13 @@ function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, st
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     ...(stallMs ? { stallMs } : {}),
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: env.items }),
+    fetchResultProjection: async () => ({ runs: env.runs ?? [], visibleTurnItems: env.items, messages: env.messages, turnItems: env.turnItems }),
     messageIds: () => ({ commandId: `cmd_${++ids}`, messageId: `msg_${ids}` }),
-    recordSent: (bot, threadId, messageId) => sentIds.push({ bot, threadId, messageId }),
+    recordSent: (bot, threadId, messageId, kind) => sentIds.push({ bot, threadId, messageId, kind }),
+    readSent: () => ({
+      messages: new Map(sentIds.map(({ messageId, bot }) => [messageId, bot])),
+      messageKinds: new Map(sentIds.map(({ messageId, kind }) => [messageId, kind])),
+    }),
     sendMessage: async (threadId, message) => {
       if (sendFails) throw new Error("T3 is unreachable");
       sends.push({ threadId, ...message });
@@ -193,6 +198,7 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     const p = (items) => ({ visibleTurnItems: items });
     assert.equal(endedMidStep(p(turn(1, { early: true })), run(1)), true);
     assert.equal(endedMidStep(p(turn(1)), run(1)), false);
+    assert.equal(endedMidStep(p([...turn(1), { item: { type: "system_notice", runId: run(1) } }]), run(1)), false);
     // The fixture ends every turn with T3's checkpoint item, which is no step: message → checkpoint is a finished turn,
     // step → checkpoint is still mid-step.
     assert.equal(turn(1).at(-1).item.type, "checkpoint");
@@ -210,12 +216,13 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
   it("nudges the thread once instead of waking the bot; the turn that carries on wakes it, listing the nudged end", async () => {
     const s = setup();
     s.env.items = turn(1, { early: true });
+    s.env.messages = [{ id: "monitor", role: "user", createdBy: "agent", creationSource: "server", createdAt: at(25) }];
     await s.start(running(1, 0));
-    await s.show(60, completed(1, 0, 60));
+    await s.show(60, completed(1, 0, 60, { latestUserMessageAt: at(25) }));
     await s.show(106);
     assert.deepEqual(s.posts, [], "no wake for the cut-off turn");
     assert.deepEqual(s.sends.map((m) => [m.threadId, m.text]), [[THREAD_ID, NUDGE_MESSAGE]]);
-    assert.deepEqual(s.sentIds.map((r) => [r.bot, r.messageId]), [["CoreBot", s.sends[0].messageId]], "recorded as the bot's before it went out");
+    assert.deepEqual(s.sentIds, [{ bot: "CoreBot", messageId: s.sends[0].messageId, kind: "nudge", threadId: THREAD_ID }]);
     assert.ok(s.logs.some((l) => l.event === "wake-nudged" && l.runId === run(1)));
 
     s.env.items = [...turn(1, { early: true }), ...turn(2)];
@@ -232,6 +239,85 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.equal(withHints(w).readNeeded, false, "the nudged end has nothing of its own to read");
     assert.equal(s.sends.length, 1);
   });
+
+  for (const toolAfter of [false, true]) {
+    it(`wakes the bot for a mid-run pause answered with a handoff${toolAfter ? " followed by a tool" : ""}`, async () => {
+      const s = setup();
+      const [reply, ...tail] = turn(1, { early: toolAfter });
+      const handoff = "Paused here. The review findings are ready for handoff.";
+      s.sentIds.push({ bot: "CoreBot", messageId: "pause", threadId: THREAD_ID });
+      s.env.items = [
+        { item: { type: "user_message", messageId: "pause", runId: run(1), createdBy: "user", startedAt: at(25), text: "Pause here and reply with a handoff." } },
+        { item: { ...reply.item, text: handoff, completedAt: at(59) } },
+        ...tail.slice(0, -1),
+        { item: { type: "system_notice", runId: run(1) } },
+        tail.at(-1),
+      ].map(({ item }, position) => ({ item, position }));
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+      assert.deepEqual(s.sends, []);
+      assert.deepEqual(s.posts.map((p) => [p.status, p.result.lastMessage.text, p.earlyEnd]), [["completed", handoff, undefined]]);
+    });
+  }
+
+  it("wakes the bot when a reply to the starting prompt is followed by a tool", async () => {
+    const s = setup();
+    s.env.runs = [{ id: run(1), userMessageId: "prompt" }];
+    const [reply, ...tail] = turn(1, { early: true });
+    s.env.messages = [{ id: "prompt", role: "user", createdBy: "user", createdAt: at(-1) }];
+    s.env.items = [{ item: { ...reply.item, completedAt: at(59) } }, ...tail];
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.sends, []);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+  });
+
+  it("uses raw run items when a user message was queued before the run and steered into it later", async () => {
+    const s = setup();
+    s.env.runs = [{ id: run(1), userMessageId: "prompt" }];
+    s.env.turnItems = [{ type: "user_message", messageId: "steer", runId: run(1), createdBy: "user", startedAt: at(-1) }];
+    s.env.items = turn(1, { early: true }).slice(1);
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.sends, []);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+  });
+
+  for (const [label, fields, shellFields] of [
+    ["a T3 bot message", { id: "steer", createdBy: "agent", creationSource: "mcp" }],
+    ["a relayed user answer", { id: "async-answer:req_1", createdBy: "user", creationSource: "server" }],
+    ["a message outside the projection", null],
+    ["a native bot message outside the projection", null, { latestUserMessageAt: at(25) }],
+  ]) {
+    it(`wakes the bot when a run took ${label} without replying`, async () => {
+      const s = setup();
+      s.env.items = turn(1, { early: true }).slice(1);
+      s.env.messages = fields ? [{ ...fields, role: "user", createdAt: at(25) }] : [];
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60, shellFields ?? (fields ? {} : { latestUserAuthoredMessageAt: at(25) })));
+      await s.show(106);
+      assert.deepEqual(s.sends, []);
+      assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+    });
+  }
+
+  for (const kind of ["pause", undefined]) {
+    it(`wakes the bot when a turn starts from a ${kind ? "" : "legacy "}dispatcher pause and ends before replying`, async () => {
+      const s = setup();
+      s.sentIds.push({ bot: "CoreBot", messageId: "pause", kind, threadId: THREAD_ID });
+      s.env.runs = [{ id: run(1), userMessageId: "pause" }];
+      s.env.messages = [{ id: "pause", role: "user", createdBy: "user", createdAt: at(-1), ...(kind ? {} : { text: PAUSE_MESSAGE }) }];
+      s.env.items = turn(1, { early: true }).slice(1);
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+      assert.deepEqual(s.sends, []);
+      assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+    });
+  }
 
   it("a dry run never nudges (only posting the nudge tells whether it lands): it goes the way of a nudge that could not be sent", async () => {
     const script = async (s) => {
@@ -253,21 +339,28 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.deepEqual(dry.state, told(failed.state));
   });
 
-  it("ending early again after the nudge wakes the bot, saying so", async () => {
-    const s = setup();
-    s.env.items = turn(1, { early: true });
-    await s.start(running(1, 0));
-    await s.show(60, completed(1, 0, 60));
-    await s.show(106);
-    s.env.items = [...turn(1, { early: true }), ...turn(2, { early: true })];
-    await s.show(110, running(2, 110));
-    await s.show(200, completed(2, 110, 200));
-    await s.show(246);
-    assert.equal(s.sends.length, 1, "nudged once only");
-    assert.equal(s.posts.length, 1);
-    assert.deepEqual([s.posts[0].earlyEnd, s.posts[0].nudged?.runId], [true, run(1)]);
-    assert.match(withHints(s.posts[0]).next, /^ended-early-again:/);
-  });
+  for (const kind of ["recorded", "truncated", "legacy"]) {
+    it(`ending early again after a ${kind} nudge wakes the bot, saying so`, async () => {
+      const s = setup();
+      s.env.items = turn(1, { early: true });
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+      const { messageId } = s.sends[0];
+      const nudge = { type: "user_message", messageId, runId: run(2), startedAt: at(109), text: NUDGE_MESSAGE };
+      s.env.runs = [{ id: run(2), userMessageId: messageId }];
+      if (kind === "legacy") delete s.sentIds[0].kind;
+      const [reply, ...tail] = turn(2, { early: true });
+      s.env.items = [...turn(1, { early: true }), ...(kind === "truncated" ? [] : [{ item: nudge }]), { item: { ...reply.item, completedAt: at(180) } }, ...tail];
+      await s.show(110, running(2, 110));
+      await s.show(200, completed(2, 110, 200, { latestUserAuthoredMessageAt: at(109) }));
+      await s.show(246);
+      assert.equal(s.sends.length, 1, "nudged once only");
+      assert.equal(s.posts.length, 1);
+      assert.deepEqual([s.posts[0].earlyEnd, s.posts[0].nudged?.runId], [true, run(1)]);
+      assert.match(withHints(s.posts[0]).next, /^ended-early-again:/);
+    });
+  }
 
   it("a nudge that starts nothing: the turn still wakes the bot a stall window later", async () => {
     const s = setup({ stallMs: 10 * 60_000 });
