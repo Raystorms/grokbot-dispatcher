@@ -79,9 +79,10 @@ function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, st
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
     ...(stallMs ? { stallMs } : {}),
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: env.items }),
+    fetchResultProjection: async () => ({ runs: env.runs ?? [], visibleTurnItems: env.items, messages: env.messages }),
     messageIds: () => ({ commandId: `cmd_${++ids}`, messageId: `msg_${ids}` }),
-    recordSent: (bot, threadId, messageId) => sentIds.push({ bot, threadId, messageId }),
+    recordSent: (bot, threadId, messageId, kind) => sentIds.push({ bot, threadId, messageId, kind }),
+    readSent: () => ({ messageKinds: new Map(sentIds.map(({ messageId, kind }) => [messageId, kind])) }),
     sendMessage: async (threadId, message) => {
       if (sendFails) throw new Error("T3 is unreachable");
       sends.push({ threadId, ...message });
@@ -193,6 +194,7 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     const p = (items) => ({ visibleTurnItems: items });
     assert.equal(endedMidStep(p(turn(1, { early: true })), run(1)), true);
     assert.equal(endedMidStep(p(turn(1)), run(1)), false);
+    assert.equal(endedMidStep(p([...turn(1), { item: { type: "system_notice", runId: run(1) } }]), run(1)), false);
     // The fixture ends every turn with T3's checkpoint item, which is no step: message → checkpoint is a finished turn,
     // step → checkpoint is still mid-step.
     assert.equal(turn(1).at(-1).item.type, "checkpoint");
@@ -215,7 +217,7 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     await s.show(106);
     assert.deepEqual(s.posts, [], "no wake for the cut-off turn");
     assert.deepEqual(s.sends.map((m) => [m.threadId, m.text]), [[THREAD_ID, NUDGE_MESSAGE]]);
-    assert.deepEqual(s.sentIds.map((r) => [r.bot, r.messageId]), [["CoreBot", s.sends[0].messageId]], "recorded as the bot's before it went out");
+    assert.deepEqual(s.sentIds, [{ bot: "CoreBot", messageId: s.sends[0].messageId, kind: "nudge", threadId: THREAD_ID }]);
     assert.ok(s.logs.some((l) => l.event === "wake-nudged" && l.runId === run(1)));
 
     s.env.items = [...turn(1, { early: true }), ...turn(2)];
@@ -231,6 +233,55 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     );
     assert.equal(withHints(w).readNeeded, false, "the nudged end has nothing of its own to read");
     assert.equal(s.sends.length, 1);
+  });
+
+  for (const toolAfter of [false, true]) {
+    it(`wakes the bot for a mid-run pause answered with a handoff${toolAfter ? " followed by a tool" : ""}`, async () => {
+      const s = setup();
+      const [reply, ...tail] = turn(1, { early: toolAfter });
+      const handoff = "Paused here. The review findings are ready for handoff.";
+      s.sentIds.push({ bot: "CoreBot", messageId: "pause", threadId: THREAD_ID });
+      s.env.items = [
+        { item: { type: "user_message", messageId: "pause", runId: run(1), createdBy: "user", startedAt: at(25), text: "Pause here and reply with a handoff." } },
+        { item: { ...reply.item, text: handoff, completedAt: at(59) } },
+        ...tail.slice(0, -1),
+        { item: { type: "system_notice", runId: run(1) } },
+        tail.at(-1),
+      ].map(({ item }, position) => ({ item, position }));
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60));
+      await s.show(106);
+      assert.deepEqual(s.sends, []);
+      assert.deepEqual(s.posts.map((p) => [p.status, p.result.lastMessage.text, p.earlyEnd]), [["completed", handoff, undefined]]);
+    });
+  }
+
+  it("wakes the bot when a reply to the starting prompt is followed by a tool", async () => {
+    const s = setup();
+    s.env.runs = [{ id: run(1), userMessageId: "prompt" }];
+    const [reply, ...tail] = turn(1, { early: true });
+    s.env.messages = [{ id: "prompt", role: "user", createdBy: "user", createdAt: at(-1) }];
+    s.env.items = [{ item: { ...reply.item, completedAt: at(59) } }, ...tail];
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.sends, []);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+  });
+
+  it("wakes the bot when a turn starts from a dispatcher pause and ends before replying", async () => {
+    const s = setup();
+    s.sentIds.push({ bot: "CoreBot", messageId: "pause", kind: "pause", threadId: THREAD_ID });
+    s.env.runs = [{ id: run(1), userMessageId: "pause" }];
+    s.env.items = [
+      { item: { type: "user_message", messageId: "pause", runId: run(1), createdBy: "user", startedAt: at(-1) } },
+      ...turn(1, { early: true }).slice(1),
+    ];
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(106);
+    assert.deepEqual(s.sends, []);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
   });
 
   it("a dry run never nudges (only posting the nudge tells whether it lands): it goes the way of a nudge that could not be sent", async () => {
@@ -259,7 +310,9 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     await s.start(running(1, 0));
     await s.show(60, completed(1, 0, 60));
     await s.show(106);
-    s.env.items = [...turn(1, { early: true }), ...turn(2, { early: true })];
+    const nudge = { type: "user_message", messageId: s.sends[0].messageId, runId: run(2), startedAt: at(109) };
+    const [reply, ...tail] = turn(2, { early: true });
+    s.env.items = [...turn(1, { early: true }), { item: nudge }, { item: { ...reply.item, completedAt: at(180) } }, ...tail];
     await s.show(110, running(2, 110));
     await s.show(200, completed(2, 110, 200));
     await s.show(246);

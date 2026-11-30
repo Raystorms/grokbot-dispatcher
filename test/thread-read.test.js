@@ -139,10 +139,14 @@ describe("read view", () => {
       item("u2", "user_message", { text: "typed in the app", messageId: "m-app", createdBy: "user" }),
       item("u3", "user_message", { text: "other bot", messageId: "m-other", createdBy: "user" }),
       item("u4", "user_message", { text: "scheduled", messageId: "m-sys", createdBy: "system" }),
+      item("u5", "user_message", { text: "Continue where you left off.", messageId: "m-nudge", createdBy: "user" }),
     ];
-    const sent = { messages: new Map([["m-bot", "CoreBot"], ["m-other", "ScribeBot"]]), requests: new Map() };
+    const sent = {
+      messages: new Map([["m-bot", "CoreBot"], ["m-other", "ScribeBot"], ["m-nudge", "CoreBot"]]),
+      messageKinds: new Map([["m-nudge", "nudge"]]),
+    };
     const { view } = buildReadView(projection(items), undefined, { sent });
-    assert.deepEqual(view.items.map((i) => i.from), ["CoreBot", "user", "ScribeBot", "system"]);
+    assert.deepEqual(view.items.map((i) => [i.from, i.nudge]), [["CoreBot", undefined], ["user", undefined], ["ScribeBot", undefined], ["system", undefined], ["watcher", true]]);
     // Without a sent log every user message counts as the user's.
     assert.deepEqual(buildReadView(projection(items.slice(0, 2)), undefined, {}).view.items.map((i) => i.from), ["user", "user"]);
   });
