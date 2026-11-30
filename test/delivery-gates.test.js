@@ -230,6 +230,7 @@ table("checking", [
 table("bot-has-it", [
   ["the bot waits on the thread", item(), { botHas: "waiting" }, { event: null, outcome: null, hold: { botWait: true } }],
   ["its wait returned this state", item(), { botHas: "seen" }, { event: "skip-seen-by-bot", outcome: "seen-by-bot" }],
+  ["a delegated helper's request, which the wait doesn't watch", item({ key: "approval:req_1", payload: { status: "approval-pending", helper: { threadId: "th_h" } } }), { botHas: "waiting" }, null],
   ["no wait", item(), {}, null],
 ]);
 
