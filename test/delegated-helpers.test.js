@@ -176,6 +176,16 @@ describe("the watcher wakes the bot for a helper's request", () => {
     assert.match(wakeHints(wake).next, /delegated helper \(approve on this thread answers it\)/);
   });
 
+  it("goes out even when the thread's latest run is a follow-up cancelled before it started", async () => {
+    const s = setup();
+    const cancelled = parent({ status: "cancelled", latestRunId: run(2), latestRunStartedAt: null, latestRunCompletedAt: at(35) });
+    await s.start(cancelled, helper());
+    s.projections.set("th_helper", helperProjection());
+    await s.show(40, helper({ pendingRuntimeRequest: asks("a1", 40) }));
+    await s.show(60);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.helper?.threadId, p.unstarted]), [["approval-pending", "th_helper", undefined]]);
+  });
+
   it("answered on the helper before its wake went out: nothing is sent", async () => {
     const s = setup();
     await s.start(parent(), helper());
@@ -220,7 +230,7 @@ const shellWith = (id, request) => ({ threads: [helper({ id, lineage: { parentTh
 describe("approve and answer on the parent answer the helper's request", () => {
   it("looks for helpers only while the thread lists a delegate_task helper still live", () => {
     assert.equal(hasLiveHelper(parentProjection([delegated("h1")])), true);
-    assert.equal(hasLiveHelper(parentProjection([delegated("h2", "completed"), { origin: "provider_native", childThreadId: "h3", status: "running" }])), false);
+    assert.equal(hasLiveHelper(parentProjection([delegated("h2", "completed"), delegated("h3", "cancelled"), { origin: "provider_native", childThreadId: null, status: "running" }])), false);
     assert.deepEqual(helpersWaiting(THREAD_ID, [parent(), helper({ pendingRuntimeRequest: asks("b", 20) }), helper({ id: "th_2", pendingRuntimeRequest: asks("a", 10) })]).map((h) => h.request.id), ["a", "b"]);
   });
 
@@ -245,6 +255,23 @@ describe("approve and answer on the parent answer the helper's request", () => {
     const own = { ...parentProjection([delegated("h1")]), runtimeRequests: [{ id: "own", kind: "command", status: "pending", responseCapability: live }] };
     const t = fakeT3({ t1: own, h1: helperP }, shellWith("h1", asks("q1", 10, "user_input")));
     assert.equal(await requestThread("tok", "t1", { want: "approval" }, t.deps).then((r) => r.threadId), "t1");
+  });
+
+  it("two helpers waiting and none named: refused, as the thread's own two are; --all takes the oldest helper's", async () => {
+    const ask = (id, sec) => ({ id, kind: "command", status: "pending", createdAt: at(sec), responseCapability: live });
+    const shell = { threads: [...shellWith("h1", asks("a1", 10)).threads, ...shellWith("h2", asks("a2", 20)).threads] };
+    const byThread = { t1: parentProjection([delegated("h1"), delegated("h2")]), h1: { thread: { id: "h1" }, runtimeRequests: [ask("a1", 10)] }, h2: { thread: { id: "h2" }, runtimeRequests: [ask("a2", 20)] } };
+    const { sent, deps } = fakeT3(byThread, shell);
+    await assert.rejects(respondToApproval("tok", { threadId: "t1", decision: "accept" }, deps), /delegated helpers have 2 pending approvals; pass --request <id> \(a1, a2\)/);
+    const all = await respondToApproval("tok", { threadId: "t1", decision: "accept", all: true }, deps);
+    assert.deepEqual([all.requestIds, all.helperThreadId, sent[0].threadId], [["a1"], "h1", "h1"]);
+  });
+
+  it("a helper's request answered in the app before the bot's approve: already-answered, nothing sent", async () => {
+    const done = { id: "a1", kind: "command", status: "resolved", decision: "accept", resolvedAt: at(50), responseCapability: live };
+    const { sent, deps } = fakeT3({ t1: parentProjection([delegated("h1", "running")]), h1: { thread: { id: "h1" }, runtimeRequests: [done] } }, shellWith("h1", null));
+    await assert.rejects(respondToApproval("tok", { threadId: "t1", requestId: "a1", decision: "accept" }, deps), (e) => e.code === "already-answered");
+    assert.deepEqual(sent, []);
   });
 
   it("with nothing pending anywhere, the thread's own error says so", async () => {
