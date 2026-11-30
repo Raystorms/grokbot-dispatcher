@@ -285,6 +285,23 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
   });
 
+  for (const [label, fields] of [
+    ["a T3 bot message", { id: "steer", createdBy: "agent", creationSource: "mcp" }],
+    ["a relayed user answer", { id: "async-answer:req_1", createdBy: "user", creationSource: "server" }],
+    ["a message outside the projection", null],
+  ]) {
+    it(`wakes the bot when a run took ${label} without replying`, async () => {
+      const s = setup();
+      s.env.items = turn(1, { early: true }).slice(1);
+      s.env.messages = fields ? [{ ...fields, role: "user", createdAt: at(25) }] : [];
+      await s.start(running(1, 0));
+      await s.show(60, completed(1, 0, 60, fields ? {} : { latestUserAuthoredMessageAt: at(25) }));
+      await s.show(106);
+      assert.deepEqual(s.sends, []);
+      assert.deepEqual(s.posts.map((p) => [p.status, p.earlyEnd]), [["completed", undefined]]);
+    });
+  }
+
   for (const kind of ["pause", undefined]) {
     it(`wakes the bot when a turn starts from a ${kind ? "" : "legacy "}dispatcher pause and ends before replying`, async () => {
       const s = setup();
@@ -330,7 +347,7 @@ describe("wake filters: a turn that ended mid-step (nudgeEarlyEnd)", () => {
     const [reply, ...tail] = turn(2, { early: true });
     s.env.items = [...turn(1, { early: true }), { item: nudge }, { item: { ...reply.item, completedAt: at(180) } }, ...tail];
     await s.show(110, running(2, 110));
-    await s.show(200, completed(2, 110, 200));
+    await s.show(200, completed(2, 110, 200, { latestUserAuthoredMessageAt: at(109) }));
     await s.show(246);
     assert.equal(s.sends.length, 1, "nudged once only");
     assert.equal(s.posts.length, 1);
