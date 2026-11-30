@@ -267,6 +267,14 @@ describe("approve and answer on the parent answer the helper's request", () => {
     assert.deepEqual([all.requestIds, all.helperThreadId, sent[0].threadId], [["a1"], "h1", "h1"]);
   });
 
+  it("finds a helper the shell shows waiting even when the thread's own tasks have all ended (a helper's helper)", async () => {
+    const nested = helper({ id: "h2", lineage: { parentThreadId: "h1", relationshipToParent: "subagent", rootThreadId: "t1" }, pendingRuntimeRequest: asks("a2", 10) });
+    const h2 = { thread: { id: "h2" }, runs: [], runtimeRequests: [{ id: "a2", kind: "command", status: "pending", responseCapability: live }], turnItems: [] };
+    const { sent, deps } = fakeT3({ t1: parentProjection([delegated("h1", "completed")]), h2 }, { threads: [nested] });
+    const out = await respondToApproval("tok", { threadId: "t1", decision: "accept" }, deps);
+    assert.deepEqual([out.requestId, out.helperThreadId, sent[0].threadId], ["a2", "h2", "h2"]);
+  });
+
   it("a helper's request answered in the app before the bot's approve: already-answered, nothing sent", async () => {
     const done = { id: "a1", kind: "command", status: "resolved", decision: "accept", resolvedAt: at(50), responseCapability: live };
     const { sent, deps } = fakeT3({ t1: parentProjection([delegated("h1", "running")]), h1: { thread: { id: "h1" }, runtimeRequests: [done] } }, shellWith("h1", null));
