@@ -151,8 +151,8 @@ const FILE_CEILINGS = {
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 728,
   "lib/watcher/core/delivery.js": 610,
-  "lib/watcher/core/finals.js": 433,
-  "lib/watcher/core/groups.js": 564,
+  "lib/watcher/core/finals.js": 420,
+  "lib/watcher/core/groups.js": 556,
   "lib/watcher/core/holds-jobs.js": 450,
   "lib/watcher/core/index.js": 451,
   "lib/watcher/core/snapshot.js": 434,
@@ -181,24 +181,28 @@ const FUNCTION_CEILINGS = {
  * `ctx.evaluate` and `ctx.afterFlight` in evaluate.js). A new edge needs no import, so it is added here on purpose.
  */
 const CTX_EDGES = {
-  "lib/watcher/core/cap.js": ["delivery", "folds", "groups"],
+  "lib/watcher/core/cap.js": ["delivery", "folds"],
+  // What a wake carries of a pool-held one (groups.js), and whether its thread still shows it.
+  "lib/watcher/core/carried.js": ["delivery", "jobs"],
   "lib/watcher/core/constants.js": [],
   "lib/watcher/core/delivery.js": ["afterFlight", "cap", "evaluate", "finals", "folds", "groups", "jobs", "limits", "notices", "stepIn", "waits", "woken", "worktreeStall"],
-  "lib/watcher/core/evaluate.js": ["afterFlight", "cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
-  "lib/watcher/core/finals.js": ["delivery", "folds", "groups", "jobs", "retire", "snapshot", "waits", "woken"],
+  "lib/watcher/core/evaluate.js": ["afterFlight", "cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "reads", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
+  "lib/watcher/core/finals.js": ["delivery", "folds", "groups", "jobs", "reads", "retire", "snapshot", "waits", "woken"],
   "lib/watcher/core/folds.js": [],
   // What the delivery gates read (each read made when a gate asks).
   "lib/watcher/core/gates/view.js": ["finals", "folds", "groups", "jobs", "notices", "stepIn", "tasks", "woken"],
-  "lib/watcher/core/groups.js": ["delivery", "folds", "jobs", "limits", "settle", "stepIn", "woken"],
+  "lib/watcher/core/groups.js": ["delivery", "folds", "limits", "reads", "settle", "stepIn", "woken"],
   "lib/watcher/core/holds-jobs.js": ["delivery", "evaluate", "folds", "tasks"],
   "lib/watcher/core/holds-tasks.js": ["evaluate", "folds", "waits"],
-  "lib/watcher/core/index.js": ["cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
+  "lib/watcher/core/index.js": ["cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "reads", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/keep-open.js": ["evaluate", "stepIn"],
   "lib/watcher/core/limit-arms.js": ["evaluate", "stepIn"],
   // Merges folded into a wake (a wake group's own wake carries its members').
   "lib/watcher/core/merge-fold.js": ["groups"],
   "lib/watcher/core/notices.js": ["limits"],
   "lib/watcher/core/planning.js": [],
+  // The bot's `read`s (the read state): told a held end by one, it records it (delivery) with the folds it covers.
+  "lib/watcher/core/reads.js": ["delivery", "folds"],
   "lib/watcher/core/resends.js": ["afterFlight", "cap", "delivery", "limits", "stepIn", "woken"],
   "lib/watcher/core/retire.js": ["finals", "groups", "keepOpen", "snapshot", "woken"],
   "lib/watcher/core/runs.js": [],
