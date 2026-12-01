@@ -434,6 +434,19 @@ describe("wake pool", () => {
     assert.equal(withHints(s.posts[0]).pooled[0].next, `limit: resume after ${resetAt}`);
   });
 
+  it("a held limit stop the bot read is still carried whole: a `read` doesn't show its reset or resume", async () => {
+    const s = setup({ wake: { wakePolicy: "all", settleSeconds: 45, poolSeconds: 30 } });
+    const resetAt = at(3600);
+    const limited = done("th_a", 1, 50, { status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: resetAt, limitRecovery: { autoResume: false, runId: run("th_a", 1), resetAt } });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(50, limited);
+    s.reads.th_a = at(60);
+    await s.show(76, limited);
+    const entry = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.deepEqual([entry?.status, entry?.alreadyRead, entry?.resetAt, entry?.autoResume], ["limit", undefined, resetAt, false]);
+  });
+
   it("a failed run is pooled like a completed one, with its error and result", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
