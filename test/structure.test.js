@@ -202,7 +202,7 @@ const CTX_EDGES = {
   "lib/watcher/core/notices.js": ["limits"],
   "lib/watcher/core/planning.js": [],
   // The bot's `read`s (the read state): told a held end by one, it records it (delivery) with the folds it covers.
-  "lib/watcher/core/reads.js": ["delivery", "folds"],
+  "lib/watcher/core/reads.js": ["delivery", "folds", "woken"],
   "lib/watcher/core/resends.js": ["afterFlight", "cap", "delivery", "limits", "stepIn", "woken"],
   "lib/watcher/core/retire.js": ["finals", "groups", "keepOpen", "snapshot", "woken"],
   "lib/watcher/core/runs.js": [],

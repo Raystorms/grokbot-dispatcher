@@ -108,6 +108,22 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
 }
 
 describe("wake pool", () => {
+  it("a pool-held end the bot read, of a thread snoozed meanwhile, is told by that read: not folded into its next wake", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(55);
+    s.reads.th_a = at(58);
+    await s.show(60, done("th_a", 1, 10, { snoozedUntil: SNOOZE_INDEFINITE_UNTIL }));
+    assert.ok(s.logs.some((l) => l.event === "wake-held-read" && l.threadId === "th_a"));
+    await s.show(200, running("th_a", 2));
+    await s.show(300, done("th_a", 2, 300));
+    await s.show(400);
+    const next = s.posts.find((p) => p.threadId === "th_a");
+    assert.deepEqual([next?.status, next?.foldedEnds], ["completed", undefined]);
+  });
+
   it("no wake is pooled to wait for a snoozed thread's end, which never goes out while it is snoozed", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
@@ -201,6 +217,20 @@ describe("wake pool", () => {
     await s.show(76 + 31 * 60);
     await s.show(76 + 62 * 60);
     assert.ok(s.posts.slice(1).every((p) => p.threadId !== "th_a" && !p.pooled), JSON.stringify(s.posts.slice(1).map((p) => p.threadId)));
+  });
+
+  it("a held end told by the bot's read isn't sent by itself when its thread shows it again after a request", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    s.reads.th_a = at(60);
+    await s.show(76);
+    await s.show(100, done("th_a", 1, 10, { pendingRuntimeRequest: { id: "req_1", kind: "user-input", createdAt: at(99), questions: [{ id: "q", question: "Which?" }] } }));
+    await s.show(200);
+    await s.show(300, done("th_a", 1, 10));
+    await s.show(400);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status]), [["th_b", "completed"], ["th_a", "approval-pending"]]);
   });
 
   it("a held end the bot read before it is carried whole, as before", async () => {
