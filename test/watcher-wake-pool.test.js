@@ -215,6 +215,17 @@ describe("wake pool", () => {
     assert.match(a.result.lastMessage.text, /Done with th_a/);
   });
 
+  it("a held plan waiting for approval that the bot read is still carried whole: it still waits on the bot", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10, { hasActionableProposedPlan: true }));
+    await s.show(30, done("th_b", 1, 30));
+    s.reads.th_a = at(60);
+    await s.show(76);
+    const a = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.deepEqual([a?.awaiting, a?.alreadyRead], ["plan-ready", undefined]);
+  });
+
   it("a held end the bot read, with nothing else held to carry it: no wake at all", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
