@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readSentLog, recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
+import { forgetSentMessage, readSentLog, recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
+import { classifyNewUserMessages } from "../lib/takeover.js";
 import { buildLaunchPayload } from "../lib/backend/t3/launch.js";
 
 describe("sent log", () => {
@@ -23,6 +24,18 @@ describe("sent log", () => {
     assert.deepEqual([...t1.messages], [["m1", "CoreBot"], ["m2", "CoreBot"], ["m3", "ScribeBot"]]);
     assert.deepEqual([...t1.requests], [["rq", "CoreBot"]]);
     assert.equal(sentByThread("nope", { sentLogsDir: dir }).messages.size, 0);
+  });
+
+  it("keeps a watcher's nudge in the bot's sent list without triggering takeover", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gd-sent-"));
+    const opts = { sentLogFile: path.join(dir, "CoreBot.sent.json") };
+    const read = () => sentByThread("t1", { sentLogsDir: dir });
+    recordSentMessage("CoreBot", "t1", "m1", { ...opts, kind: "nudge" });
+    assert.deepEqual([...read().messageKinds], [["m1", "nudge"]]);
+    const projection = { messages: [{ id: "m1", role: "user", createdBy: "user" }] };
+    assert.equal(classifyNewUserMessages(projection, null, read()).steppedIn, null);
+    forgetSentMessage("CoreBot", "t1", "m1", opts);
+    assert.equal(read().messageKinds.has("m1"), false);
   });
 
   it("launch sends the client-chosen message id so the prompt can be recognised", () => {
