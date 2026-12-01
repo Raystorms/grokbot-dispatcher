@@ -79,6 +79,8 @@ async function run({ it: wake, live, off = [], rec, policy = {}, during, takeove
       add: (_t, e) => effects.push(`folds.add:${e.key}`),
       dropStale: () => {},
     },
+    // No folded ends, read or not (lib/watcher/core/reads.js), as `folds.forWake` above.
+    reads: { foldsFor: () => [] },
     groups: { keepsSettled: () => false, groupOf: () => null, holds: () => null, carries: () => false, unhold: () => {}, released: () => {} },
     finals: {
       noteSettle: () => {

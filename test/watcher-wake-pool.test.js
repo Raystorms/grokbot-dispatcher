@@ -34,9 +34,13 @@ const shell = (id, o = {}) => ({
 const running = (id, n = 1) => shell(id, { status: "running", latestRunId: run(id, n), activeRunId: run(id, n), latestRunCompletedAt: null });
 const done = (id, n, sec, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: at(sec - 1), latestRunCompletedAt: at(sec), ...o });
 
-/** CoreBot's threads (and any of GuideBot's), on a fake clock: a 45 s settle window and the given pool. */
+/**
+ * CoreBot's threads (and any of GuideBot's), on a fake clock: a 45 s settle window and the given pool. `reads`: when
+ * the bot last ran `read` on each thread (the read state), set by the test as it goes.
+ */
 function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null, turnItems = {}, settings = null, stallMs } = {}) {
   const clock = { now: Date.parse(T0) };
+  const reads = {};
   const posts = [];
   const logs = [];
   const timers = [];
@@ -58,6 +62,7 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
     },
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
+    readAtOf: () => reads,
     dryRun,
     // Takeover detection, with a takeover file in memory, when the test gives one.
     ...(takeovers
@@ -99,10 +104,26 @@ function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch 
     await core.evaluate();
     await flush();
   };
-  return { core, posts, logs, state, show, start, clock };
+  return { core, posts, logs, state, show, start, clock, reads };
 }
 
 describe("wake pool", () => {
+  it("a pool-held end the bot read, of a thread snoozed meanwhile, is told by that read: not folded into its next wake", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(55);
+    s.reads.th_a = at(58);
+    await s.show(60, done("th_a", 1, 10, { snoozedUntil: SNOOZE_INDEFINITE_UNTIL }));
+    assert.ok(s.logs.some((l) => l.event === "wake-held-read" && l.threadId === "th_a"));
+    await s.show(200, running("th_a", 2));
+    await s.show(300, done("th_a", 2, 300));
+    await s.show(400);
+    const next = s.posts.find((p) => p.threadId === "th_a");
+    assert.deepEqual([next?.status, next?.foldedEnds], ["completed", undefined]);
+  });
+
   it("no wake is pooled to wait for a snoozed thread's end, which never goes out while it is snoozed", async () => {
     const s = setup();
     await s.start(running("th_a"), running("th_b"), running("th_c"));
@@ -171,6 +192,83 @@ describe("wake pool", () => {
     await s.show(4100);
     assert.deepEqual(s.posts.map((p) => p.threadId), ["th_b", "th_c"]);
     assert.equal(s.core.idle(), true, "nothing running, nothing to send");
+  });
+
+  it("a held end the bot read after it goes as a short entry, without its result, and is never re-sent", async () => {
+    const fetched = [];
+    const s = setup({ wake: { settleSeconds: 45, resend: "all" }, onFetch: (id) => fetched.push(id) });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(55);
+    assert.deepEqual(s.posts, [], "A waits for B");
+    s.reads.th_a = at(60);
+    fetched.length = 0;
+    await s.show(76);
+    assert.equal(s.posts.length, 1);
+    const [wake] = s.posts;
+    assert.equal(wake.threadId, "th_b");
+    assert.deepEqual(wake.pooled, [{ threadId: "th_a", title: "Part th_a", status: "completed", alreadyRead: true, readAt: at(60) }]);
+    assert.ok(!fetched.includes("th_a"), "A's result isn't read again for B's wake");
+    const hinted = withHints(wake);
+    assert.equal(hinted.readNeeded, false);
+    assert.deepEqual(hinted.threads[1], { threadId: "th_a", title: "Part th_a", status: "completed", next: "already-read: you read this thread after this end; nothing new in it" });
+    // Under `resend: all`, B's own wake may be re-sent; A's never is.
+    await s.show(76 + 31 * 60);
+    await s.show(76 + 62 * 60);
+    assert.ok(s.posts.slice(1).every((p) => p.threadId !== "th_a" && !p.pooled), JSON.stringify(s.posts.slice(1).map((p) => p.threadId)));
+  });
+
+  it("a held end told by the bot's read isn't sent by itself when its thread shows it again after a request", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    s.reads.th_a = at(60);
+    await s.show(76);
+    await s.show(100, done("th_a", 1, 10, { pendingRuntimeRequest: { id: "req_1", kind: "user-input", createdAt: at(99), questions: [{ id: "q", question: "Which?" }] } }));
+    await s.show(200);
+    await s.show(300, done("th_a", 1, 10));
+    await s.show(400);
+    assert.deepEqual(s.posts.map((p) => [p.threadId, p.status]), [["th_b", "completed"], ["th_a", "approval-pending"]]);
+  });
+
+  it("a held end the bot read before it is carried whole, as before", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    s.reads.th_a = at(5);
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(76);
+    const [a] = s.posts[0].pooled;
+    assert.deepEqual([a.threadId, a.alreadyRead], ["th_a", undefined]);
+    assert.match(a.result.lastMessage.text, /Done with th_a/);
+  });
+
+  it("a held plan waiting for approval that the bot read is still carried whole: it still waits on the bot", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10, { hasActionableProposedPlan: true }));
+    await s.show(30, done("th_b", 1, 30));
+    s.reads.th_a = at(60);
+    await s.show(76);
+    const a = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.deepEqual([a?.awaiting, a?.alreadyRead], ["plan-ready", undefined]);
+  });
+
+  it("a held end the bot read, with nothing else held to carry it: no wake at all", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(10, done("th_a", 1, 10));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(56);
+    s.reads.th_a = at(58);
+    // B starts again before its end goes out: nothing is due, so A would go out by itself, but the bot has it.
+    await s.show(60, running("th_b", 2));
+    await s.show(200);
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.logs.some((l) => l.event === "wake-held-read" && l.threadId === "th_a"));
+    assert.equal(s.core.idle(), false, "B still works");
   });
 
   it("an end with nothing else due within the window goes out alone, as before", async () => {
@@ -375,6 +473,34 @@ describe("wake pool", () => {
     assert.ok(entry, "carried");
     assert.deepEqual([entry.status, entry.autoResume, entry.resumeAt], ["limit", false, null]);
     assert.equal(withHints(s.posts[0]).pooled[0].next, `limit: resume after ${resetAt}`);
+  });
+
+  it("a held end the bot read is still carried whole when a limit notice is folded into it: a `read` doesn't show that", async () => {
+    const s = setup();
+    const resetAt = at(3600);
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    // A limit stop T3 resumes by itself wakes nobody: folded into A's next wake.
+    await s.show(5, done("th_a", 1, 5, { status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: resetAt, limitRecovery: { autoResume: true, runId: run("th_a", 1), resetAt } }));
+    await s.show(6, running("th_a", 2));
+    await s.show(10, done("th_a", 2, 10));
+    await s.show(30, done("th_b", 1, 30));
+    s.reads.th_a = at(60);
+    await s.show(76);
+    const a = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.deepEqual([a?.alreadyRead, a?.foldedEnds?.map((e) => [e.status, e.resetAt])], [undefined, [["limit", resetAt]]]);
+  });
+
+  it("a held limit stop the bot read is still carried whole: a `read` doesn't show its reset or resume", async () => {
+    const s = setup({ wake: { wakePolicy: "all", settleSeconds: 45, poolSeconds: 30 } });
+    const resetAt = at(3600);
+    const limited = done("th_a", 1, 50, { status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: resetAt, limitRecovery: { autoResume: false, runId: run("th_a", 1), resetAt } });
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    await s.show(30, done("th_b", 1, 30));
+    await s.show(50, limited);
+    s.reads.th_a = at(60);
+    await s.show(76, limited);
+    const entry = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.deepEqual([entry?.status, entry?.alreadyRead, entry?.resetAt, entry?.autoResume], ["limit", undefined, resetAt, false]);
   });
 
   it("a failed run is pooled like a completed one, with its error and result", async () => {

@@ -44,8 +44,12 @@ const running = (id, n = 1, o = {}) => shell(id, { status: "running", latestRunI
 const completed = (id, n, doneMin, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: iso(doneMin - 1), latestRunCompletedAt: iso(doneMin), ...o });
 const asking = (id, n = 1) => running(id, n, { pendingRuntimeRequest: { id: "req_1", kind: "user_input" } });
 
-/** Two threads of CoreBot in group `ship` (and any `extra` tracked records), on a fake clock; no settle window. */
+/**
+ * Two threads of CoreBot in group `ship` (and any `extra` tracked records), on a fake clock; no settle window. `reads`:
+ * when the bot last ran `read` on each thread (the read state), set by the test as it goes.
+ */
 function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = false, gate = null, takeovers = null } = {}) {
+  const reads = {};
   const clock = { now: Date.parse(T0) };
   const posts = [];
   const logs = [];
@@ -68,6 +72,7 @@ function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = f
     log: (event, fields) => logs.push({ event, ...fields }),
     now: () => clock.now,
     later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
+    readAtOf: () => reads,
     dryRun,
     // Takeover on (as in a lane) when the test brings takeover.json's entries.
     ...(takeovers
@@ -104,7 +109,7 @@ function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = f
     await core.evaluate();
     await flush();
   };
-  return { core, posts, logs, state, tracked, show, start };
+  return { core, posts, logs, state, tracked, show, start, reads };
 }
 
 describe("wake groups: names and the cap", () => {
@@ -409,6 +414,80 @@ describe("wake groups: holding and carrying", () => {
     await s.show(8, completed("th_b", 1, 8));
     assert.equal(s.posts.length, 1);
     assert.deepEqual(s.posts[0].group.members.map((m) => [m.threadId, m.state]), [["th_a", "carried"]]);
+  });
+});
+
+describe("wake groups: a member the bot already read", () => {
+  it("one read at or after its end is done for the group and listed short, without its result, and never sent", async () => {
+    const fetched = [];
+    const s = setup({ gate: (id) => fetched.push(id) });
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    assert.deepEqual(s.posts, [], "A is held while B works");
+    s.reads.th_a = iso(3);
+    fetched.length = 0;
+    await s.show(9, completed("th_b", 1, 9));
+    assert.equal(s.posts.length, 1);
+    const [wake] = s.posts;
+    assert.equal(wake.threadId, "th_b");
+    assert.equal(wake.group.complete, true);
+    assert.deepEqual(wake.group.members, [{ threadId: "th_a", title: "Part th_a", state: "told", status: "completed", alreadyRead: true, readAt: iso(3) }]);
+    assert.ok(!fetched.includes("th_a"), "A's result isn't read again for B's wake");
+    assert.equal(withHints(wake).readNeeded, false);
+    assert.equal(withHints(wake).next, "group-done: act on every member's result");
+    assert.ok(s.logs.some((l) => l.event === "wake-held-read" && l.threadId === "th_a" && l.releasedBy === "th_b"));
+    // Told by that read: no wake of its own later, however long it sits.
+    await s.show(200, completed("th_a", 1, 1), completed("th_b", 1, 9));
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("one read before its end is carried in full, as before", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    s.reads.th_a = iso(0);
+    await s.show(1, completed("th_a", 1, 1));
+    await s.show(9, completed("th_b", 1, 9));
+    const [a] = s.posts[0].group.members;
+    assert.deepEqual([a.threadId, a.state, a.alreadyRead], ["th_a", "carried", undefined]);
+    assert.match(a.result.lastMessage.text, /Done with th_a/);
+  });
+
+  it("a later run after the read is news: its end is held and carried in full, the read one is not folded into it", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    s.reads.th_a = iso(2);
+    await s.show(3, running("th_a", 2), running("th_b"));
+    await s.show(5, completed("th_a", 2, 5), running("th_b"));
+    assert.deepEqual(s.posts, [], "A's new end is held while B works");
+    await s.show(9, completed("th_a", 2, 5), completed("th_b", 1, 9));
+    const [a] = s.posts[0].group.members;
+    assert.deepEqual([a.state, a.runId, a.alreadyRead, a.foldedEnds], ["carried", run("th_a", 2), undefined, undefined]);
+  });
+
+  it("a held end folded when the member moved on, then read, is not carried in its next wake", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    await s.show(2, running("th_a", 2), running("th_b"));
+    await s.show(5, completed("th_a", 2, 5), running("th_b"));
+    // The bot read A at 3 (after run 1, before run 2 ended); the watcher first sees it once run 2 is held.
+    s.reads.th_a = iso(3);
+    await s.show(9, completed("th_a", 2, 5), completed("th_b", 1, 9));
+    const [a] = s.posts[0].group.members;
+    assert.deepEqual([a.state, a.runId, a.foldedEnds], ["carried", run("th_a", 2), undefined], "run 1 was read after it ended");
+    assert.ok(s.logs.some((l) => l.event === "skip-folded-read" && l.threadId === "th_a"));
+  });
+
+  it("every held member read and nobody left working: no wake at all", async () => {
+    const s = setup();
+    await s.start(running("th_a"), running("th_b"));
+    await s.show(1, completed("th_a", 1, 1));
+    s.reads.th_a = iso(2);
+    await s.show(4, completed("th_a", 1, 1), running("th_b", 1, { settledAt: iso(4) }));
+    await s.show(200, completed("th_a", 1, 1), running("th_b", 1, { settledAt: iso(4) }));
+    assert.deepEqual(s.posts, [], "the bot has A's end; nothing in the group waits on it");
+    assert.ok(s.logs.some((l) => l.event === "wake-held-read" && l.threadId === "th_a"));
   });
 });
 
