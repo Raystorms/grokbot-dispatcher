@@ -445,6 +445,21 @@ describe("wake pool", () => {
     assert.equal(withHints(s.posts[0]).pooled[0].next, `limit: resume after ${resetAt}`);
   });
 
+  it("a held end the bot read is still carried whole when a limit notice is folded into it: a `read` doesn't show that", async () => {
+    const s = setup();
+    const resetAt = at(3600);
+    await s.start(running("th_a"), running("th_b"), running("th_c"));
+    // A limit stop T3 resumes by itself wakes nobody: folded into A's next wake.
+    await s.show(5, done("th_a", 1, 5, { status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: resetAt, limitRecovery: { autoResume: true, runId: run("th_a", 1), resetAt } }));
+    await s.show(6, running("th_a", 2));
+    await s.show(10, done("th_a", 2, 10));
+    await s.show(30, done("th_b", 1, 30));
+    s.reads.th_a = at(60);
+    await s.show(76);
+    const a = s.posts.flatMap((p) => p.pooled ?? []).find((p) => p.threadId === "th_a");
+    assert.deepEqual([a?.alreadyRead, a?.foldedEnds?.map((e) => [e.status, e.resetAt])], [undefined, [["limit", resetAt]]]);
+  });
+
   it("a held limit stop the bot read is still carried whole: a `read` doesn't show its reset or resume", async () => {
     const s = setup({ wake: { wakePolicy: "all", settleSeconds: 45, poolSeconds: 30 } });
     const resetAt = at(3600);
