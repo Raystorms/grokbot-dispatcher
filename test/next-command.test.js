@@ -1,11 +1,16 @@
 // `next`: settle a finished thread and launch the next one on its worktree and branch, in one call.
 import { describe, it } from "node:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+import { BOT_ID, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+import { validateModelSelection } from "../lib/backend/t3/manifest.js";
 import { run as next } from "../lib/cli/commands/next.js";
+import { providerCachePath, t3UserdataDir } from "../lib/paths.js";
+import { setBotName } from "../lib/state/bots.js";
+import { claimKey, finishKey, KEY_TTL_MS } from "../lib/state/command-keys.js";
+import { withHome } from "./cli-env.js";
 
 const BOT = "CoreBot";
 const WT = "/Users/me/dev/app-wt-CoreBot-1";
@@ -75,6 +80,86 @@ describe("next", () => {
     const l = f.launches[0];
     assert.deepEqual([l.values["repo-path"], l.values.branch, l.values.model, l.values["worktree-path"]], [WT, "feature-2", "gpt-5.1", undefined]);
     assert.equal(out.settledThreadId, THREAD_ID);
+  });
+
+  it("checks Fast on explicit and auto-picked models before settling for a new branch", async () => {
+    const f = fakes();
+    const launchWorker = {
+      backend: "t3",
+      models: { validate: (args) => validateModelSelection({ ...args, caches: { codex: CODEX_FAST_CACHE } }) },
+    };
+    const deps = { ...f.deps, launchWorker, pickAuto: async () => ({ instance: "codex", model: "m2", effort: "high" }) };
+    const start = (model, extras = {}) => next({ values: values({ branch: "feature-2", model, ...extras }), flags: { fast: true }, lists: {} }, "next", deps);
+    await assert.rejects(start("m2"), /does not offer the Fast service tier/);
+    await assert.rejects(start("auto", { difficulty: "4" }), /does not offer the Fast service tier/);
+    assert.deepEqual(f.order, []);
+    await start("m1");
+    assert.deepEqual(f.order, [`settle ${THREAD_ID}`, "launch"]);
+    assert.equal(f.launches[0].flags.fast, true);
+  });
+
+  it("refuses a standard launch's reused key before settling or recreating a worktree for Fast", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-next-fast-"));
+    const { deps, order } = fakes();
+    try {
+      await withHome(home, async () => {
+        mkdirSync(t3UserdataDir(), { recursive: true });
+        mkdirSync(path.dirname(providerCachePath("codex")), { recursive: true });
+        writeFileSync(path.join(t3UserdataDir(), "model-manifest.json"), JSON.stringify({ providers: {} }));
+        writeFileSync(providerCachePath("codex"), JSON.stringify(CODEX_FAST_CACHE));
+        setBotName(BOT_ID, "CoreBot");
+        const key = "previous-standard-launch";
+        claimKey({ bot: BOT_ID, key, command: "launch", digest: "previous-standard-digest" });
+        finishKey(BOT_ID, key, { ok: true, threadId: OTHER_THREAD_ID });
+
+        for (const branch of ["feature-2", record.branch]) {
+          await assert.rejects(next({ values: values({ bot: BOT_ID, branch, key, model: "m1" }), flags: { fast: true }, lists: {} }, "next", {
+            ...deps,
+            launch: undefined,
+            getThread: () => ({ ...record, bot: BOT_ID }),
+            existsSync: () => branch !== record.branch,
+            ensureThreadWorktree: () => order.push("recreate"),
+          }), (e) => e.code === "command-key-reused");
+        }
+        assert.deepEqual(order, []);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("settles before launching on a new branch when the old key has expired", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "gd-next-expired-key-"));
+    const { deps, order } = fakes();
+    try {
+      await withHome(home, async () => {
+        const key = "expired-launch";
+        const old = { now: () => Date.now() - KEY_TTL_MS - 1000 };
+        claimKey({ bot: BOT, key, command: "launch", digest: "expired-digest" }, old);
+        finishKey(BOT, key, { ok: true, threadId: OTHER_THREAD_ID }, old);
+
+        const out = await next({ values: values({ key, branch: "feature-2" }), flags: {}, lists: {} }, "next", deps);
+        assert.deepEqual(order, [`settle ${THREAD_ID}`, "launch"]);
+        assert.equal(out.settledThreadId, THREAD_ID);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the finished thread open when the project default Codex instance holds the Fast launch", async () => {
+    const { deps, order } = fakes();
+    const out = await next({ values: values({ branch: "feature-2", model: "m1" }), flags: { fast: true }, lists: {} }, "next", {
+      ...deps,
+      getThread: () => ({ ...record, instanceId: undefined }),
+      settings: { defaultInstances: { [PROJECT_UUID]: "codex" } },
+      launchWorker: { backend: "t3", models: { validate: (args) => validateModelSelection({ ...args, caches: { codex: CODEX_FAST_CACHE } }) } },
+      checkExplicitFloor: async ({ instanceId }) => ({ ok: instanceId !== "codex" }),
+      launch: async () => (order.push("launch"), { ok: true, held: true }),
+    });
+    assert.equal(out.held, true);
+    assert.equal(out.settledThreadId, null);
+    assert.deepEqual(order, ["launch"]);
   });
 
   it("with a new --branch under the pause floor, holds without settling; with --no-pause there is no floor, so it settles first", async () => {

@@ -33,6 +33,15 @@ describe("parseArgv", () => {
     assert.equal(r.values.bot, "testbot");
   });
 
+  it("parses --fast as an opt-in switch without consuming the next argument", () => {
+    for (const command of ["launch", "next", "send", "model"]) {
+      assert.equal(parseArgv([command]).flags.fast, undefined);
+      const { flags, values } = parseArgv([command, "--fast", "--bot", "grok"]);
+      assert.equal(flags.fast, true);
+      assert.deepEqual(values, { bot: "grok" });
+    }
+  });
+
   it("parses send with wait and any-thread", () => {
     const r = parseArgv([
       "send",

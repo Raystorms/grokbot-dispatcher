@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { FOLD_SEPARATOR, foldTarget, sendThreadFollowUp } from "../lib/backend/t3/thread-control.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { commandHelpFor } from "../lib/cli/help.js";
+import { CODEX_FAST_CACHE, SESSION_TOKEN } from "./fixtures.js";
 
 /** T3 over a fake WebSocket: answers projection reads from `projections` (the last one repeats) and records dispatches. */
 function fakeT3({ projections, refuseEdit = false }) {
@@ -50,6 +51,29 @@ const steering = (o = {}) => ({
   providerSessions: [{ id: "ps", capabilities: { turns: { supportsActiveSteering: true, supportsQueuedMessages: true } } }],
 });
 const mine = (id) => id === "m2" || id === "m3";
+
+describe("send --fast over T3", () => {
+  it("queues a new turn with Fast and the existing options while a plain send still steers", async () => {
+    const options = [{ id: "reasoningEffort", value: "high" }, { id: "anotherOption", value: true }];
+    const selection = { instanceId: "codex", model: "m1", options: [...options, { id: "serviceTier", value: "default" }] };
+    const { log, deps } = fakeT3({ projections: [{ ...steering(), thread: { modelSelection: selection } }] });
+
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Plain follow-up", deps);
+    const fast = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Fast follow-up", { ...deps, fast: true, caches: { codex: CODEX_FAST_CACHE } });
+    assert.equal(log.dispatched[0].dispatchMode.type, "steer_active");
+    assert.equal(Object.hasOwn(log.dispatched[0], "modelSelection"), false);
+    assert.equal(log.dispatched[1].type, "message.dispatch");
+    assert.equal(fast.queued, true);
+    assert.equal(log.dispatched[1].dispatchMode.type, "queue_after_active");
+    assert.deepEqual(log.dispatched[1].modelSelection, { ...selection, options: [...options, { id: "serviceTier", value: "priority" }] });
+  });
+
+  it("sends nothing if the thread's current Codex model has no Fast tier", async () => {
+    const { log, deps } = fakeT3({ projections: [{ thread: { modelSelection: { instanceId: "codex", model: "m2" } } }] });
+    await assert.rejects(sendThreadFollowUp(SESSION_TOKEN, "th_1", "Fast follow-up", { ...deps, fast: true, caches: { codex: CODEX_FAST_CACHE } }), /does not offer the Fast service tier/);
+    assert.deepEqual(log.dispatched, []);
+  });
+});
 
 describe("send --fold: what it folds into (foldTarget)", () => {
   it("the latest queued run, when its message is the bot's own plain message", () => {

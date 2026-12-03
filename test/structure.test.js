@@ -145,7 +145,7 @@ const FILE_CEILINGS = {
   "lib/backend/index.js": 407,
   "lib/backend/t3/backend.js": 473,
   "lib/backend/t3/renew.js": 513,
-  "lib/cli/launch/check.js": 480,
+  "lib/cli/launch/check.js": 464,
   "lib/setup-ui/actions.js": 452,
   "lib/setup-ui/page-client.js": 1283,
   "lib/state/thread-store-migrate.js": 511,
