@@ -104,6 +104,19 @@ describe("the codex backend through the CLI", () => {
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
+  it("refuses --fast for launch and send without starting a standalone Codex turn", async () => {
+    const launch = await cli(["launch", "--fast", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--title", "Fix", "--prompt", "Go", "--worktree", "--worktree-path", wt, "--branch", "feat"], env);
+    const send = await cli(["send", "--fast", "--bot", BOT, "--thread", THREAD, "--any-thread", "--prompt", "Go"], env);
+    for (const out of [launch, send]) {
+      assert.equal(out.code, 1, out.out + out.err);
+      assert.equal(out.json.code, "unsupported-capability");
+      assert.match(out.json.error, /--fast is unavailable on the "codex" backend/);
+      assert.match(out.json.hint, /Drop --fast or use a Codex thread on T3 Code/);
+    }
+    assert.equal(daemon.callsOf("thread/start").length, 0);
+    assert.equal(daemon.callsOf("turn/start").length, 0);
+  });
+
   it("launch refuses a launch without a worktree, an unknown model or runtime, before it starts anything", async () => {
     const base = ["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--title", "t", "--prompt", "p"];
     const local = await cli([...base, "--local"], env);

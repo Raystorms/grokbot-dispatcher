@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cliEnv } from "./cli-env.js";
-import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+import { BOT_ID, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { setBotName } from "../lib/state/bots.js";
 import { claimKey, finishKey } from "../lib/state/command-keys.js";
@@ -95,6 +95,7 @@ async function setupHarness({ threads = [], defaultRuntimeMode = "full-access" }
   writeFileSync(path.join(t3Userdata, "settings.json"), JSON.stringify({ defaultRuntimeMode }));
   writeFileSync(path.join(t3Userdata, "model-manifest.json"), JSON.stringify({ manifest: { providers: {} } }));
   writeFileSync(path.join(t3Caches, "antigravity.json"), JSON.stringify(antigravityCache));
+  writeFileSync(path.join(t3Caches, "codex.json"), JSON.stringify(CODEX_FAST_CACHE));
   writeFileSync(
     path.join(t3Caches, "noeffort.json"),
     JSON.stringify({
@@ -117,6 +118,23 @@ async function setupHarness({ threads = [], defaultRuntimeMode = "full-access" }
 }
 
 describe("launch --dry-run and multi-problem validation", () => {
+  it("shows Fast and its catalog id only when requested", async () => {
+    const h = await setupHarness();
+    try {
+      const args = ["launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot", "--project", "myapp", "--instance", "codex", "--model", "m1", "--effort", "high", "--title", "Fix", "--prompt", "Go"];
+      const standard = await cli(args, h.env);
+      assert.equal(standard.code, 0, standard.stdout + standard.stderr);
+      assert.equal(Object.hasOwn(standard.json, "fast"), false);
+      assert.deepEqual(standard.json.modelSelection.options, [{ id: "reasoningEffort", value: "high" }]);
+
+      const fast = await cli([...args, "--fast"], h.env);
+      assert.equal(fast.code, 0, fast.stdout + fast.stderr);
+      assert.equal(fast.json.fast, true);
+      assert.deepEqual(fast.json.modelSelection.options, [...standard.json.modelSelection.options, { id: "serviceTier", value: "priority" }]);
+    } finally {
+      h.cleanup();
+    }
+  });
   it("--skip-lfs with --worktree-path: that worktree is used as it is (a warning when it has its LFS content); without --worktree still refused", async () => {
     const h = await setupHarness();
     try {

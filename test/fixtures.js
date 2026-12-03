@@ -64,3 +64,21 @@ export const OPENBOT_URL = "https://openbot.example.com/hooks/routine_fake_route
 export const GROKBOT_WEBHOOK_URL = "https://example.com/hook";
 export const OTHER_GROKBOT_WEBHOOK_URL = "https://example.com/hook2";
 export const GROKBOT_WEBHOOK_KEY = "fake-webhook-key";
+
+/** The T3 Codex catalog shape, with the Fast tier's wire id distinct from its label. */
+export const CODEX_FAST_CACHE = {
+  instanceId: "codex",
+  driver: "codex",
+  models: [
+    {
+      slug: "m1",
+      capabilities: {
+        optionDescriptors: [
+          { id: "reasoningEffort", type: "select", options: [{ id: "high" }] },
+          { id: "serviceTier", type: "select", options: [{ id: "default", label: "Standard" }, { id: "priority", label: "Fast" }] },
+        ],
+      },
+    },
+    { slug: "m2", capabilities: { optionDescriptors: [{ id: "reasoningEffort", type: "select", options: [{ id: "high" }] }] } },
+  ],
+};
