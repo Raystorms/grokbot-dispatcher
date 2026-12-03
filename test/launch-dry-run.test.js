@@ -95,7 +95,6 @@ async function setupHarness({ threads = [], defaultRuntimeMode = "full-access" }
   writeFileSync(path.join(t3Userdata, "settings.json"), JSON.stringify({ defaultRuntimeMode }));
   writeFileSync(path.join(t3Userdata, "model-manifest.json"), JSON.stringify({ manifest: { providers: {} } }));
   writeFileSync(path.join(t3Caches, "antigravity.json"), JSON.stringify(antigravityCache));
-  writeFileSync(path.join(t3Caches, "codex.json"), JSON.stringify(CODEX_FAST_CACHE));
   writeFileSync(
     path.join(t3Caches, "noeffort.json"),
     JSON.stringify({
@@ -121,6 +120,7 @@ describe("launch --dry-run and multi-problem validation", () => {
   it("shows Fast and its catalog id only when requested", async () => {
     const h = await setupHarness();
     try {
+      writeFileSync(path.join(h.home, ".t3", "caches", "codex.json"), JSON.stringify(CODEX_FAST_CACHE));
       const args = ["launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot", "--project", "myapp", "--instance", "codex", "--model", "m1", "--effort", "high", "--title", "Fix", "--prompt", "Go"];
       const standard = await cli(args, h.env);
       assert.equal(standard.code, 0, standard.stdout + standard.stderr);
