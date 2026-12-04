@@ -12,7 +12,7 @@ description: >-
 
 **On a watcher wake (your webhook routine fires), load the `grokbot-dispatcher-wake` skill instead of this one.** Load this one only when it sends you here (landing a PR) or the user asks for something.
 
-Worker agents (T3 Code threads, Claude Code background sessions or Codex threads) run on the user's computer. Drive them only through the `grokbot-dispatcher` CLI there, via Shell on that computer (`<computer>`). Output is one short JSON object (`"ok": true`, or `ok: false` with `error`, often a `code` and a `hint`); it never prints tokens. Every command and flag is in `<install-path>/docs/reference.md`; `help <command>` prints one command's help.
+Worker agents (T3 Code threads, Claude Code background sessions or Codex threads) run on the user's computer. Drive them only through the `grokbot-dispatcher` CLI there, via Shell on that computer (`<computer>`). Output is one short JSON object (`"ok": true`, or `ok: false` with `error`, often a `code` and a `hint`); it never prints tokens. Every command and flag is in `<install-path>/docs/reference.md` (or `help <command>`).
 
 ```powershell
 # Windows
@@ -32,6 +32,8 @@ Run every command yourself, in this turn, as one Shell call (prompt file and lau
 Several actions at once: one `batch` call, one command per line on stdin or `--file <path>` (or a JSON array of words). `batch --bot <agent id>` covers lines without `--bot`; stops at the first failure unless `--keep-going`. Multi-line launch prompts: `--prompt <<P1` … `P1` (not the shell's here-doc word). `--dry-run` on `launch`, `next` or `batch` validates everything without creating anything.
 
 If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it (tray or setup page), and an idle watcher fast-forwards its own install to a newer `main`: never `sync` another computer's after a merge.
+
+T3 progress reports use `update --file <absolute path>`.
 
 ## Who you are: `--bot <agent id>`
 
