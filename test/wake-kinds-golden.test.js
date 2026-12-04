@@ -26,6 +26,7 @@ const STATUSES = [
   "auth-failing",
   "merge-result",
   "held-launch",
+  "update",
   "user-stepped-in",
   "not-a-status",
 ];
@@ -48,6 +49,7 @@ describe("wake kinds (golden): reason", () => {
       "auth-failing": "auth",
       "merge-result": "merge",
       "held-launch": "held-launch",
+      "update": "update",
       "user-stepped-in": "user-stepped-in",
       "not-a-status": "not-a-status",
     });
@@ -152,6 +154,7 @@ describe("wake kinds (golden): readNeeded", () => {
       "auth-failing": null,
       "merge-result": null,
       "held-launch": null,
+      "update": null,
       "user-stepped-in": "result-unavailable",
       "not-a-status": "result-unavailable",
     });
@@ -172,6 +175,7 @@ describe("wake kinds (golden): readNeeded", () => {
       "auth-failing": false,
       "merge-result": false,
       "held-launch": false,
+      "update": false,
       "user-stepped-in": false,
       "not-a-status": false,
     });
@@ -180,10 +184,10 @@ describe("wake kinds (golden): readNeeded", () => {
 
 describe("wake kinds (golden): cap", () => {
   it("exempts the same statuses from the per-thread wake cap", () => {
-    assert.deepEqual([...CAP_EXEMPT_STATUSES].sort(), ["auth-failing", "merge-result", "user-stepped-in"]);
+    assert.deepEqual([...CAP_EXEMPT_STATUSES].sort(), ["auth-failing", "merge-result", "update", "user-stepped-in"]);
     assert.deepEqual(
       STATUSES.filter((s) => CAP_EXEMPT_STATUSES.has(s)),
-      ["auth-failing", "merge-result", "user-stepped-in"],
+      ["auth-failing", "merge-result", "update", "user-stepped-in"],
     );
     assert.ok(Object.isFrozen(CAP_EXEMPT_STATUSES));
   });
@@ -203,7 +207,7 @@ describe("wake kinds (golden): cap", () => {
     };
     const cap = createCap(ctx);
     const held = STATUSES.filter((s) => cap.holds({ bot: "CoreBot", threadId: "th_1", key: `${s}:run_1` }, { status: s }));
-    assert.deepEqual(held, STATUSES.filter((s) => !["auth-failing", "merge-result", "user-stepped-in"].includes(s)));
+    assert.deepEqual(held, STATUSES.filter((s) => !["auth-failing", "merge-result", "update", "user-stepped-in"].includes(s)));
   });
 });
 
