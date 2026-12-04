@@ -30,16 +30,15 @@ async function fixture(fn) {
       writeFileSync(image, "");
       upsertThread({ bot: BOT_ID, threadId: THREAD_ID, backend: "t3", title: "Lead" });
       setBotNotifyConfig(BOT_ID, { url: GROKBOT_WEBHOOK_URL, key: GROKBOT_WEBHOOK_KEY });
-      const live = { title: "Lead", projectId: PROJECT_UUID, status: "completed", pendingWork: true };
+      const live = { id: THREAD_ID, title: "Lead", projectId: PROJECT_UUID, status: "completed", pendingWork: true };
       const calls = [];
       let reads = 0;
       const deps = {
         now: () => Date.parse(AT),
         env: { T3CODE_THREAD_ID: THREAD_UUID },
-        openWorker: () => ({ threads: { snapshot: async (id) => {
-          assert.equal(id, THREAD_ID);
+        openWorker: () => ({ events: { snapshot: async () => {
           reads++;
-          return { thread: live };
+          return { threads: [live] };
         } } }),
         fetch: async (url, options) => {
           calls.push({ url, headers: options.headers, body: JSON.parse(options.body) });
@@ -83,9 +82,9 @@ it("sends from the executable using the T3 shell environment and the configured 
   fixture(async ({ home, file, write }) => {
     const posts = [];
     const server = createServer(async (req, res) => {
-      if (req.method === "GET" && req.url === `/api/orchestration/threads/${encodeURIComponent(THREAD_ID)}`) {
+      if (req.method === "GET" && req.url === "/api/orchestration/shell") {
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ thread: { title: "Lead", projectId: PROJECT_UUID, status: "completed" } }));
+        res.end(JSON.stringify({ threads: [{ id: THREAD_ID, title: "Lead", projectId: PROJECT_UUID, status: "completed" }] }));
       } else if (req.method === "POST" && req.url === "/wake") {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -118,7 +117,7 @@ it("sends from the executable using the T3 shell environment and the configured 
 
 it("infers the registered owner from the shell and sends the exact dry-run wake while helpers are pending", () =>
   fixture(async ({ file, image, write, send, calls }) => {
-    write(`Updated: 07:00\r\n\r\nTwo helpers working.\r\nAuthorization: Bearer ${GROKBOT_WEBHOOK_KEY}\r\nImages:\r\n- ${image}\r\n`);
+    write(`\uFEFFUpdated: 07:00\r\n\r\nTwo helpers working.\r\nAuthorization: Bearer ${GROKBOT_WEBHOOK_KEY}\r\nImages:\r\n- ${image}\r\n`);
     const preview = await send("--dry-run");
     assert.equal(preview.dryRun, true);
     assert.deepEqual(calls, []);

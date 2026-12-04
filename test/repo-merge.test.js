@@ -42,6 +42,7 @@ function fakeThreads(summaries) {
         settle: async (id) => {
           if (summaries[id]?.settleError) throw summaries[id].settleError;
           settled.push(id);
+          return summaries[id]?.settleResult;
         },
       },
     },
@@ -61,7 +62,10 @@ describe("merge", () => {
       },
     });
     const threads = fakeThreads({
-      [THREAD_ID]: { id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false },
+      [THREAD_ID]: {
+        id: THREAD_ID, worktreePath: r.wt, branch: "feature", settled: false,
+        settleResult: { deletedScheduledTasks: ["task_deleted"], warnings: ["Could not delete task_held."] },
+      },
       [OTHER_THREAD_ID]: { id: OTHER_THREAD_ID, worktreePath: path.join(r.root, "elsewhere"), branch: "other", settled: false },
     });
     const synced = [];
@@ -89,6 +93,8 @@ describe("merge", () => {
       assert.equal(calls.some((a) => a.includes("--delete-branch")), false, "no branch is deleted");
       assert.deepEqual(threads.settled, [THREAD_ID]);
       assert.deepEqual(out.settled, [THREAD_ID]);
+      assert.deepEqual(out.deletedScheduledTasks, ["task_deleted"]);
+      assert.ok(out.warnings.includes(`Thread ${THREAD_ID}: Could not delete task_held.`));
       assert.deepEqual(synced, [r.app]);
       assert.deepEqual([out.watcher.oldPid, out.watcher.newPid], [1, 2]);
       assert.equal(out.mergeCommit, "c".repeat(40));

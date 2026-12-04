@@ -94,6 +94,12 @@ function world({ ci = {}, home, lanes, bot = { url: "https://example.com/hook" }
 describe("merge-when-green", () => {
   it("pins the head and returns at once; the watcher waits for the required checks, merges that head, settles, syncs and wakes once", async () => {
     const w = world({ ci: { checks: [check("build", "pending"), check("lint", "fail", { job: 201 })], required: ["build"] } });
+    const settle = w.deps.organizeThread;
+    w.deps.organizeThread = async (args) => ({
+      ...await settle(args),
+      deletedScheduledTasks: ["task_deleted"],
+      warnings: ["Could not delete task_held."],
+    });
     await w.in(async () => {
       // Linked to the PR; another thread on a branch of the same name, in no known checkout, isn't the PR's.
       upsertThread({ bot: BOT, threadId: THREAD_ID, backend: "claude", branch: "feature", prUrls: [pr().url] });
@@ -123,6 +129,8 @@ describe("merge-when-green", () => {
       assert.deepEqual([p.status, p.reason, p.bot, p.threadId], ["merge-result", "merge", BOT, THREAD_ID]);
       assert.deepEqual([p.merge.outcome, p.merge.mergeCommit, p.merge.headSha], ["merged", MERGE_COMMIT, HEAD]);
       assert.deepEqual(p.merge.settled, [THREAD_ID]);
+      assert.deepEqual(p.merge.deletedScheduledTasks, ["task_deleted"]);
+      assert.ok(p.merge.warnings.includes(`Thread ${THREAD_ID}: Could not delete task_held.`));
       assert.equal(p.readNeeded, false);
       assert.match(p.next, /^merged:/);
 
