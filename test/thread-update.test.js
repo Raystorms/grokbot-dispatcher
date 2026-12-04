@@ -117,7 +117,7 @@ it("sends from the executable using the T3 shell environment and the configured 
 
 it("infers the registered owner from the shell and sends the exact dry-run wake while helpers are pending", () =>
   fixture(async ({ file, image, write, send, calls }) => {
-    write(`\uFEFFUpdated: 07:00\r\n\r\nTwo helpers working.\r\nAuthorization: Bearer ${GROKBOT_WEBHOOK_KEY}\r\nImages:\r\n- ${image}\r\n`);
+    write(`\uFEFFUpdated: 07:00\r\n\r\nImages:\r\nTwo helpers working.\r\nAuthorization: Bearer ${GROKBOT_WEBHOOK_KEY}\r\nImages:\r\n- ${image}\r\n`);
     const preview = await send("--dry-run");
     assert.equal(preview.dryRun, true);
     assert.deepEqual(calls, []);
@@ -134,7 +134,7 @@ it("infers the registered owner from the shell and sends the exact dry-run wake 
       next: "update: post the progress report and images",
       update: {
         file, updated: "07:00", imagePaths: [image], jobDone: false, truncated: false,
-        text: `Updated: 07:00\r\n\r\nTwo helpers working.\r\nAuthorization: [redacted]\r\nImages:\r\n- ${redactStrict(image)}\r\n`,
+        text: `Updated: 07:00\r\n\r\nImages:\r\nTwo helpers working.\r\nAuthorization: [redacted]\r\nImages:\r\n- ${redactStrict(image)}\r\n`,
       },
     });
   }));

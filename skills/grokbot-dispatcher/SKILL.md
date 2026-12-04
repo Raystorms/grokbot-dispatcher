@@ -12,7 +12,7 @@ description: >-
 
 **On a watcher wake (your webhook routine fires), load the `grokbot-dispatcher-wake` skill instead of this one.** Load this one only when it sends you here (landing a PR) or the user asks for something.
 
-Worker agents (T3 Code threads, Claude Code background sessions or Codex threads) run on the user's computer. Drive them only through the `grokbot-dispatcher` CLI there, via Shell on that computer (`<computer>`). Output is one short JSON object (`"ok": true`, or `ok: false` with `error`, often a `code` and a `hint`); it never prints tokens. See `<install-path>/docs/reference.md` or `help <command>`.
+Worker agents (T3 Code threads, Claude Code background sessions or Codex threads) run on the user's computer. Drive them only through the `grokbot-dispatcher` CLI there, via Shell on that computer (`<computer>`). Output is one short JSON object (`"ok": true`, or `ok: false` with `error`, often a `code` and a `hint`); it never prints tokens. Every command and flag is in `<install-path>/docs/reference.md` (or `help <command>`).
 
 ```powershell
 # Windows
@@ -33,7 +33,7 @@ Several actions at once: one `batch` call, one command per line on stdin or `--f
 
 If the computer or the backend is unreachable, tell the user rather than working around it. Don't `git pull` the CLI or restart the watcher yourself unless asked: the user updates it (tray or setup page), and an idle watcher fast-forwards its own install to a newer `main`: never `sync` another computer's after a merge.
 
-T3 leads can send progress with `update --file <absolute path>` (format in the reference).
+T3 progress reports use `update --file <absolute path>`.
 
 ## Who you are: `--bot <agent id>`
 

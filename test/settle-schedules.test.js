@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { settleWithSchedules } from "../lib/backend/t3/settle-schedules.js";
 import { OTHER_THREAD_ID, SESSION_TOKEN, THREAD_ID, THREAD_UUID } from "./fixtures.js";
 
-function fakeT3({ listFails = false, settleError } = {}) {
+function fakeT3({ listError, settleError } = {}) {
   const calls = [];
   class Socket {
     constructor() {
@@ -17,7 +17,7 @@ function fakeT3({ listFails = false, settleError } = {}) {
       let response;
       if (tag === "orchestration.dispatchCommand") response = settleError ? failure(settleError) : exit({ sequence: 1 });
       if (tag === "scheduledTasks.subscribe") {
-        response = listFails ? failure("Subscription unavailable") : {
+        response = listError ? failure(listError) : {
           _tag: "Chunk", values: [{ tasks: [
             { id: "task_lead", boundThreadId: THREAD_ID },
             { id: "task_disabled", boundThreadId: THREAD_UUID, enabled: false },
@@ -58,10 +58,18 @@ it("settles before deleting only tasks bound to the thread and reports partial c
 });
 
 it("returns a warning when schedule discovery fails after a successful settle", async () => {
-  const { calls, settle } = fakeT3({ listFails: true });
+  const { calls, settle } = fakeT3({ listError: "Subscription unavailable" });
   const result = await settle();
   assert.equal(result.sequence, 1);
   assert.match(result.warnings[0], /Could not list T3 scheduled tasks/);
+  assert.equal(calls.length, 2);
+});
+
+it("skips schedule cleanup on a T3 server that does not implement the list RPC", async () => {
+  const { calls, settle } = fakeT3({ listError: "Unknown request tag: scheduledTasks.subscribe" });
+  const result = await settle();
+  assert.equal(result.sequence, 1);
+  assert.equal(result.warnings, undefined);
   assert.equal(calls.length, 2);
 });
 
