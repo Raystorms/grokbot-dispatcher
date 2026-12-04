@@ -862,7 +862,7 @@ The setup page's Take over and Hand back run exactly these, for the thread's own
 
 Run `grokbot-dispatcher update --file /Users/me/work/LATEST.md` from the lead's T3 shell just after writing a progress report. The command uses `T3CODE_THREAD_ID` and the registered owner from the thread store. For an explicit thread, use its full id with `--thread`. When given, `--bot` must match its registered bot.
 
-Write `Updated: <time>` on line 1, with a nonempty timestamp. Line 2 can be `JOB DONE` or `No change`. Free text follows. If you include screenshots, end the file with an `Images:` section with one absolute file path per line (optional `- ` bullets). The update file and all image paths must name existing regular files. Validation failures exit nonzero.
+Write `Updated: <time>` on line 1, with a nonempty timestamp. Line 2 can be `JOB DONE` or `No change`. Free text follows. If you include screenshots, end the file with an `Images:` section with one absolute file path per line (optional `- ` bullets). The update file and all image paths must name existing regular files. Each image needs a PNG, JPEG, GIF or WebP extension and the matching file signature. Validation failures exit nonzero.
 
 On success the command returns `{ ok, bot, threadId, sent: true, jobDone }`. A skip exits zero with `skipped: true` and `reason`:
 

@@ -9,8 +9,9 @@ import { promisify } from "node:util";
 import { it } from "node:test";
 import { run } from "../lib/cli/commands/update.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
-import { sharedTokenPath, t3UserdataDir } from "../lib/paths.js";
+import { sharedTokenPath, t3UserdataDir, threadUpdatePath } from "../lib/paths.js";
 import { redactStrict } from "../lib/redact.js";
+import { commandDigest } from "../lib/state/command-keys.js";
 import { setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { readThreadUpdate } from "../lib/state/thread-update-store.js";
 import { upsertThread } from "../lib/state/thread-store.js";
@@ -27,7 +28,7 @@ async function fixture(fn) {
     await withHome(home, async () => {
       const file = path.join(home, "LATEST.md");
       const image = path.join(home, "progress image.png");
-      writeFileSync(image, "");
+      writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2WQAAAAASUVORK5CYII=", "base64"));
       upsertThread({ bot: BOT_ID, threadId: THREAD_ID, backend: "t3", title: "Lead" });
       setBotNotifyConfig(BOT_ID, { url: GROKBOT_WEBHOOK_URL, key: GROKBOT_WEBHOOK_KEY });
       const live = { id: THREAD_ID, title: "Lead", projectId: PROJECT_UUID, status: "completed", pendingWork: true };
@@ -67,6 +68,14 @@ it("validates the report and every image before looking up the thread or skippin
   await assert.rejects(send(), /Image 1.*absolute path/);
   write(`Updated: 07:00\nImages:\n${file}.png\n`);
   await assert.rejects(send(), /Image 1.*does not exist/);
+  const otherFile = `${file}.txt`;
+  writeFileSync(otherFile, "plain text");
+  write(`Updated: 07:00\nImages:\n${otherFile}\n`);
+  await assert.rejects(send(), /Image 1.*must be a PNG, JPEG, GIF or WebP/);
+  const misleadingName = `${file}.png`;
+  writeFileSync(misleadingName, "still plain text");
+  write(`Updated: 07:00\nImages:\n${misleadingName}\n`);
+  await assert.rejects(send(), /Image 1.*must be a PNG, JPEG, GIF or WebP/);
   assert.equal(reads(), 0);
 }));
 
@@ -211,4 +220,17 @@ it("fails loudly when delivery is uncertain and reserves that timestamp across l
     write("Updated: 07:00\nContent\n");
     assert.equal((await send()).reason, "delivery-unknown");
     assert.equal(calls.length, 1);
+  }));
+
+it("fails closed when the saved update receipt is corrupt or has the wrong shape", () =>
+  fixture(async ({ write, send, reads }) => {
+    // Write a malformed receipt on purpose to exercise the normal reader's recovery behavior.
+    const receipt = threadUpdatePath(commandDigest(THREAD_ID));
+    mkdirSync(path.dirname(receipt), { recursive: true });
+    write("Updated: 07:00\nContent\n");
+    for (const malformed of ["{", "null", "[]"]) {
+      writeFileSync(receipt, malformed);
+      await assert.rejects(send(), /Thread update receipt is unreadable/);
+    }
+    assert.equal(reads(), 0);
   }));
