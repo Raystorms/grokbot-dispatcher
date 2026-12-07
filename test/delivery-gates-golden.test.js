@@ -227,13 +227,15 @@ describe("delivery checks (golden): a completed wake, every check on that a stub
 
 describe("delivery checks (golden): wakes of other kinds", () => {
   const final = item({ final: true });
+  // Settled a while after its turn ended (a user's archive): one settled with its turn's end would be the thread's own.
+  const archived = idle({ settledAt: "2026-11-20T12:04:00.000Z" });
   it("a settled thread's final wake the bot drops: before every later check, and the settle check never takes a final wake", async () => {
-    assert.deepEqual(await run({ it: final, live: idle({ settledAt: T }), off: BEFORE_SETTLED }), {
+    assert.deepEqual(await run({ it: final, live: archived, off: BEFORE_SETTLED }), {
       logs: [{ event: "skip-settled-final", status: "completed" }],
       record: { outcome: "dropped-stale", reason: "settled-final", payload: true },
       effects: ["folds.clear:completed:run_1:0"],
     });
-    assert.deepEqual(await run({ it: final, live: idle({ settledAt: T }), off: [...BEFORE_SETTLED, "settled-final"] }), {
+    assert.deepEqual(await run({ it: final, live: archived, off: [...BEFORE_SETTLED, "settled-final"] }), {
       logs: [{ event: "duplicate-wake-blocked", status: "completed", key: "completed:run_1" }],
       record: { outcome: "duplicate", sentAt: LATER, payload: true },
       effects: [],
