@@ -131,6 +131,7 @@ describe("selfSettledInFinalTurn", () => {
 });
 
 describe("settledOnMerge", () => {
+  // Its last run started at 11:50 (idle's latestRunStartedAt), settled at 12:00.
   const live = idle({ settledAt: T });
   const told = (at, mergedAt = null) => ({ at, mergedAt });
   const cases = [
@@ -140,6 +141,10 @@ describe("settledOnMerge", () => {
     ["told long after it (a later merge)", live, [told("2026-11-20T13:00:00.000Z")], false],
     ["merged just before the settle, told later", live, [told("2026-11-20T12:20:00.000Z", "2026-11-20T11:59:58.000Z")], true],
     ["merged two minutes after the settle (not its cause)", live, [told(LATER, "2026-11-20T12:02:00.000Z")], false],
+    ["merged 40 s after the settle (the bot's merge once the turn ended)", live, [told(LATER, "2026-11-20T12:00:40.000Z")], false],
+    ["merged a second after it (clock skew)", live, [told(LATER, "2026-11-20T12:00:01.000Z")], true],
+    ["merged in an earlier turn, within ten minutes", live, [told("2026-11-20T11:49:00.000Z", "2026-11-20T11:48:00.000Z")], false],
+    ["told in an earlier turn, no merge time", idle({ settledAt: T, latestRunStartedAt: "2026-11-20T11:59:50.000Z" }), [told("2026-11-20T11:59:30.000Z")], false],
     ["one of two merges made it, the other came later", live, [told("2026-11-20T12:00:05.000Z"), told("2026-11-20T12:30:00.000Z")], true],
     ["no merge told", live, [], false],
     ["not settled", idle(), [told(LATER)], false],
