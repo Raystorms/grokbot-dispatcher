@@ -23,7 +23,7 @@ import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-h
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { runMerge } from "../lib/repo/merge.js";
 import { claimCliMerge, completeCliMerge, readDeliveredMerges, readPendingMerges } from "../lib/repo/merge-store.js";
-import { mergeReportedAt } from "../lib/repo/merge-queue.js";
+import { mergeReportsFor } from "../lib/repo/merge-queue.js";
 import { pendingMergesPath } from "../lib/paths.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";
@@ -665,26 +665,27 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
     });
   });
 
-  it("mergeReportedAt: when the bot was last told that a merge of the thread (or its PR) went through, for that bot only", async () => {
+  it("mergeReportsFor: the merges of the thread (or its PR) the bot was told of, for that bot only", async () => {
     const w = world();
     await w.in(async () => {
       const prUrls = [pr().url];
-      const ask = (o) => mergeReportedAt({ threadId: THREAD_ID, bot: BOT, prUrls, ...o }, w.deps);
-      assert.equal(ask(), null);
+      const ask = (o) => mergeReportsFor({ threadId: THREAD_ID, bot: BOT, prUrls, ...o }, w.deps);
+      assert.deepEqual(ask(), []);
       w.setNow("2026-11-03T09:05:00.000Z");
-      completeCliMerge({ repo: REPO, pr: 7, bot: BOT }, w.deps);
-      assert.equal(ask(), "2026-11-03T09:05:00.000Z");
-      assert.equal(ask({ bot: OTHER_BOT }), null);
-      assert.equal(ask({ prUrls: [] }), null, "a CLI merge names no thread");
-      // A merge-when-green's record keeps the threads it named; one whose delivery wasn't known to land doesn't count.
+      completeCliMerge({ repo: REPO, pr: 7, bot: BOT, mergedAt: "2026-11-03T09:04:59.000Z", threads: [THREAD_ID] }, w.deps);
+      const told = [{ at: "2026-11-03T09:05:00.000Z", mergedAt: "2026-11-03T09:04:59.000Z" }];
+      assert.deepEqual(ask(), told);
+      assert.deepEqual(ask({ prUrls: [] }), told, "found by the thread it settled");
+      assert.deepEqual(ask({ bot: OTHER_BOT }), []);
+      assert.deepEqual(ask({ threadId: OTHER_THREAD_ID, prUrls: [] }), []);
+      // A delivery not known to have landed doesn't count. The store has no call that records one without a whole merge
+      // and a failed POST behind it, so the record is rewritten in the file here.
       const file = JSON.parse(readFileSync(pendingMergesPath(), "utf8"));
-      const rec = file.delivered[`${REPO.toLowerCase()}#7`][BOT.toLowerCase()];
-      Object.assign(rec, { threads: [THREAD_ID], at: "2026-11-03T09:06:00.000Z" });
-      writeFileSync(pendingMergesPath(), JSON.stringify(file));
-      assert.equal(ask({ prUrls: [] }), "2026-11-03T09:06:00.000Z");
-      rec.via = "folded-uncertain";
-      writeFileSync(pendingMergesPath(), JSON.stringify(file));
-      assert.equal(ask(), null);
+      for (const via of ["interrupted", "folded-uncertain", "uncertain"]) {
+        file.delivered[`${REPO.toLowerCase()}#7`][BOT.toLowerCase()].via = via;
+        writeFileSync(pendingMergesPath(), JSON.stringify(file));
+        assert.deepEqual(ask(), [], via);
+      }
     });
   });
 
@@ -695,15 +696,17 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
       await w.start(running(THREAD_ID, 1, "2026-11-03T08:50:00.000Z"));
       await w.show("2026-11-03T09:00:00.000Z", completed(THREAD_ID, 1, "2026-11-03T08:50:00.000Z", "2026-11-03T08:59:59.000Z"));
       await w.show("2026-11-03T09:01:00.000Z");
-      await w.show("2026-11-03T09:01:31.000Z", running(THREAD_ID, 2, "2026-11-03T09:01:30.000Z"));
-      // The turn is going, so nothing folds the merge: its merge-result goes out alone, and T3 settles the thread on it.
+      await w.show("2026-11-03T09:59:31.000Z", running(THREAD_ID, 2, "2026-11-03T09:59:30.000Z"));
+      // The turn is going, so nothing folds the merge (GitHub merges it at 10:00): its merge-result goes out alone, and
+      // T3 settles the thread on it.
       await w.queue();
+      w.setNow("2026-11-03T10:00:00.000Z");
       await w.mergeWatch.pass();
       assert.deepEqual(w.wakes.map((p) => p.status), ["completed", "merge-result"]);
-      await w.show("2026-11-03T09:01:41.000Z", running(THREAD_ID, 2, "2026-11-03T09:01:30.000Z", { settledAt: "2026-11-03T09:01:40.000Z" }));
+      await w.show("2026-11-03T10:00:02.000Z", running(THREAD_ID, 2, "2026-11-03T09:59:30.000Z", { settledAt: "2026-11-03T10:00:01.000Z" }));
       // The turn ends 15 s after that settle: within the window of a thread settling itself, but the merge settled it.
-      await w.show("2026-11-03T09:01:56.000Z", completed(THREAD_ID, 2, "2026-11-03T09:01:30.000Z", "2026-11-03T09:01:55.000Z", { settledAt: "2026-11-03T09:01:40.000Z" }));
-      await w.show("2026-11-03T09:05:00.000Z");
+      await w.show("2026-11-03T10:00:17.000Z", completed(THREAD_ID, 2, "2026-11-03T09:59:30.000Z", "2026-11-03T10:00:16.000Z", { settledAt: "2026-11-03T10:00:01.000Z" }));
+      await w.show("2026-11-03T10:05:00.000Z");
       assert.deepEqual(w.wakes.map((p) => p.status), ["completed", "merge-result"]);
       assert.ok(w.logs.some((l) => l.event === "skip-settled-final"));
     });

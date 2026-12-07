@@ -20,7 +20,7 @@ function view(it, o = {}) {
   const reads = {
     policy: {},
     botMark: undefined,
-    mergeReportedAt: null,
+    mergeReports: [],
     stillCurrent: true,
     keepsSettled: false,
     inGroup: false,
@@ -109,8 +109,8 @@ table("settled-final", [
   ["the thread settled itself in the turn it ends", finalWake, selfSettled, null],
   ["the same, settled by the bot", finalWake, { ...selfSettled, botMark: { settledAt: T } }, droppedFinal],
   ["about an earlier end, the thread settled in its last turn", item({ final: true, earlierEnd: true }), selfSettled, { ...droppedFinal, fields: { earlierEnd: true } }],
-  ["settled in its last turn by a merge the bot was told of", finalWake, { ...selfSettled, mergeReportedAt: LATER }, droppedFinal],
-  ["settled in its last turn, a merge of its PR told long before", finalWake, { ...selfSettled, mergeReportedAt: "2026-11-20T11:00:00.000Z" }, null],
+  ["settled in its last turn by a merge the bot was told of", finalWake, { ...selfSettled, mergeReports: [{ at: LATER, mergedAt: null }] }, droppedFinal],
+  ["settled in its last turn, a merge of its PR told long before", finalWake, { ...selfSettled, mergeReports: [{ at: "2026-11-20T11:00:00.000Z", mergedAt: null }] }, null],
 ]);
 
 describe("selfSettledInFinalTurn", () => {
@@ -132,15 +132,19 @@ describe("selfSettledInFinalTurn", () => {
 
 describe("settledOnMerge", () => {
   const live = idle({ settledAt: T });
+  const told = (at, mergedAt = null) => ({ at, mergedAt });
   const cases = [
-    ["the merge told after the settle", live, LATER, true],
-    ["told just before it (the slack)", live, "2026-11-20T11:59:30.000Z", true],
-    ["told long before it (an earlier merge)", live, "2026-11-20T11:00:00.000Z", false],
-    ["told long after it (a later merge)", live, "2026-11-20T13:00:00.000Z", false],
-    ["no merge told", live, null, false],
-    ["not settled", idle(), LATER, false],
+    ["the merge told after the settle", live, [told(LATER)], true],
+    ["told just before it (the slack)", live, [told("2026-11-20T11:59:30.000Z")], true],
+    ["told long before it (an earlier merge)", live, [told("2026-11-20T11:00:00.000Z")], false],
+    ["told long after it (a later merge)", live, [told("2026-11-20T13:00:00.000Z")], false],
+    ["merged just before the settle, told later", live, [told("2026-11-20T12:20:00.000Z", "2026-11-20T11:59:58.000Z")], true],
+    ["merged two minutes after the settle (not its cause)", live, [told(LATER, "2026-11-20T12:02:00.000Z")], false],
+    ["one of two merges made it, the other came later", live, [told("2026-11-20T12:00:05.000Z"), told("2026-11-20T12:30:00.000Z")], true],
+    ["no merge told", live, [], false],
+    ["not settled", idle(), [told(LATER)], false],
   ];
-  for (const [what, l, at, want] of cases) it(what, () => assert.equal(settledOnMerge(l, at), want));
+  for (const [what, l, reports, want] of cases) it(what, () => assert.equal(settledOnMerge(l, reports), want));
 });
 
 table("settled", [
