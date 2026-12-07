@@ -121,6 +121,7 @@ describe("selfSettledInFinalTurn", () => {
     ["settled just before it ended", ended("2026-11-20T11:59:30.000Z"), undefined, true],
     ["archived well after the turn (a user's)", ended("2026-11-20T12:10:00.000Z"), undefined, false],
     ["settled by the bot", ended(T), { settledAt: T }, false],
+    ["a bot settle mark from before that turn (not this settle)", ended(T), { settledAt: "2026-11-20T11:00:00.000Z" }, true],
     ["a stop mark only", ended(T), { stoppedAt: T }, true],
     ["no end recorded", idle({ settledAt: T }), undefined, false],
     ["not settled", idle({ latestRunCompletedAt: T }), undefined, false],
@@ -135,6 +136,7 @@ describe("settledOnMerge", () => {
     ["the merge told after the settle", live, LATER, true],
     ["told just before it (the slack)", live, "2026-11-20T11:59:30.000Z", true],
     ["told long before it (an earlier merge)", live, "2026-11-20T11:00:00.000Z", false],
+    ["told long after it (a later merge)", live, "2026-11-20T13:00:00.000Z", false],
     ["no merge told", live, null, false],
     ["not settled", idle(), LATER, false],
   ];

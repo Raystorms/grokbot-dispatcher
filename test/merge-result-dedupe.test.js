@@ -2,7 +2,7 @@
 // final / completed wake (never when the merge failed). Fake gh and fake clocks only.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -22,7 +22,8 @@ import { fakeGh, makeRepos, prFields, quick } from "./repo-helpers.js";
 import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { runMerge } from "../lib/repo/merge.js";
-import { claimCliMerge, completeCliMerge, mergeReportedAt, readDeliveredMerges, readPendingMerges } from "../lib/repo/merge-store.js";
+import { claimCliMerge, completeCliMerge, readDeliveredMerges, readPendingMerges } from "../lib/repo/merge-store.js";
+import { mergeReportedAt } from "../lib/repo/merge-queue.js";
 import { pendingMergesPath } from "../lib/paths.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { createMergeWatch } from "../lib/watcher/merge-watch.js";
@@ -664,16 +665,26 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
     });
   });
 
-  it("mergeReportedAt: when the bot was last told that a PR of the thread merged, for that bot only", async () => {
+  it("mergeReportedAt: when the bot was last told that a merge of the thread (or its PR) went through, for that bot only", async () => {
     const w = world();
     await w.in(async () => {
       const prUrls = [pr().url];
-      assert.equal(mergeReportedAt({ bot: BOT, prUrls }, w.deps), null);
+      const ask = (o) => mergeReportedAt({ threadId: THREAD_ID, bot: BOT, prUrls, ...o }, w.deps);
+      assert.equal(ask(), null);
       w.setNow("2026-11-03T09:05:00.000Z");
       completeCliMerge({ repo: REPO, pr: 7, bot: BOT }, w.deps);
-      assert.equal(mergeReportedAt({ bot: BOT, prUrls }, w.deps), "2026-11-03T09:05:00.000Z");
-      assert.equal(mergeReportedAt({ bot: OTHER_BOT, prUrls }, w.deps), null);
-      assert.equal(mergeReportedAt({ bot: BOT, prUrls: [] }, w.deps), null);
+      assert.equal(ask(), "2026-11-03T09:05:00.000Z");
+      assert.equal(ask({ bot: OTHER_BOT }), null);
+      assert.equal(ask({ prUrls: [] }), null, "a CLI merge names no thread");
+      // A merge-when-green's record keeps the threads it named; one whose delivery wasn't known to land doesn't count.
+      const file = JSON.parse(readFileSync(pendingMergesPath(), "utf8"));
+      const rec = file.delivered[`${REPO.toLowerCase()}#7`][BOT.toLowerCase()];
+      Object.assign(rec, { threads: [THREAD_ID], at: "2026-11-03T09:06:00.000Z" });
+      writeFileSync(pendingMergesPath(), JSON.stringify(file));
+      assert.equal(ask({ prUrls: [] }), "2026-11-03T09:06:00.000Z");
+      rec.via = "folded-uncertain";
+      writeFileSync(pendingMergesPath(), JSON.stringify(file));
+      assert.equal(ask(), null);
     });
   });
 
