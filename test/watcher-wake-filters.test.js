@@ -527,13 +527,51 @@ describe("wake filters: a thread the bot stopped (dropAfterStop)", () => {
 describe("wake filters: a settled thread's final wake (settledFinal)", () => {
   const settledNow = (sec) => completed(1, 0, sec, { settledAt: at(sec) });
 
-  it("drop: a thread settled with its last end unheard gets no final wake, and is logged", async () => {
+  it("drop: a thread archived after its turn, its last end unheard, gets no final wake, and is logged", async () => {
+    // A settle window long enough that the archive lands before the turn's own wake.
+    const s = setup({ wake: { settleSeconds: 300 } });
+    await s.start(running(1, 0));
+    await s.show(60, completed(1, 0, 60));
+    await s.show(200, completed(1, 0, 60, { settledAt: at(200) }));
+    await s.show(600);
+    assert.deepEqual(s.posts, []);
+    assert.ok(s.logs.some((l) => l.event === "skip-settled-final" && l.status === "completed"));
+  });
+
+  it("drop, but the thread settled itself in its last turn: the final wake goes out", async () => {
     const s = setup();
     await s.start(running(1, 0));
     await s.show(60, settledNow(60));
     await s.show(200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final]), [["completed", true]]);
+    assert.ok(!s.logs.some((l) => l.event === "skip-settled-final"));
+  });
+
+  it("drop, but the thread settled itself in its last turn after stall wakes only: the final wake still goes out", async () => {
+    const s = setup({ stallMs: 10 * 60_000 });
+    await s.start(running(1, 0));
+    // Its first turn waits on a helper and stalls: the bot hears of that stall, never of an end.
+    await s.show(60, completed(1, 0, 60, { pendingBackgroundTasks: [SUBAGENT] }));
+    await s.show(700);
+    await s.show(760);
+    assert.deepEqual(s.posts.map((p) => p.status), ["stalled"]);
+    // The last turn settles the thread (and its helpers) as it ends, 14 ms after its last item, with no bot settle.
+    await s.show(800, running(2, 800));
+    const end = 900;
+    await s.show(end + 1, completed(2, 800, end, { settledAt: new Date(Date.parse(at(end)) + 14).toISOString() }));
+    await s.show(1200);
+    assert.deepEqual(s.posts.map((p) => [p.status, p.final, p.result?.runId]), [["stalled", undefined, run(1)], ["completed", true, run(2)]]);
+    assert.ok(!s.logs.some((l) => l.event === "skip-settled-final"));
+  });
+
+  it("drop: the bot settled the thread itself as its last turn ended: no final wake", async () => {
+    const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
+    const s = setup({ tracked });
+    await s.start(running(1, 0));
+    tracked[0].botSettledAt = at(60);
+    await s.show(61, settledNow(60));
+    await s.show(200);
     assert.deepEqual(s.posts, []);
-    assert.ok(s.logs.some((l) => l.event === "skip-settled-final" && l.status === "completed"));
   });
 
   it("drop, but an end it carries failed: the final wake goes out with it (review fix)", async () => {

@@ -6,6 +6,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { firstGate, GATES } from "../lib/watcher/core/gates/index.js";
+import { selfSettledInFinalTurn, settledOnMerge } from "../lib/watcher/core/gates/settled-final.js";
 
 const T = "2026-11-20T12:00:00.000Z";
 const LATER = "2026-11-20T12:01:00.000Z";
@@ -19,6 +20,7 @@ function view(it, o = {}) {
   const reads = {
     policy: {},
     botMark: undefined,
+    mergeReports: [],
     stillCurrent: true,
     keepsSettled: false,
     inGroup: false,
@@ -88,6 +90,8 @@ table("stale-thread", [
 
 const drops = { policy: { settledFinal: "drop" }, current: idle({ settledAt: T }) };
 const finalWake = item({ final: true });
+/** Settled with its last run's end, no bot settle mark: the thread's own settle in that turn. */
+const selfSettled = { ...drops, current: idle({ settledAt: T, latestRunCompletedAt: T }) };
 const droppedFinal = { event: "skip-settled-final", once: true, fields: {}, clearFolds: true, outcome: "dropped-stale", reason: "settled-final", record: { payload: finalWake.payload } };
 table("settled-final", [
   ["a settled thread's final wake the bot drops", finalWake, drops, droppedFinal],
@@ -102,7 +106,51 @@ table("settled-final", [
   ["in a wake group that folds its merges", finalWake, { ...drops, policy: { settledFinal: "drop", groupMerges: true }, inGroup: true }, null],
   ["kept open by the bot (or unknown)", finalWake, { ...drops, keptOpen: true }, null],
   ["a merge still to report (or unknown)", finalWake, { ...drops, mergePending: true }, null],
+  ["the thread settled itself in the turn it ends", finalWake, selfSettled, null],
+  ["the same, settled by the bot", finalWake, { ...selfSettled, botMark: { settledAt: T } }, droppedFinal],
+  ["about an earlier end, the thread settled in its last turn", item({ final: true, earlierEnd: true }), selfSettled, { ...droppedFinal, fields: { earlierEnd: true } }],
+  ["settled in its last turn by a merge the bot was told of", finalWake, { ...selfSettled, mergeReports: [{ at: LATER, mergedAt: null }] }, droppedFinal],
+  ["settled in its last turn, a merge of its PR told long before", finalWake, { ...selfSettled, mergeReports: [{ at: "2026-11-20T11:00:00.000Z", mergedAt: null }] }, null],
 ]);
+
+describe("selfSettledInFinalTurn", () => {
+  const ended = (settledAt) => idle({ latestRunCompletedAt: T, settledAt });
+  const cases = [
+    ["settled with its last run's end", ended(T), undefined, true],
+    ["settled 14 ms after it", ended("2026-11-20T12:00:00.014Z"), undefined, true],
+    ["settled just before it ended", ended("2026-11-20T11:59:30.000Z"), undefined, true],
+    ["archived well after the turn (a user's)", ended("2026-11-20T12:10:00.000Z"), undefined, false],
+    ["settled by the bot", ended(T), { settledAt: T }, false],
+    ["a bot settle mark from before that turn (not this settle)", ended(T), { settledAt: "2026-11-20T11:00:00.000Z" }, true],
+    ["a stop mark only", ended(T), { stoppedAt: T }, true],
+    ["no end recorded", idle({ settledAt: T }), undefined, false],
+    ["not settled", idle({ latestRunCompletedAt: T }), undefined, false],
+    ["the thread gone", undefined, undefined, false],
+  ];
+  for (const [what, live, mark, want] of cases) it(what, () => assert.equal(selfSettledInFinalTurn(live, mark), want));
+});
+
+describe("settledOnMerge", () => {
+  // Its last run started at 11:50 (idle's latestRunStartedAt), settled at 12:00.
+  const live = idle({ settledAt: T });
+  const told = (at, mergedAt = null) => ({ at, mergedAt });
+  const cases = [
+    ["the merge told after the settle", live, [told(LATER)], true],
+    ["told just before it (the slack)", live, [told("2026-11-20T11:59:30.000Z")], true],
+    ["told long before it (an earlier merge)", live, [told("2026-11-20T11:00:00.000Z")], false],
+    ["told long after it (a later merge)", live, [told("2026-11-20T13:00:00.000Z")], false],
+    ["merged just before the settle, told later", live, [told("2026-11-20T12:20:00.000Z", "2026-11-20T11:59:58.000Z")], true],
+    ["merged two minutes after the settle (not its cause)", live, [told(LATER, "2026-11-20T12:02:00.000Z")], false],
+    ["merged 40 s after the settle (the bot's merge once the turn ended)", live, [told(LATER, "2026-11-20T12:00:40.000Z")], false],
+    ["merged a second after it (clock skew)", live, [told(LATER, "2026-11-20T12:00:01.000Z")], true],
+    ["merged in an earlier turn, within ten minutes", live, [told("2026-11-20T11:49:00.000Z", "2026-11-20T11:48:00.000Z")], false],
+    ["told in an earlier turn, no merge time", idle({ settledAt: T, latestRunStartedAt: "2026-11-20T11:59:50.000Z" }), [told("2026-11-20T11:59:30.000Z")], false],
+    ["one of two merges made it, the other came later", live, [told("2026-11-20T12:00:05.000Z"), told("2026-11-20T12:30:00.000Z")], true],
+    ["no merge told", live, [], false],
+    ["not settled", idle(), [told(LATER)], false],
+  ];
+  for (const [what, l, reports, want] of cases) it(what, () => assert.equal(settledOnMerge(l, reports), want));
+});
 
 table("settled", [
   ["the thread settled", item(), { current: idle({ settledAt: T }) }, { event: "skip-settled", once: true, outcome: null, noteSettle: true }],
