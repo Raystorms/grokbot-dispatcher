@@ -105,7 +105,14 @@ describe("instances T3 won't start a thread on (lib/backend/t3/instance-access.j
     assert.deepEqual(await readDisabledInstances("tok", { threadId: THREAD_ID, instances }, deps()), inProject);
     assert.deepEqual(await readDisabledInstances("tok", { project: OTHER_PROJECT, threadId: THREAD_ID, instances }, deps()), { codex: DISABLED_IN_T3 }, "--project wins");
     assert.equal(shellReads, 4);
-    await assert.rejects(readDisabledInstances("tok", { project: "Nope", instances }, deps()), /Project not found/);
+    shellReads = 0;
+    // A project T3 doesn't have, or a shell that can't be read: what is off everywhere still counts.
+    assert.deepEqual(await readDisabledInstances("tok", { project: "Nope", instances }, deps()), { codex: DISABLED_IN_T3 });
+    const shellDown = { getConfig: async () => CONFIG, getShell: async () => Promise.reject(new Error("down")) };
+    assert.deepEqual(await readDisabledInstances("tok", { threadId: THREAD_ID, instances }, shellDown), { codex: DISABLED_IN_T3 });
+    // A project's switch counts even when T3's settings list no instances at all.
+    const sparse = { settings: { projectSettingsOverrides: CONFIG.settings.projectSettingsOverrides } };
+    assert.deepEqual(await readDisabledInstances("tok", { project: PROJECT_UUID, instances }, deps(sparse)), { claudeAgent_work: DISABLED_FOR_PROJECT });
     // No project switches anything: the shell is never needed.
     const noSwitches = { ...CONFIG, settings: { ...CONFIG.settings, projectSettingsOverrides: {} } };
     shellReads = 0;
