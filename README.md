@@ -7,7 +7,7 @@
 
 <br>
 
-**Let your Grok Bot hand coding work to helper agents on your computer, and get woken the moment one needs it.**
+**Your Grok Bot starts coding agents on your computer, then sleeps until one of them needs it.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node >= 22](https://img.shields.io/badge/node-%3E%3D22-339933.svg?logo=node.js&logoColor=white)](package.json)
@@ -16,28 +16,58 @@
 
 > grokbot-dispatcher is a community project, not affiliated with xAI or T3.
 
-## What it is
+> **At a glance, across 712 real coding jobs (Oct 24 – Dec 8, 2026):**
+> - **64% fewer bot wakes** than a push listener like t3-tots, and **73% fewer** on hour-plus jobs
+> - **About 50% fewer model calls** than the closest push alternative, and **about 89% fewer** than a bot that waits on T3 over MCP (93% fewer on hour-plus jobs)
+> - **99.97% of results arrive whole in the wake**, so the bot almost never has to go read the thread
+>
+> <sub>Wakes and result sizes are measured; the alternatives are a replay or model of the same jobs.</sub>
 
-grokbot-dispatcher lets a Grok Bot start coding agents on your own computer, keep track of them, and hear back when they finish, get stuck or have a question. The agents run in [T3 Code](https://github.com/pingdotgg/t3code), Claude Code or Codex, the tools you already use.
+## What it does
 
-## Who it's for
+grokbot-dispatcher is two small pieces that run on your own computer:
 
-You use Grok Bot as your team of leads and want them to hand the actual coding to worker agents, while you stay the product owner: you set the goals and make the decisions, and you don't relay messages between bots and agents.
+- **A command-line tool** your bot uses to start, follow up, read and settle coding threads in [T3 Code](https://github.com/pingdotgg/t3code), Claude Code or Codex.
+- **A background watcher** that follows those threads and wakes the bot through its webhook only when a thread finishes, fails, asks a question, needs an approval or hits a usage limit.
 
-## What you get
+Between wakes the bot does nothing. You can open any thread, read along, type into it or take it over; the bot backs off until you hand it back.
 
-- **Bots start and watch coding work.** A bot launches a thread in T3 Code, Claude Code or Codex, follows it up, answers its questions and, when the work is done, lands the pull request.
-- **You see everything and can step in.** Nothing runs hidden. Every thread or session shows up in the app that runs it, and in one list on your computer. Open any of them, read along, type into it, or take it over; the bot backs off until you hand it back. A lead can also snooze a T3 Code thread until the work is picked up again: the bot hears nothing about it until it is unsnoozed. When a Codex thread is done and settled, it is archived in the ChatGPT app too, and a settled Claude Code session stops showing as live on claude.ai.
-- **Landing a pull request takes a step or two.** A wake about a thread with a PR already says whether it is mergeable and how its checks stand. On a finished thread the bot reads the PR's checks, any failure's log and whether that check is flaky on the main branch in one go. After you say merge, it hands the waiting to the watcher, which merges once the checks pass and tells the bot how it went.
-- **Fewer steps for the bot.** A bot can read just the agent's replies, read and settle a finished thread in one call, and attach a file from a web link as well as from your computer. Each project can remember which account its threads run on, so a bot doesn't have to name it every time.
-- **Bots are woken, not constantly checking.** A small background watcher on your computer tells the bot when a thread finishes, fails, asks a question or hits a usage limit. In between, the bot does nothing.
-- **A tray icon and a web page.** On Windows and macOS, a small tray (menu bar) icon shows the watcher is running, and both start again when you log in. On Linux there is no tray: the web page's Config tab has the same watcher buttons (Start, Stop, Update). A page on your own computer lists every session, with search, and holds the settings.
-- **Works with an OpenBot agent too.** Instead of a Grok Bot, the watcher can wake an OpenBot agent through a webhook routine, with each wake signed using the routine's secret. Grok Bot setups don't change. See [Connect an OpenBot agent](docs/install.md#connect-an-openbot-agent-instead-of-a-grok-bot).
-- **One-click update.** Choose **Update** in the tray menu, or on the web page, to get the newest version and restart the watcher.
+## Why it exists
 
-## Why it helps
+Every turn a bot takes costs usage, and a bot that checks on its coding threads by hand spends turns on looks that mostly find nothing new. Here the watcher does the waiting for free and sends one message when something needs the bot. That message already carries the agent's final answer and the pull request's state, so the bot often doesn't need to open the thread at all.
 
-A bot that has to check on its coding threads by hand spends tool calls on every look, and most looks find nothing new. With grokbot-dispatcher the bot's usage goes to the work and its decisions instead. It gets one message when something needs it, and that message already carries the agent's final answer, so it often doesn't need to open the thread at all. That means fewer wasted tool calls and less Grok Bot usage for the same work.
+## How it works
+
+```mermaid
+flowchart LR
+    Bot["Grok Bot"] -->|"launch, send, read, settle"| CLI["Dispatcher CLI"]
+    CLI -->|"starts and steers"| T3["T3 Code threads"]
+    T3 -->|"events and state"| W["Watcher"]
+    W -->|"one webhook wake"| Bot
+    You["You"] -.->|"read, type, take over"| T3
+```
+
+The watcher decides which events are worth a wake, so the bot isn't woken for noise:
+
+- **Settle window.** A finished turn waits 45 seconds before it is reported, in case the thread carries on.
+- **Pooling.** Wakes for one bot that come within 30 seconds of each other go out as one.
+- **Folding.** A turn's end the thread already moved past, or one the bot already read, is folded into the next wake or dropped.
+- **Duplicate and stale checks.** The same event is never sent twice, and a wake about something the bot already stopped or settled is dropped.
+- **Wake cap.** A thread that wakes its bot more than 3 times in 5 minutes has the rest held and sent as one wake.
+
+Each rule can be tuned per bot; see [Features](docs/features.md) and the [Reference](docs/reference.md#wake-policy-per-bot).
+
+## Features
+
+- **Wake groups.** Link threads whose next step needs all of them done, such as parallel parts of one change or PRs that land together. The bot is woken once, when the last one finishes, with every result in that one wake.
+- **The result comes with the wake.** Each wake carries the agent's whole final message, PR links and status, the branch and diff size, and the usage left on each account, so the bot rarely needs to open the thread.
+- **Questions and approvals reach the bot.** A thread or one of its helpers that asks something wakes the bot right away. Answering and approving are separate commands, so answering a question can never approve an action by accident.
+- **Usage-aware model picking.** `--model auto` picks the account and model with the most weekly headroom for the job's difficulty, and holds a launch instead of starting one that would hit a limit straight away.
+- **Pauses and resumes on its own.** Threads pause cleanly when an account runs low and pick up again after the reset.
+- **Its own worktree per job.** Each job gets a worktree and branch. Free ones are reused, and nothing is ever force-cleaned or reset.
+- **Landing pull requests.** A built-in review loop stops at "PR ready, review clean". The bot can then merge after a read-only gate, or have the watcher merge once GitHub checks pass.
+- **You stay in charge.** Open, read, type into or take over any thread, and the bot backs off until you hand it back. Secrets are never printed or passed on the command line.
+- **More than T3.** It works with T3 Code, Claude Code and Codex, on Windows and macOS.
 
 ## Get started
 
@@ -45,7 +75,7 @@ You need a computer with [Node.js 22 or newer](https://nodejs.org/), [Git](https
 
 1. Give your Grok Bot this link and ask it to set the project up on your computer: `https://github.com/Raystorms/grokbot-dispatcher`.
 2. Answer its questions: which computer and folder, and which coding app. It checks what's installed, but never installs anything for you.
-3. When it asks, paste the bot's webhook key (for an OpenBot agent, the routine's signing secret) into the local page it opens for you. It goes straight to the tool; the bot never sees it.
+3. When it asks, paste the bot's webhook key into the local page it opens for you. It goes straight to the tool; the bot never sees it.
 4. Ask the bot to start a small test job and watch it show up in your coding app.
 
 Prefer to do it yourself? See [Install](docs/install.md).
