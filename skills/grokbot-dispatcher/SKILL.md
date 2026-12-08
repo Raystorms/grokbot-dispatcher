@@ -110,7 +110,7 @@ The user typing in a thread pauses it silently (`read` shows `takeover` and what
 
 - A thread that stops on the account's usage limit resumes at the reset on its own (**auto-resume**, on by default). Don't schedule its restart. `auto-resume --bot <agent id> --thread <id> --off` opts a thread out; without `--off` it is back on.
 - Graceful pause: 10% left on the 5-hour window, 2% weekly (`launch`/`send --pause-at` / `--pause-at-weekly <n|off>`, `pause-at --thread <id>`, `notify pause-at --percent <n>` / `--weekly <n>`): wraps up, compacts, resumes on reset. `--no-pause` (or `launch --force`) turns both off.
-- `usage` (and a wake's `usage`) shows percent left and resets; `pick --difficulty <1-5>` (or `--role review`; no `--bot`) picks by pace and load over signed-in accounts. On `claude`, `auto-resume`, `usage` and `pick` fail with `unsupported-capability`.
+- `usage` (also in wakes) shows % left and resets; `pick --difficulty <1-5>` (or `--role review`; no `--bot`) picks by pace and load over signed-in accounts T3 enables in `--project`. On `claude`, `auto-resume`, `usage` and `pick` fail with `unsupported-capability`.
 - `compact --bot <agent id> --thread <id> --wait [--timeout <sec>]` compacts a thread's context between turns. Not while a run or approval is pending. Its end does not wake you: use `--wait` and send the next step in the same turn. If the provider can't compact, hand off to a fresh thread.
 
 ## Handing off to a fresh thread on the same worktree

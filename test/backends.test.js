@@ -53,7 +53,7 @@ describe("backend contract", () => {
   it("groups the worker side into named capabilities, each a fixed list of methods", () => {
     assert.deepEqual(Object.keys(CAPABILITIES), [
       "auth", "health", "projects", "threads", "progress", "context", "turns", "messages", "requests", "control", "handoff",
-      "models", "organize", "snooze", "limits", "usage", "runs", "worktrees", "events",
+      "models", "organize", "snooze", "limits", "usage", "instances", "runs", "worktrees", "events",
     ]);
     for (const methods of Object.values(CAPABILITIES)) {
       assert.ok(methods.length > 0);
