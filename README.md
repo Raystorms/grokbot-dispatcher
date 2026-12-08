@@ -7,7 +7,7 @@
 
 <br>
 
-**Let your Grok Bot hand coding work to helper agents on your computer, and get woken the moment one needs it.**
+**Your Grok Bot starts coding agents on your computer, then sleeps until one of them needs it.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node >= 22](https://img.shields.io/badge/node-%3E%3D22-339933.svg?logo=node.js&logoColor=white)](package.json)
@@ -16,28 +16,72 @@
 
 > grokbot-dispatcher is a community project, not affiliated with xAI or T3.
 
-## What it is
+## What it does
 
-grokbot-dispatcher lets a Grok Bot start coding agents on your own computer, keep track of them, and hear back when they finish, get stuck or have a question. The agents run in [T3 Code](https://github.com/pingdotgg/t3code), Claude Code or Codex, the tools you already use.
+grokbot-dispatcher is two small pieces that run on your own computer:
 
-## Who it's for
+- **A command-line tool** your bot uses to start, follow up, read and settle coding threads in [T3 Code](https://github.com/pingdotgg/t3code), Claude Code or Codex.
+- **A background watcher** that follows those threads and wakes the bot through its webhook only when a thread finishes, fails, asks a question, needs an approval or hits a usage limit.
 
-You use Grok Bot as your team of leads and want them to hand the actual coding to worker agents, while you stay the product owner: you set the goals and make the decisions, and you don't relay messages between bots and agents.
+Between wakes the bot does nothing. You can open any thread, read along, type into it or take it over; the bot backs off until you hand it back.
 
-## What you get
+## Why it exists
 
-- **Bots start and watch coding work.** A bot launches a thread in T3 Code, Claude Code or Codex, follows it up, answers its questions and, when the work is done, lands the pull request.
-- **You see everything and can step in.** Nothing runs hidden. Every thread or session shows up in the app that runs it, and in one list on your computer. Open any of them, read along, type into it, or take it over; the bot backs off until you hand it back. A lead can also snooze a T3 Code thread until the work is picked up again: the bot hears nothing about it until it is unsnoozed. When a Codex thread is done and settled, it is archived in the ChatGPT app too, and a settled Claude Code session stops showing as live on claude.ai.
-- **Landing a pull request takes a step or two.** A wake about a thread with a PR already says whether it is mergeable and how its checks stand. On a finished thread the bot reads the PR's checks, any failure's log and whether that check is flaky on the main branch in one go. After you say merge, it hands the waiting to the watcher, which merges once the checks pass and tells the bot how it went.
-- **Fewer steps for the bot.** A bot can read just the agent's replies, read and settle a finished thread in one call, and attach a file from a web link as well as from your computer. Each project can remember which account its threads run on, so a bot doesn't have to name it every time.
-- **Bots are woken, not constantly checking.** A small background watcher on your computer tells the bot when a thread finishes, fails, asks a question or hits a usage limit. In between, the bot does nothing.
-- **A tray icon and a web page.** On Windows and macOS, a small tray (menu bar) icon shows the watcher is running, and both start again when you log in. On Linux there is no tray: the web page's Config tab has the same watcher buttons (Start, Stop, Update). A page on your own computer lists every session, with search, and holds the settings.
-- **Works with an OpenBot agent too.** Instead of a Grok Bot, the watcher can wake an OpenBot agent through a webhook routine, with each wake signed using the routine's secret. Grok Bot setups don't change. See [Connect an OpenBot agent](docs/install.md#connect-an-openbot-agent-instead-of-a-grok-bot).
-- **One-click update.** Choose **Update** in the tray menu, or on the web page, to get the newest version and restart the watcher.
+Every turn a bot takes costs usage, and a bot that checks on its coding threads by hand spends turns on looks that mostly find nothing new. Here the watcher does the waiting for free and sends one message when something needs the bot. That message already carries the agent's final answer and the pull request's state, so the bot often doesn't need to open the thread at all.
 
-## Why it helps
+## How it works
 
-A bot that has to check on its coding threads by hand spends tool calls on every look, and most looks find nothing new. With grokbot-dispatcher the bot's usage goes to the work and its decisions instead. It gets one message when something needs it, and that message already carries the agent's final answer, so it often doesn't need to open the thread at all. That means fewer wasted tool calls and less Grok Bot usage for the same work.
+```mermaid
+flowchart LR
+    Bot["Grok Bot"] -->|"launch, send, read, settle"| CLI["Dispatcher CLI"]
+    CLI -->|"starts and steers"| T3["T3 Code threads"]
+    T3 -->|"events and state"| W["Watcher"]
+    W -->|"one webhook wake"| Bot
+    You["You"] -.->|"read, type, take over"| T3
+```
+
+The watcher decides which events are worth a wake, so the bot isn't woken for noise:
+
+- **Settle window.** A finished turn waits 45 seconds before it is reported, in case the thread carries on.
+- **Pooling.** Wakes for one bot that come within 30 seconds of each other go out as one.
+- **Folding.** A turn's end the thread already moved past, or one the bot already read, is folded into the next wake or dropped.
+- **Duplicate and stale checks.** The same event is never sent twice, and a wake about something the bot already stopped or settled is dropped.
+- **Wake cap.** A thread that wakes its bot more than 3 times in 5 minutes has the rest held and sent as one wake.
+
+Each rule can be tuned per bot; see [Features](docs/features.md) and the [Reference](docs/reference.md#wake-policy-per-bot).
+
+## Usage numbers
+
+Everything here is counted from the watcher's own files, not estimated. Sources: `watch.log` (one JSON line per event) and the thread store, on two machines, one Mac and one Windows PC, read on 2026-12-08. A third machine was offline and is not counted. No log had rotated out, so each range starts at that machine's first logged event. Dates are Asia/Jakarta time.
+
+| Measured | Mac (2026-10-23 to 2026-12-08) | PC (2026-10-21 to 2026-12-08) | Total |
+| --- | ---: | ---: | ---: |
+| Wakes delivered to a bot (HTTP 2xx) | 1,454 | 225 | 1,679 |
+| Wake deliveries that failed | 6 | 0 | 6 |
+| Wakes not sent on their own: dropped or folded into a later wake | 431 | 49 | 480 |
+| Wakes held so they could go out together (pool, group or cap) | 99 | 0 | 99 |
+| Finished turns held through the settle window | 1,254 | 85 | 1,339 |
+| Merges the watcher completed once checks passed | 44 | 0 | 44 |
+| Thread records tracked | 729 | 163 | 892 |
+
+The 480 dropped or folded wakes are the log events `skip-moved-on` (270), `wake-folded` (80), `skip-folded-read` (63), `skip-stale-thread` (34), `duplicate-wake-blocked` (9), `skip-settled-final` and `skip-settled` (19), and `wake-held-read` (5). The 99 held wakes are `wake-pool-held` (28), `wake-group-held` (70) and `wake-cap-held` (1).
+
+**Derived: wakes per thread started** (Mac only; wakes delivered divided by threads created in the same week):
+
+| Week (7 days, 2026-10-28 on) | Wakes | Threads started | Wakes per thread |
+| --- | ---: | ---: | ---: |
+| 2026-10-28 to 2026-11-03 | 316 | 132 | 2.39 |
+| 2026-11-04 to 2026-11-10 | 81 | 38 | 2.13 |
+| 2026-11-11 to 2026-11-17 | 174 | 64 | 2.72 |
+| 2026-11-18 to 2026-11-24 | 194 | 63 | 3.08 |
+| 2026-11-25 to 2026-12-01 | 220 | 152 | 1.45 |
+| 2026-12-02 to 2026-12-08 | 332 | 216 | 1.54 |
+
+This is a ratio of two counts, not a controlled experiment: the mix of work changed over these weeks.
+
+**Not measured:** polls or bot turns avoided. That needs a polling bot as a baseline, and there isn't one, so no number is claimed.
+
+Project size at commit `eb170d2` (2026-12-08): 519 commits since 2026-10-17, 84 merged pull requests, 3,608 tests.
 
 ## Get started
 
@@ -45,7 +89,7 @@ You need a computer with [Node.js 22 or newer](https://nodejs.org/), [Git](https
 
 1. Give your Grok Bot this link and ask it to set the project up on your computer: `https://github.com/Raystorms/grokbot-dispatcher`.
 2. Answer its questions: which computer and folder, and which coding app. It checks what's installed, but never installs anything for you.
-3. When it asks, paste the bot's webhook key (for an OpenBot agent, the routine's signing secret) into the local page it opens for you. It goes straight to the tool; the bot never sees it.
+3. When it asks, paste the bot's webhook key into the local page it opens for you. It goes straight to the tool; the bot never sees it.
 4. Ask the bot to start a small test job and watch it show up in your coding app.
 
 Prefer to do it yourself? See [Install](docs/install.md).
