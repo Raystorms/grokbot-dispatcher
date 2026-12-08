@@ -21,7 +21,7 @@
 > - **About 50% fewer model calls** than the closest push alternative, and **about 89% fewer** than a bot that waits on T3 over MCP (93% fewer on hour-plus jobs)
 > - **99.97% of results arrive whole in the wake**, so the bot almost never has to go read the thread
 >
-> <sub>Wakes and result sizes are measured; the alternatives are a replay or model of the same jobs. Details in [Usage numbers](#usage-numbers).</sub>
+> <sub>Wakes and result sizes are measured; the alternatives are a replay or model of the same jobs.</sub>
 
 ## What it does
 
@@ -57,38 +57,17 @@ The watcher decides which events are worth a wake, so the bot isn't woken for no
 
 Each rule can be tuned per bot; see [Features](docs/features.md) and the [Reference](docs/reference.md#wake-policy-per-bot).
 
-## Usage numbers
+## Features
 
-Everything here is counted from the watcher's own files, not estimated. Sources: `watch.log` (one JSON line per event) and the thread store, on two machines, one Mac and one Windows PC, read on 2026-12-08. A third machine was offline and is not counted. No log had rotated out, so each range starts at that machine's first logged event. Dates are Asia/Jakarta time.
-
-| Measured | Mac (2026-10-23 to 2026-12-08) | PC (2026-10-21 to 2026-12-08) | Total |
-| --- | ---: | ---: | ---: |
-| Wakes delivered to a bot (HTTP 2xx) | 1,454 | 225 | 1,679 |
-| Wake deliveries that failed | 6 | 0 | 6 |
-| Wakes not sent on their own: dropped or folded into a later wake | 431 | 49 | 480 |
-| Wakes held so they could go out together (pool, group or cap) | 99 | 0 | 99 |
-| Finished turns held through the settle window | 1,254 | 85 | 1,339 |
-| Merges the watcher completed once checks passed | 44 | 0 | 44 |
-| Thread records tracked | 729 | 163 | 892 |
-
-The 480 dropped or folded wakes are the log events `skip-moved-on` (270), `wake-folded` (80), `skip-folded-read` (63), `skip-stale-thread` (34), `duplicate-wake-blocked` (9), `skip-settled-final` and `skip-settled` (19), and `wake-held-read` (5). The 99 held wakes are `wake-pool-held` (28), `wake-group-held` (70) and `wake-cap-held` (1).
-
-**Derived: wakes per thread started** (Mac only; wakes delivered divided by threads created in the same week):
-
-| Week (7 days, 2026-10-28 on) | Wakes | Threads started | Wakes per thread |
-| --- | ---: | ---: | ---: |
-| 2026-10-28 to 2026-11-03 | 316 | 132 | 2.39 |
-| 2026-11-04 to 2026-11-10 | 81 | 38 | 2.13 |
-| 2026-11-11 to 2026-11-17 | 174 | 64 | 2.72 |
-| 2026-11-18 to 2026-11-24 | 194 | 63 | 3.08 |
-| 2026-11-25 to 2026-12-01 | 220 | 152 | 1.45 |
-| 2026-12-02 to 2026-12-08 | 332 | 216 | 1.54 |
-
-This is a ratio of two counts, not a controlled experiment: the mix of work changed over these weeks.
-
-**Not measured:** polls or bot turns avoided. That needs a polling bot as a baseline, and there isn't one, so no number is claimed.
-
-Project size at commit `eb170d2` (2026-12-08): 519 commits since 2026-10-17, 84 merged pull requests, 3,608 tests.
+- **Wake groups.** Link threads whose next step needs all of them done, such as parallel parts of one change or PRs that land together. The bot is woken once, when the last one finishes, with every result in that one wake.
+- **The result comes with the wake.** Each wake carries the agent's whole final message, PR links and status, the branch and diff size, and the usage left on each account, so the bot rarely needs to open the thread.
+- **Questions and approvals reach the bot.** A thread or one of its helpers that asks something wakes the bot right away. Answering and approving are separate commands, so answering a question can never approve an action by accident.
+- **Usage-aware model picking.** `--model auto` picks the account and model with the most weekly headroom for the job's difficulty, and holds a launch instead of starting one that would hit a limit straight away.
+- **Pauses and resumes on its own.** Threads pause cleanly when an account runs low and pick up again after the reset.
+- **Its own worktree per job.** Each job gets a worktree and branch. Free ones are reused, and nothing is ever force-cleaned or reset.
+- **Landing pull requests.** A built-in review loop stops at "PR ready, review clean". The bot can then merge after a read-only gate, or have the watcher merge once GitHub checks pass.
+- **You stay in charge.** Open, read, type into or take over any thread, and the bot backs off until you hand it back. Secrets are never printed or passed on the command line.
+- **More than T3.** It works with T3 Code, Claude Code and Codex, on Windows and macOS.
 
 ## Get started
 
