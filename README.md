@@ -16,6 +16,13 @@
 
 > grokbot-dispatcher is a community project, not affiliated with xAI or T3.
 
+> **At a glance, across 712 real coding jobs (Oct 24 – Dec 8, 2026):**
+> - **64% fewer bot wakes** than a push listener like t3-tots, and **73% fewer** on hour-plus jobs
+> - **About 50% fewer model calls** than the closest push alternative, and **about 89% fewer** than a bot that waits on T3 over MCP (93% fewer on hour-plus jobs)
+> - **99.97% of results arrive whole in the wake**, so the bot almost never has to go read the thread
+>
+> <sub>Wakes and result sizes are measured; the alternatives are a replay or model of the same jobs. Details in [Usage numbers](#usage-numbers).</sub>
+
 ## What it does
 
 grokbot-dispatcher is two small pieces that run on your own computer:
