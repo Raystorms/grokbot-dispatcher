@@ -29,6 +29,14 @@ import { botThreads, upsertThread } from "../lib/state/thread-store.js";
 const real = (p) => realpathSync.native(p);
 
 const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
+
+/** The text of a client's (masked) WebSocket frame, as a fake T3 server receives it. */
+function unmaskedText(frame) {
+  const len = frame[1] & 127;
+  const start = len === 126 ? 4 : len === 127 ? 10 : 2;
+  const mask = frame.subarray(start, start + 4);
+  return Buffer.from(frame.subarray(start + 4).map((b, i) => b ^ mask[i % 4])).toString("utf8");
+}
 const serverRuntime = { baseUrl: "http://t3.test" };
 
 /** What undici throws when a reused keep-alive socket was already closed by the server. */
@@ -670,8 +678,9 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       socket.write(
         `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
-      socket.once("data", () => {
-        threads.push({ id: "created", worktreePath: wt, status: "running", activeRunId: "r1" });
+      socket.once("data", (frame) => {
+        // Only the launch creates the thread; another request (the reviewer pick's settings read) just drops.
+        if (unmaskedText(frame).includes("launchThread")) threads.push({ id: "created", worktreePath: wt, status: "running", activeRunId: "r1" });
         socket.destroy();
       });
     });
