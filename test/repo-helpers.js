@@ -99,6 +99,13 @@ export const prFields = (head, o = {}) => ({
   ...o,
 });
 
+/** A new commit on origin/main, pushed from the bot's worktree `r.wt`; returns it. */
+export function landOnMain(r, file = "landed.txt") {
+  const sha = commitFile(r.wt, file, "x\n");
+  gitIn(r.wt, "push", "-q", "origin", "HEAD:main");
+  return sha;
+}
+
 /** What `fn` rejects with (the test fails when it does not reject). */
 export const refusal = async (fn) => {
   try {

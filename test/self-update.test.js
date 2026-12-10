@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
+import { commitFile, gitIn, landOnMain, makeRepos } from "./repo-helpers.js";
 import { createAutoUpdater, createSelfUpdater, HANDOFF_MAX_AGE_MS, spawnRestarter, takeUpdateHandoff, updateInstall } from "../lib/watcher/self-update.js";
 import { autoUpdateSettings, DEFAULT_AUTO_UPDATE_MINUTES } from "../lib/state/settings.js";
 import { EventEmitter } from "node:events";
@@ -14,13 +14,6 @@ import { restartWatcher } from "../lib/repo/sync.js";
 
 const free = { holders: async () => ({ holders: [], warnings: [] }) };
 const short = (sha) => sha.slice(0, 7);
-
-/** A new commit on origin/main, pushed from the bot's worktree; returns it. */
-function landOnMain(r, file = "landed.txt") {
-  const sha = commitFile(r.wt, file, "x\n");
-  gitIn(r.wt, "push", "-q", "origin", "HEAD:main");
-  return sha;
-}
 
 /**
  * An updater for the install `r.app` with a fake restart, its pid record (`status`), every record it wrote
