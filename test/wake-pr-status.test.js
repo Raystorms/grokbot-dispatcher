@@ -6,7 +6,8 @@ import { createWakePrStatusReader, wakePrStatus } from "../lib/repo/checks.js";
 import { buildWakeResult } from "../lib/wake/result.js";
 import { wakeHints } from "../lib/wake/hints.js";
 import { check, fakeCi, pr, REPO } from "./gh-ci-helpers.js";
-import { RUN, flush, shell, projection, setup } from "./wake-helpers.js";
+import { RUN, shell, projection, setup } from "./wake-helpers.js";
+import { flush } from "./helpers/core-harness.js";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/constants.js";
 
 const URL = `https://github.com/${REPO}/pull/7`;

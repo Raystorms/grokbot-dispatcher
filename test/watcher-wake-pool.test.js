@@ -3,34 +3,19 @@
 // that wake (`pooled`, each whole, with its result), so several threads ending close together cost one turn.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { withHints } from "../lib/wake/hints.js";
 import { dryRunLogged } from "../lib/watcher/core/send.js";
 import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
+import { BOT, coreHarness, isoAt, shellThread } from "./helpers/core-harness.js";
 
 const SEC = 1000;
 const T0 = "2026-10-23T09:00:00.000Z";
-const at = (sec) => new Date(Date.parse(T0) + sec * SEC).toISOString();
+const at = isoAt(T0, SEC);
 const run = (id, n) => `run:${id}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `Part ${id}`,
-  status: "completed",
-  latestRunId: run(id, 1),
-  activeRunId: null,
-  latestRunRequestedAt: at(0),
-  latestRunStartedAt: at(0),
-  latestRunCompletedAt: at(1),
-  pendingRuntimeRequest: null,
-  pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = (id, o = {}) =>
+  shellThread({ id, title: `Part ${id}`, latestRunId: run(id, 1), latestRunRequestedAt: at(0), latestRunStartedAt: at(0), latestRunCompletedAt: at(1), pendingBackgroundTasks: [] })(o);
 const running = (id, n = 1) => shell(id, { status: "running", latestRunId: run(id, n), activeRunId: run(id, n), latestRunCompletedAt: null });
 const done = (id, n, sec, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: at(sec - 1), latestRunCompletedAt: at(sec), ...o });
 
@@ -39,72 +24,43 @@ const done = (id, n, sec, o = {}) => shell(id, { latestRunId: run(id, n), latest
  * the bot last ran `read` on each thread (the read state), set by the test as it goes.
  */
 function setup({ wake = { settleSeconds: 45 }, tracked, dryRun = false, onFetch = null, takeovers = null, turnItems = {}, settings = null, stallMs } = {}) {
-  const clock = { now: Date.parse(T0) };
   const reads = {};
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
-  const core = createWatcherCore({
-    pendingWork,
-    state,
-    persist: () => {},
-    readTracked: () => tracked ?? ["th_a", "th_b", "th_c"].map((threadId) => ({ bot: "CoreBot", threadId })),
-    readConfig: () => ({
-      bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" }, GuideBot: { url: "https://hooks.example/y", key: "k", header: "Authorization" } },
-      wake: { CoreBot: wake, GuideBot: wake },
-    }),
-    ...(settings ? { readSettings: () => settings.value } : {}),
-    ...(stallMs ? { stallMs } : {}),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+  const h = coreHarness({
+    now: Date.parse(T0),
+    tracked: tracked ?? ["th_a", "th_b", "th_c"].map((threadId) => ({ bot: "CoreBot", threadId })),
+    bots: { CoreBot: BOT, GuideBot: { ...BOT, url: "https://hooks.example/y" } },
+    config: { wake: { CoreBot: wake, GuideBot: wake } },
+    extra: {
+      pendingWork,
+      ...(settings ? { readSettings: () => settings.value } : {}),
+      ...(stallMs ? { stallMs } : {}),
+      readAtOf: () => reads,
+      dryRun,
+      // Takeover detection, with a takeover file in memory, when the test gives one.
+      ...(takeovers
+        ? {
+            fetchProjection: async () => ({ visibleTurnItems: [] }),
+            readSent: () => ({ messages: new Map(), requests: new Map() }),
+            readTakeovers: () => ({ threads: takeovers }),
+            updateTakeover: (id, fn) => {
+              const next = fn(takeovers[id]);
+              if (next) takeovers[id] = next;
+              else delete takeovers[id];
+              return next;
+            },
+          }
+        : {}),
+      fetchResultProjection: async (threadId) => (await onFetch?.(threadId), {
+        runs: [],
+        turnItems: turnItems[threadId] ?? [],
+        visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: at(1) } }],
+      }),
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    readAtOf: () => reads,
-    dryRun,
-    // Takeover detection, with a takeover file in memory, when the test gives one.
-    ...(takeovers
-      ? {
-          fetchProjection: async () => ({ visibleTurnItems: [] }),
-          readSent: () => ({ messages: new Map(), requests: new Map() }),
-          readTakeovers: () => ({ threads: takeovers }),
-          updateTakeover: (id, fn) => {
-            const next = fn(takeovers[id]);
-            if (next) takeovers[id] = next;
-            else delete takeovers[id];
-            return next;
-          },
-        }
-      : {}),
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async (threadId) => (await onFetch?.(threadId), {
-      runs: [],
-      turnItems: turnItems[threadId] ?? [],
-      visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: at(1) } }],
-    }),
   });
-  let seq = 1;
   /** At `sec`, the threads shown change (if any); timers due by then fire; a few passes run. */
-  const show = async (sec, ...shown) => {
-    clock.now = Date.parse(at(sec));
-    if (shown.length) core.applyStreamValues(shown.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
-  const start = async (...shown) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: shown });
-    await core.evaluate();
-    await flush();
-  };
-  return { core, posts, logs, state, show, start, clock, reads };
+  const show = (sec, ...shown) => h.showAt(Date.parse(at(sec)), ...shown);
+  const start = (...shown) => h.snapshot(shown);
+  return { ...h, show, start, reads };
 }
 
 describe("wake pool", () => {

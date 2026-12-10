@@ -6,32 +6,24 @@
 // sends a settled thread's final wake); the default `"drop"` is tested in watcher-wake-filters.test.js.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { wakeHints } from "../lib/wake/hints.js";
-import { MIN, RUN as JOB_RUN, at as jobAt, flush as jobFlush, setup as jobSetup, shell as jobShell } from "./job-hold-helpers.js";
+import { MIN, RUN as JOB_RUN, at as jobAt, setup as jobSetup, shell as jobShell } from "./job-hold-helpers.js";
+import { coreHarness, flush, OK, shellThread, SUBAGENT } from "./helpers/core-harness.js";
 
 const run = (id, n) => `run:${id}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
 
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `T ${id}`,
-  status: "completed",
-  latestRunId: run(id, 1),
-  activeRunId: null,
-  latestRunRequestedAt: "2026-11-17T19:50:00.000Z",
-  latestRunStartedAt: "2026-11-17T19:50:00.000Z",
-  latestRunCompletedAt: "2026-11-17T19:55:00.000Z",
-  pendingRuntimeRequest: null,
-  pendingBackgroundTasks: [],
-  settledAt: null,
-  ...o,
-});
+const shell = (id, o = {}) =>
+  shellThread({
+    id,
+    title: `T ${id}`,
+    latestRunId: run(id, 1),
+    latestRunRequestedAt: "2026-11-17T19:50:00.000Z",
+    latestRunStartedAt: "2026-11-17T19:50:00.000Z",
+    latestRunCompletedAt: "2026-11-17T19:55:00.000Z",
+    pendingBackgroundTasks: [],
+    settledAt: null,
+  })(o);
 const running = (id, n, startedAt, o = {}) =>
   shell(id, { status: "running", latestRunId: run(id, n), activeRunId: run(id, n), latestRunStartedAt: startedAt, latestRunCompletedAt: null, ...o });
 const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: startedAt, latestRunCompletedAt: completedAt, ...o });
@@ -40,69 +32,49 @@ const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestR
  * A core on a fake clock under the default wake policy (`act`: a 45 s settle window, a 30 s pool), with its Settled
  * section in memory. `show(iso, ...threads)`: T3's stream shows those threads at `iso`, then the passes (and timers due).
  */
-function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state: given, settled: givenSettled, previousSeenAt, baseline = false, now = "2026-11-17T19:50:00.000Z", wake = { settledFinal: "send" } } = {}) {
-  const clock = { now: Date.parse(now) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const state = given ?? { createdAt: "2026-11-17T18:00:00.000Z", threads: {} };
+function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a" }], state, settled: givenSettled, previousSeenAt, baseline = false, now = "2026-11-17T19:50:00.000Z", wake = { settledFinal: "send" } } = {}) {
   const settled = givenSettled ?? { threads: {} };
   /** `readAt`: when the bot last ran `read` on a thread; `refuse`: the bot's end refuses every POST (a 403). */
   const env = { readAt: null, refuse: false, seen: new Map() };
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    now: Date.parse(now),
     state,
-    baseline,
-    settled,
-    persistSettled: () => true,
-    persist: () => {},
+    createdAt: "2026-11-17T18:00:00.000Z",
     // The store marks a thread Settled once the watcher moved it there (no bot reopen mark: a later unsettle is the user's).
-    readTracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, wake: { CoreBot: wake } }),
-    post: async (_e, payload) => {
+    tracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
+    config: { wake: { CoreBot: wake } },
+    post: async (_e, payload, self) => {
       if (env.refuse) return { ok: false, status: 403, attempts: 1, permanent: true, error: "forbidden" };
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+      self.posts.push(payload);
+      return OK();
     },
-    lastReadAt: () => env.readAt,
-    // The bot's sent log: `seen`, the ends a `--wait` of its returned (by lower-case bot name).
-    readSent: () => ({ messages: new Map(), requests: new Map(), seen: env.seen }),
-    log: (event, fields) => logs.push({ event, at: new Date(clock.now).toISOString(), ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
-    headCommit: async () => null,
-    ...(previousSeenAt ? { previousSeenAt } : {}),
+    logEntry: (event, fields, self) => ({ event, at: new Date(self.clock.now).toISOString(), ...fields }),
+    extra: {
+      pendingWork,
+      baseline,
+      settled,
+      persistSettled: () => true,
+      lastReadAt: () => env.readAt,
+      // The bot's sent log: `seen`, the ends a `--wait` of its returned (by lower-case bot name).
+      readSent: () => ({ messages: new Map(), requests: new Map(), seen: env.seen }),
+      fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
+      headCommit: async () => null,
+      ...(previousSeenAt ? { previousSeenAt } : {}),
+    },
   });
-  let seq = 1;
-  const show = async (iso, ...threads) => {
-    clock.now = Date.parse(iso);
-    if (threads.length) core.applyStreamValues(threads.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
+  const show = (iso, ...threads) => h.showAt(Date.parse(iso), ...threads);
   /** The watcher's first look shows `threads` as they are (a restart, a catch-up). */
-  const snapshot = async (...threads) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads });
-    await core.evaluate();
-    await flush();
-  };
+  const snapshot = (...threads) => h.snapshot(threads);
   /**
    * A watcher already running: its first look shows each thread idle after a turn from before it started (recorded
    * as baseline), and only then `threads` (the turn the test is about starts under it, as on the night).
    */
   const start = async (...threads) => {
     await snapshot(...threads.map((t) => shell(t.id, { latestRunId: run(t.id, 0), latestRunStartedAt: "2026-11-17T17:00:00.000Z", latestRunCompletedAt: "2026-11-17T17:10:00.000Z" })));
-    await show(new Date(clock.now).toISOString(), ...threads);
+    await show(new Date(h.clock.now).toISOString(), ...threads);
   };
-  const events = (name) => logs.filter((l) => l.event === name);
-  return { core, posts, logs, state, settled, clock, env, show, start, snapshot, events };
+  const events = (name) => h.logs.filter((l) => l.event === name);
+  return { ...h, settled, env, show, start, snapshot, events };
 }
 
 describe("settled at the end of the last turn (the 2026-11-17 replays)", () => {
@@ -224,12 +196,12 @@ describe("settled while the end is held", () => {
     const { core, posts, logs } = jobSetup();
     core.applyHttpSnapshot({ threads: [jobShell()] });
     await core.evaluate();
-    await jobFlush();
+    await flush();
     assert.deepEqual(posts, [], "held");
     assert.ok(logs.some((l) => l.event === "hold-background-jobs"));
     core.applyHttpSnapshot({ threads: [jobShell({ settledAt: jobAt(MIN) })] });
     await core.evaluate();
-    await jobFlush();
+    await flush();
     assert.deepEqual(
       posts.map((p) => [p.status, p.final]),
       [["completed", true]],
@@ -432,15 +404,15 @@ describe("review round 2", () => {
     const { core, posts } = jobSetup();
     core.applyHttpSnapshot({ threads: [jobShell()] });
     await core.evaluate();
-    await jobFlush();
+    await flush();
     assert.deepEqual(posts, [], "held");
     const next = JOB_RUN.replace(/:3$/, ":4");
     core.applyHttpSnapshot({ threads: [jobShell({ status: "queued", latestRunId: next, latestRunStartedAt: null, latestRunCompletedAt: null, settledAt: jobAt(MIN) })] });
     await core.evaluate();
-    await jobFlush();
+    await flush();
     core.applyHttpSnapshot({ threads: [jobShell({ status: "interrupted", latestRunId: next, latestRunStartedAt: jobAt(2 * MIN), latestRunCompletedAt: jobAt(3 * MIN), settledAt: jobAt(MIN) })] });
     await core.evaluate();
-    await jobFlush();
+    await flush();
     assert.deepEqual(
       posts.map((p) => [p.status, p.final, p.foldedEnds?.map((e) => [e.status, e.runId])]),
       [["interrupted", true, [["completed", JOB_RUN]]]],

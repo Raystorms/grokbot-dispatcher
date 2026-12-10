@@ -4,7 +4,6 @@
 // one held past the cap, or whose group has nobody left working, goes out by itself.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { parseGroupName, resolveGroupHoldMs, DEFAULT_GROUP_HOLD_MS } from "../lib/wake/group.js";
 import { withHints } from "../lib/wake/hints.js";
@@ -17,29 +16,15 @@ import { fileURLToPath } from "node:url";
 import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 import { cliEnv } from "./cli-env.js";
 import { BOT_ID, OTHER_BOT_ID, OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
+import { coreHarness, flush, isoAt, shellThread } from "./helpers/core-harness.js";
 
 const MIN = 60_000;
 const T0 = "2026-10-23T09:00:00.000Z";
-const iso = (min) => new Date(Date.parse(T0) + min * MIN).toISOString();
+const iso = isoAt(T0, MIN);
 const run = (id, n) => `run:${id}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `Part ${id}`,
-  status: "completed",
-  latestRunId: run(id, 1),
-  activeRunId: null,
-  latestRunRequestedAt: iso(0),
-  latestRunStartedAt: iso(0),
-  latestRunCompletedAt: iso(1),
-  pendingRuntimeRequest: null,
-  pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = (id, o = {}) =>
+  shellThread({ id, title: `Part ${id}`, latestRunId: run(id, 1), latestRunRequestedAt: iso(0), latestRunStartedAt: iso(0), latestRunCompletedAt: iso(1), pendingBackgroundTasks: [] })(o);
 const running = (id, n = 1, o = {}) => shell(id, { status: "running", latestRunId: run(id, n), activeRunId: run(id, n), latestRunCompletedAt: null, ...o });
 const completed = (id, n, doneMin, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: iso(doneMin - 1), latestRunCompletedAt: iso(doneMin), ...o });
 const asking = (id, n = 1) => running(id, n, { pendingRuntimeRequest: { id: "req_1", kind: "user_input" } });
@@ -48,68 +33,38 @@ const asking = (id, n = 1) => running(id, n, { pendingRuntimeRequest: { id: "req
  * Two threads of CoreBot in group `ship` (and any `extra` tracked records), on a fake clock; no settle window. `reads`:
  * when the bot last ran `read` on each thread (the read state), set by the test as it goes.
  */
-function setup({ state: saved, tracked: trackedIn, settleSeconds = 0, dryRun = false, gate = null, takeovers = null } = {}) {
+function setup({ state, tracked, settleSeconds = 0, dryRun = false, gate = null, takeovers = null } = {}) {
   const reads = {};
-  const clock = { now: Date.parse(T0) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
-  const tracked = trackedIn ?? [
-    { bot: "CoreBot", threadId: "th_a", group: "ship" },
-    { bot: "CoreBot", threadId: "th_b", group: "ship" },
-  ];
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    now: Date.parse(T0),
     state,
-    persist: () => {},
-    readTracked: () => tracked,
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, wake: { CoreBot: { settleSeconds } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+    tracked: tracked ?? [
+      { bot: "CoreBot", threadId: "th_a", group: "ship" },
+      { bot: "CoreBot", threadId: "th_b", group: "ship" },
+    ],
+    config: { wake: { CoreBot: { settleSeconds } } },
+    extra: {
+      pendingWork,
+      readAtOf: () => reads,
+      dryRun,
+      // Takeover on (as in a lane) when the test brings takeover.json's entries.
+      ...(takeovers
+        ? {
+            fetchProjection: async () => ({ visibleTurnItems: [] }),
+            readSent: () => ({ messages: new Map(), requests: new Map() }),
+            readTakeovers: () => ({ threads: takeovers }),
+            updateTakeover: () => null,
+          }
+        : {}),
+      fetchResultProjection: async (threadId) => (await gate?.(threadId), {
+        runs: [],
+        visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: iso(1) } }],
+      }),
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    readAtOf: () => reads,
-    dryRun,
-    // Takeover on (as in a lane) when the test brings takeover.json's entries.
-    ...(takeovers
-      ? {
-          fetchProjection: async () => ({ visibleTurnItems: [] }),
-          readSent: () => ({ messages: new Map(), requests: new Map() }),
-          readTakeovers: () => ({ threads: takeovers }),
-          updateTakeover: () => null,
-        }
-      : {}),
-    fetchResultProjection: async (threadId) => (await gate?.(threadId), {
-      runs: [],
-      visibleTurnItems: [{ position: 1, item: { id: `m_${threadId}`, type: "assistant_message", runId: run(threadId, 1), text: `Done with ${threadId}.`, completedAt: iso(1) } }],
-    }),
   });
-  let seq = 1;
-  const threads = new Map();
-  const show = async (min, ...shown) => {
-    clock.now = Date.parse(iso(min));
-    for (const t of shown) threads.set(t.id, t);
-    core.applyStreamValues(shown.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
-  const start = async (...shown) => {
-    for (const t of shown) threads.set(t.id, t);
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: shown });
-    await core.evaluate();
-    await flush();
-  };
-  return { core, posts, logs, state, tracked, show, start, reads };
+  const show = (min, ...shown) => h.showAt(Date.parse(iso(min)), ...shown);
+  const start = (...shown) => h.snapshot(shown);
+  return { ...h, reads, show, start };
 }
 
 describe("wake groups: names and the cap", () => {
