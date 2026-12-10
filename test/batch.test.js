@@ -1,24 +1,21 @@
 // `batch`: several commands in one call, each checked as if run alone, one combined JSON result.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { MAX_STEPS, parseBatch, run, splitCommandLine } from "../lib/cli/commands/batch.js";
 import { fail } from "../lib/cli/output.js";
 import { preloadCommands } from "../lib/cli/run-command.js";
 import { BOT_ID } from "./fixtures.js";
-import { cliEnv } from "./cli-env.js";
-
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
+import { runCliSync } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 
 /** The CLI in an empty home with `input` on stdin: its one JSON object and exit code. */
 function cli(args, input) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-batch-"));
-  const r = spawnSync(process.execPath, [BIN, ...args], { env: cliEnv(home), input, encoding: "utf8", timeout: 30_000 });
-  return { code: r.status, json: JSON.parse(r.stdout), home };
+  const home = tempDir("gd-batch-");
+  const r = runCliSync(args, { home, input });
+  return { code: r.code, json: r.json, home };
 }
 
 /** A runCommand that records each step's parsed argv and answers from `answers` by command name. */

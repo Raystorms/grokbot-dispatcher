@@ -7,7 +7,7 @@ import http from "node:http";
 import path from "node:path";
 import { THREAD_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
-import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
+import { commitFile, gitIn, makeRepos, refusal } from "./repo-helpers.js";
 import { checkoutHolders, runSync } from "../lib/repo/sync.js";
 import { runProcess } from "../lib/repo/run.js";
 import { worktreeHolders } from "../lib/backend/t3/worktree-busy.js";
@@ -16,14 +16,6 @@ import { recordSession } from "../lib/state/session-registry.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 
 const free = { holders: async () => ({ holders: [], warnings: [] }) };
-const refusal = async (fn) => {
-  try {
-    await fn();
-  } catch (e) {
-    return e;
-  }
-  assert.fail("expected a refusal");
-};
 
 /** T3's runtime file in `home`, naming `port` (what T3 writes when its server starts). */
 function t3Runtime(home, port) {

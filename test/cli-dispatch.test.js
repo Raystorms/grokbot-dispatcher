@@ -1,38 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { commandHelp } from "../lib/cli/help.js";
 import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { NOT_IN_BATCH } from "../lib/cli/commands/batch.js";
 import { captureFailures } from "../lib/cli/output.js";
-import { cliEnv } from "./cli-env.js";
+import { BIN, runCli } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 import { loadsIn, withoutComments } from "./import-scan.js";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
-
-/** Run the CLI in an empty home (no T3, no watcher); stdout's one JSON object and the exit code. */
-function cli(args) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-dispatch-"));
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      resolve({ code: error ? error.code : 0, json: JSON.parse(stdout), stderr });
-    });
-  });
-}
-
-/** Run the CLI in an empty home; its plain stdout and exit code. */
-function cliText(args) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-dispatch-"));
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      resolve({ code: error ? error.code : 0, stdout });
-    });
-  });
-}
+/** Run the CLI in an empty home (no T3, no watcher): the exit code, stdout (plain), `json` (its one JSON object) and stderr. */
+const cli = (args) => runCli(args, { home: tempDir("gd-dispatch-") });
 
 /** Each command, run without its required options, fails with its own usage message (it was dispatched). */
 const USAGE_ERRORS = {
@@ -213,13 +192,13 @@ describe("CLI dispatch", () => {
 
   it("help <command> and --help <command> print that command's help alone, as plain text", async () => {
     for (const args of [["help", "send"], ["--help", "send"], ["send", "--help"]]) {
-      const r = await cliText(args);
+      const r = await cli(args);
       assert.equal(r.code, 0, args.join(" "));
       assert.match(r.stdout, /^send --bot <id> --thread <id>/, args.join(" "));
       assert.match(r.stdout, /no unsettle first/);
       assert.doesNotMatch(r.stdout, /launch --bot|^\{/m, "only that command, not JSON");
     }
-    const several = await cliText(["help", "notify"]);
+    const several = await cli(["help", "notify"]);
     assert.match(several.stdout, /^notify set /);
     assert.match(several.stdout, /\nnotify wake /);
     const unknown = await cli(["help", "bogus"]);

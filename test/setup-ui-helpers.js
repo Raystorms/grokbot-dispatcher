@@ -3,11 +3,10 @@ import { request } from "node:http";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { BIN } from "./cli-env.js";
 import { PAGE_JS } from "../lib/setup-ui/page-client.js";
 
-export const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 export const WEBHOOK_URL = "https://hooks.example.com/routine/abc?x=1";
 
 /** Made at run time, so no key-shaped literal sits in the repo. */

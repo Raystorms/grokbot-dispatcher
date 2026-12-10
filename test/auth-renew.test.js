@@ -24,13 +24,12 @@ import { noteKeyAccepted, trackKeyUse } from "../lib/backend/t3/key-use.js";
 import { getShellSnapshot } from "../lib/backend/t3/client.js";
 import { fetchWebSocketTicket } from "../lib/backend/t3/ws-rpc.js";
 import { withFileLockAsync } from "../lib/json-store.js";
-import { cliEnv } from "./cli-env.js";
+import { BIN, cliEnv } from "./cli-env.js";
 import { KEY_SESSION_ID, NEW_KEY_SESSION_ID, SESSION_TOKEN, THIRD_KEY_SESSION_ID, claimsToken } from "./fixtures.js";
 
 const DAY = 24 * 60 * 60_000;
 const T0 = Date.parse("2026-10-28T00:00:00.000Z");
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const CLI = path.join(ROOT, "bin", "grokbot-dispatcher.mjs");
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -827,7 +826,7 @@ describe("renewal end to end (fake T3, fake T3 CLI)", () => {
     const t3 = await fakeT3Server({ accepted: new Set([newToken]), stored: oldToken });
     try {
       const env = cliEnv(t3.home, { GROKBOT_DISPATCHER_T3_CLI: writeFakeT3Cli(t3.home), FAKE_T3_TOKEN: newToken, FAKE_T3_SID: NEW_KEY_SESSION_ID });
-      const out = await run(CLI, ["projects"], env);
+      const out = await run(BIN, ["projects"], env);
       assert.equal(out.json?.ok, true, out.stdout + out.stderr);
       assert.equal(readFileSync(t3.tokenPath, "utf8"), `${newToken}\n`);
       for (const key of [oldToken, newToken]) assert.ok(!(out.stdout + out.stderr).includes(key.split(".")[0]));
@@ -841,7 +840,7 @@ describe("renewal end to end (fake T3, fake T3 CLI)", () => {
     const t3 = await fakeT3Server({ accepted: new Set([newToken]), stored: oldToken });
     try {
       const env = cliEnv(t3.home, { GROKBOT_DISPATCHER_T3_CLI: writeFakeT3Cli(t3.home), FAKE_T3_FAIL: "1" });
-      const out = await run(CLI, ["projects"], env);
+      const out = await run(BIN, ["projects"], env);
       assert.equal(out.code, 1);
       assert.equal(out.stdout.trim().split("\n").length, 1);
       assert.equal(out.json.ok, false);

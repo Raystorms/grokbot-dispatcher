@@ -5,17 +5,16 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } from "../lib/tray/index.js";
 import { codeDirs, codeStamp, killTrayOf, readPidFile, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
 import { claudeRemoteControlEnabled, readSettings, setClaudeRemoteControl } from "../lib/state/settings.js";
-import { cliEnv } from "./cli-env.js";
+import { BIN, cliEnv, runCliSync } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(HERE, "tray-fake-helper.mjs");
-const BIN = path.join(HERE, "..", "bin", "grokbot-dispatcher.mjs");
 
 const fake = (mode) => ({ command: process.execPath, args: [FAKE, mode] });
 
@@ -369,10 +368,7 @@ describe("watch --status tray field", () => {
   it("the CLI prints it", () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-cli-"));
     try {
-      const r = spawnSync(process.execPath, [BIN, "watch", "--status"], {
-        env: cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: path.join(home, "w") }),
-        encoding: "utf8",
-      });
+      const r = runCliSync(["watch", "--status"], { env: cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: path.join(home, "w") }), timeoutMs: 0 });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(JSON.parse(r.stdout).tray, { running: false, pid: null, reason: "watcher-not-running" });
     } finally {

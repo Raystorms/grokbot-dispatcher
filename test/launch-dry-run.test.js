@@ -1,12 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { cliEnv } from "./cli-env.js";
+import { cliEnv, runCli } from "./cli-env.js";
 import { BOT_ID, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { setBotName } from "../lib/state/bots.js";
@@ -22,7 +21,6 @@ import { splitCommandLine } from "../lib/cli/commands/batch.js";
 /** A batch line as argv (the words of a launch line, quotes taken off). */
 const splitArgs = (line) => splitCommandLine(line);
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
 const antigravityCache = JSON.parse(readFileSync(new URL("./fixtures/t3-caches/antigravity.json", import.meta.url), "utf8"));
 
@@ -32,22 +30,7 @@ function git(cwd, ...args) {
   return r.stdout;
 }
 
-function cli(args, env, input) {
-  return new Promise((resolve) => {
-    const child = execFile(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      let json = null;
-      try {
-        json = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-      } catch {
-        json = null;
-      }
-      resolve({ code: error ? error.code : 0, json, stdout, stderr });
-    });
-    if (input !== undefined) {
-      child.stdin.end(input);
-    }
-  });
-}
+const cli = (args, env, input) => runCli(args, { env, input });
 
 /**
  * Isolated test harness: a real git repo with bare origin + one existing worktree on `feature/existing`,

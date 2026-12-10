@@ -1,24 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { ensureWatcherRunning } from "../lib/watcher/supervisor.js";
 import { ENV_PREFIX, envName } from "../lib/env.js";
-
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SKIP_DIRS = new Set(["node_modules", ".git"]);
-
-function walk(dir, keep, out = []) {
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue;
-    const full = path.join(dir, name);
-    if (statSync(full).isDirectory()) walk(full, keep, out);
-    else if (keep(name)) out.push(full);
-  }
-  return out;
-}
+import { ROOT, walk } from "./docs-helpers.js";
 
 const read = (file) => readFileSync(file, "utf8");
 

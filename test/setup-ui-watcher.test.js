@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { commitFile, gitIn, makeRepos } from "./repo-helpers.js";
+import { commitFile, gitIn, landOnMain, makeRepos } from "./repo-helpers.js";
 import { cookiesFrom, fakePage, runPage } from "./setup-ui-helpers.js";
 import { createWatcherControl } from "../lib/setup-ui/watcher-control.js";
 import { createSetupActions } from "../lib/setup-ui/actions.js";
@@ -79,12 +79,6 @@ function watcherDeps(dir, r, extra = {}) {
     spawned,
     ...extra,
   };
-}
-
-function landOnMain(r, file = "landed.txt") {
-  const sha = commitFile(r.wt, file, "x\n");
-  gitIn(r.wt, "push", "-q", "origin", "HEAD:main");
-  return sha;
 }
 
 describe("the page's watcher controls, against a stand-in watcher", () => {

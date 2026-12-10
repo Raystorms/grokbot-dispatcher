@@ -10,6 +10,7 @@ import { failureFields } from "../lib/cli/failure.js";
 import { CommandFailure, captureFailures } from "../lib/cli/output.js";
 import { redactedError } from "../lib/redact.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
+import { fakeBackend } from "./helpers/fake-backend.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -45,13 +46,9 @@ export const SPENT = () => {
  * `projects` (the list), and `launched` (each launch spec, appended).
  */
 export function goldenBackend(name, fx) {
-  return {
+  return fakeBackend({
     name,
-    connect: async () => ({}),
-    projects: {
-      list: async () => fx().projects,
-      add: async () => ({}),
-    },
+    projects: { list: async () => fx().projects },
     turns: {
       launchOptions: () => ({ required: ["project", "instance"], optional: [] }),
       launch: async (_session, spec) => {
@@ -73,8 +70,6 @@ export function goldenBackend(name, fx) {
           ...(f.launch?.extra ?? {}),
         };
       },
-      send: async () => ({}),
-      landing: async () => ({}),
       wait: async (_session, threadId) => ({ ok: true, threadId, status: "completed", text: "Done." }),
     },
     models: {
@@ -86,8 +81,6 @@ export function goldenBackend(name, fx) {
           warnings: f.validate?.warnings ?? [],
         };
       },
-      instanceOf: async () => null,
-      set: async () => ({}),
     },
     usage: {
       read: async () => fx().usage(),
@@ -112,14 +105,8 @@ export function goldenBackend(name, fx) {
       },
       holders: async () => [],
     },
-    threads: {
-      list: async () => [],
-      get: async () => null,
-      snapshot: async () => ({}),
-      resolveId: async (_s, id) => id,
-      owns: () => false,
-    },
-  };
+    threads: { get: async () => null, owns: () => false },
+  });
 }
 
 /** A fresh `fx` for one step: roomy usage, one project (in `home`/repo), nothing refused. */

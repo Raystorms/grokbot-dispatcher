@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { it } from "node:test";
 import { run } from "../lib/cli/commands/update.js";
@@ -16,10 +15,9 @@ import { setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { readThreadUpdate } from "../lib/state/thread-update-store.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { BIN, cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, GROKBOT_WEBHOOK_KEY, GROKBOT_WEBHOOK_URL, OPENBOT_SECRET, OPENBOT_URL, OTHER_BOT_ID, PROJECT_UUID, SESSION_TOKEN, THREAD_ID, THREAD_UUID } from "./fixtures.js";
 
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const AT = "2026-11-21T07:00:00.000Z";
 
 async function fixture(fn) {

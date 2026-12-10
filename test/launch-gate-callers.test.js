@@ -1,17 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as next } from "../lib/cli/commands/next.js";
-import { setBotName } from "../lib/state/bots.js";
 import { readHeldLaunches, updateHeldLaunch } from "../lib/state/held-launch-store.js";
 import { readNotifyConfig } from "../lib/state/notify-config.js";
 import { RESUME_MARGIN_MS } from "../lib/usage/pause/policy.js";
 import { createHeldLaunchWatch } from "../lib/watcher/held-launch-watch.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
 /**
@@ -38,10 +35,9 @@ const usage = () => ({
   ],
 });
 
-function fakeBackend(launched) {
-  return {
+function usageBackend(launched) {
+  return fakeBackend({
     name: BACKEND,
-    connect: async () => ({}),
     turns: {
       launchOptions: () => ({ required: ["project", "instance"] }),
       launch: async (_session, spec) => {
@@ -49,18 +45,11 @@ function fakeBackend(launched) {
         launched.push("launch");
         throw new Error("should have held");
       },
-      send: async () => ({}),
-      landing: async () => ({}),
-      wait: async () => ({}),
     },
-    models: {
-      validate: (_session, args) => ({ modelSelection: { instanceId: args.instanceId, model: args.model, ...(args.effort ? { effort: args.effort } : {}) }, warnings: [] }),
-      instanceOf: async () => null,
-      set: async () => ({}),
-    },
+    models: { validate: (_session, args) => ({ modelSelection: { instanceId: args.instanceId, model: args.model, ...(args.effort ? { effort: args.effort } : {}) }, warnings: [] }) },
     usage: { read: async () => usage(), wakeReader: () => ({ forWake: async () => ({}) }) },
-    threads: { list: async () => [], get: async () => null, snapshot: async () => ({}), resolveId: async (_s, id) => id, owns: () => false },
-  };
+    threads: { get: async () => null, owns: () => false },
+  });
 }
 
 /** The hold as every path reports it. */
@@ -116,58 +105,48 @@ async function recheckHeld(holdId) {
 describe("launch, next and a held launch decide a usage-floor hold the same way (lib/usage/launch-gate.js)", () => {
   it("the same usage gives the same hold on every path, for an explicit --model and for --model auto", async () => {
     const launched = [];
-    const home = mkdtempSync(path.join(tmpdir(), "gd-gate-parity-"));
-    const worktreePath = mkdtempSync(path.join(tmpdir(), "gd-gate-parity-wt-"));
-    const unregister = registerBackend(fakeBackend(launched));
-    try {
-      await withHome(home, async () => {
-        process.env[BACKEND_ENV] = BACKEND;
-        setBotName(BOT_ID, "CoreBot");
-        const launchWith = (values, flags = {}) =>
-          launch({ values: { bot: BOT_ID, project: PROJECT_UUID, title: "Task", prompt: "Do it.", ...values }, flags, lists: {} }, "launch", { now: () => NOW });
+    const worktreePath = tempDir("gd-gate-parity-wt-");
+    await withFakeBackend(usageBackend(launched), { home: tempDir("gd-gate-parity-") }, async () => {
+      const launchWith = (values, flags = {}) =>
+        launch({ values: { bot: BOT_ID, project: PROJECT_UUID, title: "Task", prompt: "Do it.", ...values }, flags, lists: {} }, "launch", { now: () => NOW });
 
-        // Explicit --model opus on claudeAgent: its 5-hour window (5%) is under the default 10% pause threshold.
-        const viaLaunch = await launchWith({ instance: "claudeAgent", model: "opus" });
-        assert.equal(viaLaunch.held, true);
-        assert.equal(viaLaunch.instance, "claudeAgent");
-        assert.deepEqual(viaLaunch.blockedBy.map((b) => b.windowId), ["five_hour"]);
-        assert.equal(viaLaunch.expectedStartAt, isoIn(2 * HOUR_MS + RESUME_MARGIN_MS));
+      // Explicit --model opus on claudeAgent: its 5-hour window (5%) is under the default 10% pause threshold.
+      const viaLaunch = await launchWith({ instance: "claudeAgent", model: "opus" });
+      assert.equal(viaLaunch.held, true);
+      assert.equal(viaLaunch.instance, "claudeAgent");
+      assert.deepEqual(viaLaunch.blockedBy.map((b) => b.windowId), ["five_hour"]);
+      assert.equal(viaLaunch.expectedStartAt, isoIn(2 * HOUR_MS + RESUME_MARGIN_MS));
 
-        const settled = [];
-        const viaNext = await runNext({}, worktreePath, settled);
-        assert.equal(viaNext.held, true);
-        assert.deepEqual(settled, [], "next's own gate held it, so the finished thread was not settled first");
-        assert.equal(viaNext.settledThreadId, null);
-        assert.deepEqual(holdOf(viaNext), holdOf(viaLaunch));
-        assert.equal(viaNext.instance, viaLaunch.instance);
+      const settled = [];
+      const viaNext = await runNext({}, worktreePath, settled);
+      assert.equal(viaNext.held, true);
+      assert.deepEqual(settled, [], "next's own gate held it, so the finished thread was not settled first");
+      assert.equal(viaNext.settledThreadId, null);
+      assert.deepEqual(holdOf(viaNext), holdOf(viaLaunch));
+      assert.equal(viaNext.instance, viaLaunch.instance);
 
-        const viaHeld = await recheckHeld(viaLaunch.holdId);
-        assert.deepEqual(holdOf(viaHeld), holdOf(viaLaunch));
+      const viaHeld = await recheckHeld(viaLaunch.holdId);
+      assert.deepEqual(holdOf(viaHeld), holdOf(viaLaunch));
 
-        // --model auto --difficulty 5: every candidate is under its floor.
-        const autoLaunch = await launchWith({ model: "auto", difficulty: "5" });
-        assert.equal(autoLaunch.held, true);
-        assert.equal(autoLaunch.blockedBy.length, 2);
-        assert.equal(autoLaunch.expectedStartAt, isoIn(1 * HOUR_MS + RESUME_MARGIN_MS), "the first relevant reset");
+      // --model auto --difficulty 5: every candidate is under its floor.
+      const autoLaunch = await launchWith({ model: "auto", difficulty: "5" });
+      assert.equal(autoLaunch.held, true);
+      assert.equal(autoLaunch.blockedBy.length, 2);
+      assert.equal(autoLaunch.expectedStartAt, isoIn(1 * HOUR_MS + RESUME_MARGIN_MS), "the first relevant reset");
 
-        const autoSettled = [];
-        const autoNext = await runNext({ model: "auto", difficulty: "5" }, worktreePath, autoSettled);
-        assert.equal(autoNext.held, true);
-        assert.deepEqual(autoSettled, []);
-        assert.deepEqual(holdOf(autoNext), holdOf(autoLaunch));
+      const autoSettled = [];
+      const autoNext = await runNext({ model: "auto", difficulty: "5" }, worktreePath, autoSettled);
+      assert.equal(autoNext.held, true);
+      assert.deepEqual(autoSettled, []);
+      assert.deepEqual(holdOf(autoNext), holdOf(autoLaunch));
 
-        const autoHeld = await recheckHeld(autoLaunch.holdId);
-        assert.deepEqual(holdOf(autoHeld), holdOf(autoLaunch));
+      const autoHeld = await recheckHeld(autoLaunch.holdId);
+      assert.deepEqual(holdOf(autoHeld), holdOf(autoLaunch));
 
-        const dry = await launchWith({ model: "auto", difficulty: "5" }, { "dry-run": true });
-        assert.deepEqual(dry.wouldHold, holdOf(autoLaunch));
+      const dry = await launchWith({ model: "auto", difficulty: "5" }, { "dry-run": true });
+      assert.deepEqual(dry.wouldHold, holdOf(autoLaunch));
 
-        assert.deepEqual(launched, [], "nothing started");
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-      rmSync(worktreePath, { recursive: true, force: true });
-    }
+      assert.deepEqual(launched, [], "nothing started");
+    });
   });
 });

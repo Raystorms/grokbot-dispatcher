@@ -1,21 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { captureFailures } from "../lib/cli/output.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as projectCommand } from "../lib/cli/commands/project.js";
 import { projectDefaultInstance, projectDefaultInstances, readSettings, setProjectDefaultInstance } from "../lib/state/settings.js";
-import { setBotName } from "../lib/state/bots.js";
 import { botThreads, upsertThread } from "../lib/state/thread-store.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { runCli, withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 
 const PROJECTS = [
   { id: "proj_1", title: "Alpha", workspaceRoot: "/Users/me/alpha" },
@@ -25,10 +22,11 @@ const PROJECTS = [
 /** A T3-shaped backend: needs --project and --instance, lists PROJECTS, and records what it was asked. */
 function fakeT3(calls) {
   let n = 0;
-  return {
+  return fakeBackend({
     name: "fakeprojects",
     connect: async () => (calls.push(["connect"]), {}),
-    projects: { list: async () => (calls.push(["projects.list"]), PROJECTS), add: async () => ({}) },
+    threads: false,
+    projects: { list: async () => (calls.push(["projects.list"]), PROJECTS) },
     turns: {
       launchOptions: () => ({ required: ["project", "instance"] }),
       launch: async (_session, spec) => {
@@ -37,34 +35,16 @@ function fakeT3(calls) {
         const project = PROJECTS.find((p) => p.id === spec.project || p.title === spec.project) ?? PROJECTS[0];
         return { threadId: `th_${n}`, resumed: false, attachments: [], projectId: project.id, workspaceStrategy: null, branch: null, messageId: `msg_${n}` };
       },
-      send: async () => ({}),
-      landing: async () => ({}),
-      wait: async () => ({}),
     },
-    models: {
-      validate: (_session, args) => (calls.push(["validate", args]), { modelSelection: { model: args.model }, warnings: [] }),
-      instanceOf: async () => null,
-      set: async () => ({}),
-    },
-  };
+    models: { validate: (_session, args) => (calls.push(["validate", args]), { modelSelection: { model: args.model }, warnings: [] }) },
+  });
 }
 
 /** Run `fn(calls)` with the fake backend selected, in a fresh home with the bot named. */
-async function withFake(fn) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-default-instance-"));
+function withFake(fn) {
   const calls = [];
-  const unregister = registerBackend(fakeT3(calls));
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = "fakeprojects";
-      setBotName(BOT_ID, "CoreBot");
-      // `fail` throws (a CommandFailure) instead of exiting the test run.
-      return captureFailures(() => fn(calls));
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  // `fail` throws (a CommandFailure) instead of exiting the test run.
+  return withFakeBackend(fakeT3(calls), { home: tempDir("gd-default-instance-") }, () => captureFailures(() => fn(calls)));
 }
 
 const launchValues = (extra = {}) => ({ bot: BOT_ID, project: "proj_1", model: "m1", title: "Fix the build", prompt: "Fix it.", ...extra });
@@ -250,14 +230,10 @@ describe("project instance", () => {
 });
 
 describe("project instance, from the command line", () => {
-  const run = (args) =>
-    new Promise((resolve) => {
-      const home = mkdtempSync(path.join(tmpdir(), "gd-default-instance-cli-"));
-      execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-        rmSync(home, { recursive: true, force: true });
-        resolve({ code: error ? error.code : 0, json: JSON.parse(stdout) });
-      });
-    });
+  const run = async (args) => {
+    const { code, json } = await runCli(args, { home: tempDir("gd-default-instance-cli-") });
+    return { code, json };
+  };
 
   it("shows no defaults in a fresh install, with no T3 needed", async () => {
     assert.deepEqual(await run(["project", "instance"]), { code: 0, json: { ok: true, defaults: {} } });

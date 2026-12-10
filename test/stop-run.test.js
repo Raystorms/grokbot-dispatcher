@@ -12,6 +12,7 @@ import { getThread, markReopened, markStoppedByBot, trackedThreads, unsettleThre
 import { stoppedOnPurpose } from "../lib/watcher/core/wake-blocks.js";
 import { nextHint, readReason, wakeHints } from "../lib/wake/hints.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 /**
@@ -174,11 +175,7 @@ describe("the stop command", () => {
     seen.length = 0;
   });
 
-  const home = () => {
-    const h = mkdtempSync(path.join(tmpdir(), "gd-stop-cli-"));
-    mkdirSync(path.join(h, ".grokbot-dispatcher"), { recursive: true });
-    return h;
-  };
+  const home = () => tempHome("gd-stop-cli-");
   const stop = (bot, flags = {}) => runStop({ values: { bot, thread: "fakestop_1" }, flags });
 
   it("notes the stop on the bot's own thread before the backend ends the run, and passes on what it did", async () => {

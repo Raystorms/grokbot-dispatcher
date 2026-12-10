@@ -3,32 +3,15 @@
 // with each thread's read, one that fails not stopping the rest.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { cliEnv } from "./cli-env.js";
+import { cliEnv, runCli } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 
-const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
-
-function runCli(args, env) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      let json = null;
-      try {
-        json = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-      } catch {
-        json = null;
-      }
-      resolve({ code: error ? error.code : 0, json, stdout, stderr });
-    });
-  });
-}
 
 const thread = (id, title) => ({ id, title, projectId: "p", status: "idle", providerInstanceId: "codex", modelSelection: { model: "gpt" } });
 const detail = (title, reply) => ({
@@ -74,14 +57,14 @@ describe("read several threads in one call", () => {
   it("returns each thread's read in one JSON output, in the order given; one thread prints as before", async () => {
     const t3 = await fakeT3();
     try {
-      const both = await runCli(["read", "--bot", BOT_ID, "--thread", "aaaa1111", "--thread", "cccc3333", "--role", "assistant", "--last", "1"], t3.env);
+      const both = await runCli(["read", "--bot", BOT_ID, "--thread", "aaaa1111", "--thread", "cccc3333", "--role", "assistant", "--last", "1"], { env: t3.env });
       assert.equal(both.json?.ok, true, both.stdout + both.stderr);
       assert.deepEqual([both.json.read, both.json.failed], [2, 0]);
       assert.deepEqual(both.json.threads.map((t) => [t.ok, t.threadId, t.items.map((i) => i.text)]), [
         [true, t3.one.id, ["Report one."]],
         [true, t3.two.id, ["Report two."]],
       ]);
-      const one = await runCli(["read", "aaaa1111", "--bot", BOT_ID, "--all"], t3.env);
+      const one = await runCli(["read", "aaaa1111", "--bot", BOT_ID, "--all"], { env: t3.env });
       assert.equal(one.json.threadId, t3.one.id, "one thread: its read, not a list");
       assert.equal("threads" in one.json, false);
     } finally {
@@ -92,7 +75,7 @@ describe("read several threads in one call", () => {
   it("a thread that can't be read doesn't stop the rest; the call says it failed", async () => {
     const t3 = await fakeT3();
     try {
-      const out = await runCli(["read", "--bot", BOT_ID, "--thread", "thread:p:zzzz9999", "--thread", "cccc3333"], t3.env);
+      const out = await runCli(["read", "--bot", BOT_ID, "--thread", "thread:p:zzzz9999", "--thread", "cccc3333"], { env: t3.env });
       assert.equal(out.json?.ok, false, out.stdout + out.stderr);
       assert.notEqual(out.code, 0);
       assert.deepEqual([out.json.read, out.json.failed], [1, 1]);

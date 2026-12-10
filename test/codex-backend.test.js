@@ -4,8 +4,7 @@
 // (test/fixtures/codex-<version>/, test/codex-fixtures.js).
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
@@ -32,50 +31,18 @@ import { assertBotMaySendInto } from "../lib/state/thread-access.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { withHome } from "./cli-env.js";
 import { codexUuid } from "./fixtures.js";
-import { CODEX_VERSION, codexFixture, recordedClock, responseOf, streamOf } from "./codex-fixtures.js";
+import { CODEX_VERSION, codexFixture, recordedClock, responseOf, streamOf, tick, until, withCodexHome } from "./codex-fixtures.js";
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { fakeTimers, flush } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { removeAtEnd, tempHome } from "./helpers/temp.js";
+import { webhook } from "./helpers/webhook.js";
 import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
 const BOT = "CoreBot";
-const tick = () => new Promise((r) => setTimeout(r, 5));
-
-async function until(cond, what, step = tick) {
-  for (let i = 0; i < 400 && !(await cond()); i++) await step();
-  assert.ok(await cond(), what);
-}
-
-/** Temp homes made by this file, removed when it is done. */
-const homes = [];
-after(() => {
-  for (const home of homes) rmSync(home, { recursive: true, force: true });
-});
-
-function newHome() {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-codex-"));
-  homes.push(home);
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-}
-
-/** CODEX_HOME at the fake daemon, and no real `codex` to start (a test never reaches the user's daemon). */
-async function withCodexHome(daemon, fn) {
-  const saved = { home: process.env.CODEX_HOME, bin: process.env.GROKBOT_DISPATCHER_CODEX_BIN };
-  process.env.CODEX_HOME = daemon.home;
-  process.env.GROKBOT_DISPATCHER_CODEX_BIN = path.join(daemon.home, "no-codex-here");
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of [["CODEX_HOME", saved.home], ["GROKBOT_DISPATCHER_CODEX_BIN", saved.bin]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
+const newHome = () => tempHome("gd-codex-");
 describe(`the Codex daemon connection (fixtures from codex ${CODEX_VERSION})`, () => {
   let daemon;
   beforeEach(async () => {
@@ -361,22 +328,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
   let hook;
   let daemon;
   before(async () => {
-    const posts = [];
-    const server = createServer((req, res) => {
-      let body = "";
-      req.on("data", (c) => (body += c));
-      req.on("end", () => {
-        // A delivery cut short (the machine slow, the test over) is no wake.
-        try {
-          posts.push(JSON.parse(body));
-        } catch {
-          res.statusCode = 400;
-        }
-        res.end("{}");
-      });
-    });
-    await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    hook = { posts, server, url: `http://127.0.0.1:${server.address().port}/wake` };
+    hook = await webhook();
   });
   after(() => hook.server.close());
   beforeEach(async () => {
@@ -808,7 +760,7 @@ describe("Codex review fixes (round 2)", () => {
   it("a first turn whose answer was lost leaves the session followed; one the daemon refused stops it", async () => {
     const { wt, root } = (() => {
       const r = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
-      homes.push(r);
+      removeAtEnd(r);
       return { wt: r, root: r };
     })();
     assert.ok(root);
@@ -825,7 +777,7 @@ describe("Codex review fixes (round 2)", () => {
 
   it("a thread launched with a narrower --runtime keeps the sandbox and approvals on request, on its first turn and the next", async () => {
     const wt = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
-    homes.push(wt);
+    removeAtEnd(wt);
     const spec = { title: "t", modelSelection: { model: "gpt-6-luna" }, runtimeMode: "auto", workspace: { type: "worktree", path: wt, branch: "feat" }, prompt: "go" };
     await withHome(newHome(), async () => {
       const conn = fakeConn({

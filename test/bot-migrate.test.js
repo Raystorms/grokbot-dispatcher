@@ -2,11 +2,8 @@
 // rerun, never overwriting what the ID already has, keeping a backup and never printing a webhook URL or key.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { listBots, migrateBot } from "../lib/state/bot-migrate.js";
 import { botDisplayName, botWorktreeTag, readBots } from "../lib/state/bots.js";
 import { findBotConfig, moveBotNotifyEntries, readNotifyConfig } from "../lib/state/notify-config.js";
@@ -20,13 +17,13 @@ import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { listBotWorktrees } from "../lib/worktree/paths.js";
 import { withWatcherStopped } from "../lib/watcher/supervisor.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { runCli, withHome } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 import { makeKey } from "./setup-ui-helpers.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { botThreads, settledSection, trackedThreads } from "../lib/state/thread-store.js";
 import { ensureThreadStore } from "../lib/state/thread-store-migrate.js";
 
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const KEY = makeKey();
 const URL_PATH = "/hooks/migrate-secret-path";
 const NOW = new Date().toISOString();
@@ -37,7 +34,7 @@ const NOW = new Date().toISOString();
  * first command of this version does (`migrated: false`: left for the command to move).
  */
 function legacyHome({ name = "CoreBot", migrated = true } = {}) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-migrate-"));
+  const home = tempDir("gd-migrate-");
   const dir = path.join(home, ".grokbot-dispatcher");
   mkdirSync(path.join(dir, "watch-dry-run"), { recursive: true });
   const w = (file, data) => writeFileSync(path.join(dir, file), JSON.stringify(data));
@@ -85,14 +82,6 @@ function legacyHome({ name = "CoreBot", migrated = true } = {}) {
   return { home, dir };
 }
 
-function cli(home, args) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      resolve({ code: error ? error.code : 0, stdout, stderr, json: JSON.parse(stdout.trim().split("\n").pop()) });
-    });
-  });
-}
-
 /** Every file under `dir`, with its text (to check nothing changed). */
 function snapshot(dir) {
   const out = {};
@@ -111,7 +100,7 @@ describe("bot migrate", () => {
   it("moves every file, notify.json entry and shared bot field to the ID, keeps a private backup, and prints no secret", async () => {
     const { home, dir } = legacyHome({ migrated: false });
     const before = snapshot(dir);
-    const r = await cli(home, ["bot", "migrate", "--name", "corebot", "--id", BOT_ID.toUpperCase()]);
+    const r = await runCli(["bot", "migrate", "--name", "corebot", "--id", BOT_ID.toUpperCase()], { home });
     assert.equal(r.code, 0, r.stdout + r.stderr);
     for (const out of [r.stdout, r.stderr]) {
       assert.ok(!out.includes(KEY.split(" ")[1]), "the key is never printed");
@@ -194,10 +183,10 @@ describe("bot migrate", () => {
 
   it("run again, it finds nothing left, changes nothing and makes no backup", async () => {
     const { home, dir } = legacyHome();
-    const first = await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
+    const first = await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home });
     assert.equal(first.json.ok, true);
     const after = snapshot(dir);
-    const again = await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
+    const again = await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home });
     assert.deepEqual(again.json, { ok: true, bot: BOT_ID, name: "CoreBot", alreadyMigrated: true, moved: [], notify: [], updated: [] });
     assert.deepEqual(snapshot(dir), after);
   });
@@ -214,7 +203,7 @@ describe("bot migrate", () => {
       const { home, dir } = legacyHome();
       seed(dir);
       const before = snapshot(dir);
-      const r = await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
+      const r = await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home });
       assert.equal(r.code, 1, what);
       assert.equal(r.json.code, "bot-migrate-conflict", what);
       assert.match(r.json.error, /Nothing was changed/);
@@ -226,16 +215,16 @@ describe("bot migrate", () => {
 
   it("refuses a second name for an ID already migrated, and a name nothing is kept under", async () => {
     const { home } = legacyHome();
-    assert.equal((await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID])).json.ok, true);
-    const second = await cli(home, ["bot", "migrate", "--name", "GuideBot", "--id", BOT_ID]);
+    assert.equal((await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home })).json.ok, true);
+    const second = await runCli(["bot", "migrate", "--name", "GuideBot", "--id", BOT_ID], { home });
     assert.equal(second.json.code, "bot-migrate-conflict");
     assert.match(second.json.hint, /migrated from "CoreBot"/);
-    const typo = await cli(home, ["bot", "migrate", "--name", "CoreBott", "--id", OTHER_BOT_ID]);
+    const typo = await runCli(["bot", "migrate", "--name", "CoreBott", "--id", OTHER_BOT_ID], { home });
     assert.equal(typo.json.ok, false);
     assert.match(typo.json.error, /Nothing is kept under the name "CoreBott"/);
     await withHome(home, () => assert.equal(readBots()[OTHER_BOT_ID], undefined, "the typo tagged nothing"));
     for (const args of [["--name", "CoreBot"], ["--id", BOT_ID], ["--name", BOT_ID, "--id", OTHER_BOT_ID], ["--name", "../x", "--id", BOT_ID], ["--name", "CoreBot", "--id", "CoreBot"]]) {
-      const r = await cli(home, ["bot", "migrate", ...args]);
+      const r = await runCli(["bot", "migrate", ...args], { home });
       assert.equal(r.json.ok, false, args.join(" "));
     }
   });
@@ -259,7 +248,7 @@ describe("bot migrate", () => {
   it("keeps a display name the bot already gave (--bot-name) and only adds the worktree tag", async () => {
     const { home, dir } = legacyHome();
     writeFileSync(path.join(dir, "bots.json"), JSON.stringify({ bots: { [BOT_ID]: { name: "Core Bot Renamed" } } }));
-    const r = await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
+    const r = await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home });
     assert.equal(r.json.name, "Core Bot Renamed");
     await withHome(home, () => assert.deepEqual(readBots()[BOT_ID], { name: "Core Bot Renamed", worktreeTag: "CoreBot" }));
   });
@@ -283,7 +272,7 @@ describe("bot migrate", () => {
     config.bots[BOT_ID.toUpperCase()] = { url: "https://hooks.example.com/new", key: "new", header: "Authorization" };
     writeFileSync(path.join(dir, "notify.json"), JSON.stringify(config));
     const before = snapshot(dir);
-    const r = await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
+    const r = await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home });
     assert.equal(r.json.code, "bot-migrate-conflict");
     assert.deepEqual(snapshot(dir), before);
     await withHome(home, () => {
@@ -384,11 +373,11 @@ describe("bot migrate", () => {
 
   it("bot list names the old names still to move", async () => {
     const { home } = legacyHome({ migrated: false });
-    const before = await cli(home, ["bot", "list"]);
+    const before = await runCli(["bot", "list"], { home });
     assert.deepEqual(before.json, { ok: true, bots: [], legacy: ["CoreBot", "GuideBot"] });
     assert.ok(!before.stdout.includes(URL_PATH));
-    await cli(home, ["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID]);
-    const after = await cli(home, ["bot", "list"]);
+    await runCli(["bot", "migrate", "--name", "CoreBot", "--id", BOT_ID], { home });
+    const after = await runCli(["bot", "list"], { home });
     assert.deepEqual(after.json, { ok: true, bots: [{ id: BOT_ID, name: "CoreBot", webhook: true, threads: 4 }], legacy: ["GuideBot"] });
   });
 });

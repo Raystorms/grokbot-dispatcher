@@ -18,7 +18,7 @@ import {
 } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { fakeGh, makeRepos, prFields, quick } from "./repo-helpers.js";
+import { fakeGh, makeRepos, prFields, quick, refusal } from "./repo-helpers.js";
 import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { runMerge } from "../lib/repo/merge.js";
@@ -44,14 +44,6 @@ const SEC = 1_000;
 const runId = (id, n) => `run:${id}:ordinal:${n}`;
 const flush = async () => {
   for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
-};
-const refusal = async (fn) => {
-  try {
-    await fn();
-  } catch (e) {
-    return e;
-  }
-  assert.fail("expected a refusal");
 };
 
 const shell = (id, o = {}) => ({

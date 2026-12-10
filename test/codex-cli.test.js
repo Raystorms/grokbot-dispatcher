@@ -6,11 +6,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { findSession } from "../lib/state/session-registry.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { promptDigest } from "../lib/sessions/hook-events.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { BIN, cliEnv, withHome } from "./cli-env.js";
 import { BOT_ID, codexUuid } from "./fixtures.js";
 import { codexFixture } from "./codex-fixtures.js";
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
@@ -19,7 +18,6 @@ import { botThreads } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const BOT = BOT_ID;
 const SESSION = codexUuid(1);
 const THREAD = `codex-${SESSION}`;

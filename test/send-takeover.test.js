@@ -3,10 +3,6 @@
 // --despite-takeover. A stand-in backend whose threads are not CLI sessions (as T3's).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { run as answer } from "../lib/cli/commands/answer.js";
 import { run as approve } from "../lib/cli/commands/approve.js";
@@ -19,9 +15,9 @@ import { parseArgv } from "../lib/cli/parse-args.js";
 import { takeoverThread } from "../lib/sessions/thread-actions.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { readSentLog } from "../lib/state/sent-log.js";
-import { setBotName } from "../lib/state/bots.js";
-import { getThread, upsertThread } from "../lib/state/thread-store.js";
-import { withHome } from "./cli-env.js";
+import { getThread } from "../lib/state/thread-store.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 const THREAD = "th_1";
@@ -31,24 +27,17 @@ const THREAD = "th_1";
  * command connects (past its first takeover check) and `beforePost` inside a send or compact just before its
  * beforeDispatch (past any upload): each stands in for a takeover that lands while the command is already running.
  */
-function fakeBackend() {
+function heldableBackend() {
   const posted = [];
   const hooks = { beforePost: null, onConnect: null };
   const pre = async () => hooks.beforePost?.();
-  const backend = {
+  const backend = fakeBackend({
     name: "heldable",
     connect: async () => (await hooks.onConnect?.(), {}),
-    projects: { list: async () => [], add: async () => ({}) },
-    threads: {
-      list: async () => [],
-      get: async (_s, id) => ({ id }),
-      snapshot: async () => ({}),
-      resolveId: async (_s, id) => id,
-      owns: (_s, id) => String(id).startsWith("th_"),
-    },
+    projects: true,
+    threads: { get: async (_s, id) => ({ id }) },
     turns: {
       launchOptions: () => ({}),
-      launch: async () => ({}),
       send: async (_s, threadId, _text, opts) => {
         await pre();
         opts.beforeDispatch?.("m_1");
@@ -56,12 +45,10 @@ function fakeBackend() {
         return { messageId: "m_1" };
       },
       landing: async () => ({ landed: "steered" }),
-      wait: async () => ({}),
     },
     requests: {
       answer: async (_s, { threadId, beforeDispatch }) => (beforeDispatch?.(), posted.push(["answer", threadId]), { requestId: "req_1" }),
       approve: async (_s, { threadId, beforeDispatch }) => (beforeDispatch?.(), posted.push(["approve", threadId]), { requestId: "req_2" }),
-      pending: async () => [],
     },
     control: {
       interrupt: async (_s, threadId) => (posted.push(["interrupt", threadId]), {}),
@@ -73,25 +60,14 @@ function fakeBackend() {
         return { ok: true, threadId, messageId: "m_c" };
       },
     },
-    organize: { settle: async () => ({}), unsettle: async () => ({}), archive: async () => ({}), unarchive: async () => ({}), rename: async () => ({}), fork: async () => ({}) },
-  };
+    organize: true,
+  });
   return { backend, posted, hooks };
 }
 
-async function inHome(fn) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-takeover-send-"));
-  const fake = fakeBackend();
-  const unregister = registerBackend(fake.backend);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = "heldable";
-      setBotName(BOT_ID, "CoreBot");
-      upsertThread({ bot: BOT_ID, threadId: THREAD, backend: "heldable", title: "CoreBot · Fix", createdAt: new Date().toISOString() });
-      return await fn(fake);
-    });
-  } finally {
-    unregister();
-  }
+function inHome(fn) {
+  const fake = heldableBackend();
+  return withFakeBackend(fake.backend, { home: tempDir("gd-takeover-send-"), threads: [{ threadId: THREAD, title: "CoreBot · Fix" }] }, () => fn(fake));
 }
 
 const takeOver = (state = "taken-over") => updateTakeover(THREAD, () => ({ bot: BOT_ID, state, since: new Date().toISOString(), at: new Date().toISOString() }));
