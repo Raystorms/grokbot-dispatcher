@@ -150,7 +150,7 @@ const FILE_CEILINGS = {
   "lib/setup-ui/page-client.js": 1283,
   "lib/state/thread-store-migrate.js": 511,
   "lib/state/thread-store.js": 726,
-  "lib/watcher/core/delivery.js": 610,
+  "lib/watcher/core/delivery.js": 609,
   "lib/watcher/core/finals.js": 418,
   "lib/watcher/core/groups.js": 556,
   "lib/watcher/core/holds-jobs.js": 450,
