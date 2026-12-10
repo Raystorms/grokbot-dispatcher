@@ -76,12 +76,12 @@ export function addedLines(diff) {
 }
 
 /** The file names of a diff (see addedLines). */
-export function diffFiles(diff) {
+function diffFiles(diff) {
   return diff.split("\n").filter((raw) => raw.startsWith("diff --git ")).map(diffGitName);
 }
 
 /** The file name with every personal-looking match replaced by ***. */
-export function maskPath(file) {
+function maskPath(file) {
   let masked = file;
   for (const g of scanLine(file, { file }).sort((a, b) => b.column - a.column)) {
     masked = masked.slice(0, g.column - 1) + "***" + masked.slice(g.column - 1 + g.length);
@@ -135,7 +135,7 @@ function revExists(rev) {
  * base (a new branch, or a force push whose old tip isn't fetched) the whole of head and all its history's
  * messages are scanned.
  */
-export function scanRange(base, head) {
+function scanRange(base, head) {
   const from = base && !/^0+$/.test(base) && revExists(base) ? base : null;
   const diffArgs = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--diff-filter=AMT"];
   const diff = git([...diffArgs, from ? `${from}...${head}` : EMPTY_TREE, ...(from ? [] : [head])]);

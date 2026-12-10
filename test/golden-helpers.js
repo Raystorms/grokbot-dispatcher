@@ -19,7 +19,7 @@ const win = (at, id, remainingPercent, inMs, kind = "session") => ({ id, label: 
 const account = (instanceId, windows) => ({ instanceId, driver: instanceId, authStatus: "authenticated", limitsAvailable: true, windows });
 
 /** Usage where every window has room, its resets counted from now (timestamps are normalized). */
-export const ROOMY = () => {
+const ROOMY = () => {
   const at = Date.now();
   return {
     accounts: [
