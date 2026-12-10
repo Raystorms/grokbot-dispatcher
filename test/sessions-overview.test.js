@@ -3,14 +3,14 @@
 // specific backend's own code.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { CAPABILITIES, registerBackend } from "../lib/backend/index.js";
 import { lastRunStatus, listSessionOverview, sessionOverviewStatus } from "../lib/sessions/overview.js";
 import { run as runSessions } from "../lib/cli/commands/sessions.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
@@ -47,9 +47,8 @@ function fakeBackend(name, { snapshot = { threads: [], archivedThreads: [] }, th
 
 /** A temp home with notify.json's bots and each bot's threads in the thread store, under the test's isolated HOME. */
 function seedHome({ bots = {}, logs = {} } = {}) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-sessions-overview-"));
+  const home = tempHome("gd-sessions-overview-");
   const dir = path.join(home, ".grokbot-dispatcher");
-  mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots }));
   for (const [bot, records] of Object.entries(logs)) for (const rec of records) upsertThread({ ...rec, bot }, { dir });
   return home;
