@@ -12,17 +12,17 @@ import { resolveBusyWorktreePaths, worktreeHolders } from "../lib/backend/t3/wor
 import { normalizePathNative } from "../lib/fs-paths.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
-import { gitIn } from "./repo-helpers.js";
 
 const real = (p) => realpathSync.native(p);
 /** Real git, except that `git switch` fails (as when another process changed the worktree). */
 const failingSwitch = (cmd, args, opts) =>
   cmd === "git" && args[0] === "switch" ? { status: 1, stdout: "", stderr: "switch refused" } : realSpawnSync(cmd, args, opts);
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function commit(cwd, file, text, msg) {
   writeFileSync(path.join(cwd, file), text);
-  gitIn(cwd, "add", ".");
-  gitIn(cwd, "commit", "-qm", msg);
+  git(cwd, "add", ".");
+  git(cwd, "commit", "-qm", msg);
 }
 
 /** A clone of a bare origin with `main` pushed and origin/HEAD set. */
@@ -30,12 +30,12 @@ function repo() {
   const root = mkdtempSync(path.join(tmpdir(), "gd-released-"));
   const origin = path.join(root, "origin.git");
   const work = path.join(root, "work");
-  gitIn(root, "init", "--bare", "-b", "main", origin);
-  gitIn(root, "clone", "-q", origin, work);
-  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) gitIn(work, "config", k, v);
+  git(root, "init", "--bare", "-b", "main", origin);
+  git(root, "clone", "-q", origin, work);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) git(work, "config", k, v);
   commit(work, "a.txt", "one\n", "base");
-  gitIn(work, "push", "-q", "origin", "main");
-  gitIn(work, "remote", "set-head", "origin", "main");
+  git(work, "push", "-q", "origin", "main");
+  git(work, "remote", "set-head", "origin", "main");
   return { root, work };
 }
 
@@ -57,18 +57,18 @@ describe("worktrees left by settled threads", () => {
     const { root, work } = repo();
     // Worktree 1: a branch with an unmerged commit, a changed file and an untracked one.
     const wt1 = path.join(root, "work-wt-CoreBot-1");
-    gitIn(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
+    git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
     commit(wt1, "b.txt", "a\n", "unmerged on a branch");
     // Pushed but never merged: `branch -d` would take it (it is merged into its upstream).
-    gitIn(wt1, "push", "-qu", "origin", "feature/a");
-    const branchSha = gitIn(wt1, "rev-parse", "HEAD");
+    git(wt1, "push", "-qu", "origin", "feature/a");
+    const branchSha = git(wt1, "rev-parse", "HEAD");
     writeFileSync(path.join(wt1, "a.txt"), "changed\n");
     writeFileSync(path.join(wt1, "scratch.txt"), "untracked\n");
     // Worktree 2: a detached HEAD with a commit no ref has.
     const wt2 = path.join(root, "work-wt-CoreBot-2");
-    gitIn(work, "worktree", "add", "-q", "--detach", wt2, "origin/main");
+    git(work, "worktree", "add", "-q", "--detach", wt2, "origin/main");
     commit(wt2, "c.txt", "c\n", "unmerged, detached");
-    const detachedSha = gitIn(wt2, "rev-parse", "HEAD");
+    const detachedSha = git(wt2, "rev-parse", "HEAD");
 
     const released = [normalizePathNative(real(wt1)), normalizePathNative(real(wt2))];
     const resolveBusy = busy({ released });
@@ -83,27 +83,27 @@ describe("worktrees left by settled threads", () => {
       assert.equal(first.action, "reuse");
       assert.equal(real(first.path), real(wt1));
       assert.deepEqual(first.reusedDiscarded, { dirty: true, unmergedCommits: true });
-      assert.equal(gitIn(wt1, "branch", "--show-current"), "feature/next");
-      assert.equal(gitIn(wt1, "status", "--porcelain"), "");
+      assert.equal(git(wt1, "branch", "--show-current"), "feature/next");
+      assert.equal(git(wt1, "status", "--porcelain"), "");
       assert.equal(existsSync(path.join(wt1, "scratch.txt")), false);
       // The old branch keeps its commit (`branch -d` refuses an unmerged branch).
-      assert.equal(gitIn(work, "rev-parse", "refs/heads/feature/a"), branchSha);
+      assert.equal(git(work, "rev-parse", "refs/heads/feature/a"), branchSha);
       consumeWorktreeClaim("CoreBot", first.path);
 
       // Worktree 1 is clean and merged now, so it would come first: a thread is working there.
       const wt1Busy = busy({ released, busy: [normalizePathNative(real(wt1))] });
       const second = await runWorktreeCommand({ botId: "CoreBot", worktreeTag: "CoreBot", repoPath: work, branch: "feature/later" }, { resolveBusy: wt1Busy });
       assert.equal(real(second.path), real(wt2));
-      assert.equal(gitIn(wt2, "branch", "--show-current"), "feature/later");
+      assert.equal(git(wt2, "branch", "--show-current"), "feature/later");
       // The detached commit got a branch before the switch.
-      assert.equal(gitIn(work, "rev-parse", `refs/heads/saved/work-wt-CoreBot-2-${detachedSha.slice(0, 8)}`), detachedSha);
+      assert.equal(git(work, "rev-parse", `refs/heads/saved/work-wt-CoreBot-2-${detachedSha.slice(0, 8)}`), detachedSha);
     });
   });
 
   it("a clean detached worktree on a merged commit is reused by the command, not only planned (real git)", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-CoreBot-1");
-    gitIn(work, "worktree", "add", "-q", "--detach", wt1, "origin/main");
+    git(work, "worktree", "add", "-q", "--detach", wt1, "origin/main");
     await inHome(async () => {
       const out = await runWorktreeCommand({ botId: "CoreBot", worktreeTag: "CoreBot", repoPath: work, branch: "feature/next" }, {});
       assert.equal(out.action, "reuse");
@@ -115,7 +115,7 @@ describe("worktrees left by settled threads", () => {
   it("nothing is reverted when a thread takes the worktree while it is being prepared (real git)", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-CoreBot-1");
-    gitIn(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
+    git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
     writeFileSync(path.join(wt1, "a.txt"), "live edit\n");
     const p1 = normalizePathNative(real(wt1));
     // Released when the plan is made; held by the time the discard would run.
@@ -128,7 +128,7 @@ describe("worktrees left by settled threads", () => {
       );
     });
     assert.equal(readFileSync(path.join(wt1, "a.txt"), "utf8"), "live edit\n");
-    assert.equal(gitIn(wt1, "branch", "--show-current"), "feature/a");
+    assert.equal(git(wt1, "branch", "--show-current"), "feature/a");
   });
 
   it("a detached worktree's commits are saved before anything is reverted, under a branch name git accepts", () => {
@@ -170,7 +170,7 @@ describe("worktrees left by settled threads", () => {
 
   it("offline, a PR head this clone lacks is not fetched", () => {
     const { work } = repo();
-    const head = gitIn(work, "rev-parse", "HEAD");
+    const head = git(work, "rev-parse", "HEAD");
     const ran = [];
     const spawnSync = (cmd, args, opts) => {
       ran.push(args.join(" "));
@@ -184,7 +184,7 @@ describe("worktrees left by settled threads", () => {
   it("two requests for the same free worktree: only the first to claim it goes on (real git)", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-CoreBot-1");
-    gitIn(work, "worktree", "add", "-q", "--detach", wt1, "origin/main");
+    git(work, "worktree", "add", "-q", "--detach", wt1, "origin/main");
     await inHome(async () => {
       // Another request claimed it between this one's plan and its git steps.
       const tryClaimWorktree = () => false;
@@ -192,7 +192,7 @@ describe("worktrees left by settled threads", () => {
         runWorktreeCommand({ botId: "CoreBot", worktreeTag: "CoreBot", repoPath: work, branch: "feature/next" }, { tryClaimWorktree }),
         (e) => e.code === "worktree-held",
       );
-      assert.equal(gitIn(wt1, "branch", "--show-current"), "");
+      assert.equal(git(wt1, "branch", "--show-current"), "");
       // A claim it got is dropped again when git fails.
       const dropped = [];
       await assert.rejects(
@@ -208,11 +208,11 @@ describe("worktrees left by settled threads", () => {
   it("a worktree with an unfinished rebase or merge is not reused (real git)", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-CoreBot-1");
-    gitIn(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
+    git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
     commit(wt1, "a.txt", "ours\n", "ours");
-    gitIn(work, "switch", "-qc", "other", "origin/main");
+    git(work, "switch", "-qc", "other", "origin/main");
     commit(work, "a.txt", "theirs\n", "theirs");
-    assert.throws(() => gitIn(wt1, "merge", "other"));
+    assert.throws(() => git(wt1, "merge", "other"));
     const p1 = normalizePathNative(real(wt1));
     const resolveBusy = busy({ released: [p1] });
     await inHome(async () => {
@@ -224,7 +224,7 @@ describe("worktrees left by settled threads", () => {
 
   it("a merged PR into another branch than the default one doesn't count", () => {
     const { work } = repo();
-    const head = gitIn(work, "rev-parse", "HEAD");
+    const head = git(work, "rev-parse", "HEAD");
     const prs = [{ number: 4, headRefOid: head, baseRefName: "release", url: "u" }];
     assert.equal(findMergedPullRequestAtHead("feature/x", head, work, { listMergedPullRequests: () => prs }, "main"), null);
     assert.deepEqual(
@@ -244,7 +244,7 @@ describe("worktrees left by settled threads", () => {
 
   it("offline, gh is still asked for a PR merged at exactly the local HEAD", () => {
     const { work } = repo();
-    const head = gitIn(work, "rev-parse", "HEAD");
+    const head = git(work, "rev-parse", "HEAD");
     const prs = [{ number: 5, headRefOid: head, baseRefName: "main", url: "u" }];
     assert.deepEqual(findMergedPullRequestAtHead("feature/x", head, work, { offline: true, listMergedPullRequests: () => prs }, "main"), { number: 5, url: "u" });
   });
@@ -264,13 +264,13 @@ describe("worktrees left by settled threads", () => {
   it("are not reused without the release: the strict rule still applies", async () => {
     const { root, work } = repo();
     const wt1 = path.join(root, "work-wt-CoreBot-1");
-    gitIn(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
+    git(work, "worktree", "add", "-q", "-b", "feature/a", wt1, "origin/main");
     writeFileSync(path.join(wt1, "a.txt"), "changed\n");
     await inHome(async () => {
       const out = await runWorktreeCommand({ botId: "CoreBot", worktreeTag: "CoreBot", repoPath: work, branch: "feature/next" }, {});
       assert.equal(out.action, "create");
       assert.match(out.path, /work-wt-CoreBot-2$/);
-      assert.equal(gitIn(wt1, "status", "--porcelain"), "M a.txt");
+      assert.equal(git(wt1, "status", "--porcelain"), "M a.txt");
     });
   });
 
