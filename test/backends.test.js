@@ -491,12 +491,18 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     return files;
   };
 
-  it("the wake statuses are exported only from lib/wake/statuses.js (no re-exports elsewhere)", () => {
-    const names = [...read("lib/wake/statuses.js").matchAll(/^export\s+(?:const|function)\s+(\w+)/gm)].map((m) => m[1]);
-    for (const n of ["TERMINAL_RUN_STATUSES", "LIMIT_STATUS", "PAUSED_STATUS", "wakeReason", "isLimitStopped", "runLimitStop"]) {
-      assert.ok(names.includes(n), n);
-    }
-    for (const rel of libFiles().filter((f) => f !== "lib/wake/statuses.js")) {
+  it("the wake statuses and the run-status helpers are exported only from lib/wake/statuses.js and lib/wake/run-status.js (no re-exports elsewhere)", () => {
+    const homes = ["lib/wake/statuses.js", "lib/wake/run-status.js"];
+    const exportedNames = (rel) => [...read(rel).matchAll(/^export\s+(?:const|function)\s+(\w+)/gm)].map((m) => m[1]);
+    const statusNames = exportedNames("lib/wake/statuses.js");
+    const runNames = exportedNames("lib/wake/run-status.js");
+    for (const n of ["LIMIT_STATUS", "PAUSED_STATUS", "wakeReason"]) assert.ok(statusNames.includes(n), n);
+    for (const n of ["TERMINAL_RUN_STATUSES", "isLimitStopped", "runLimitStop"]) assert.ok(runNames.includes(n), n);
+    // A name lives in one of the two files, never both, and the leaf does not import the kinds.
+    for (const n of runNames) assert.ok(!statusNames.includes(n), n);
+    assert.ok(!/^import\s/m.test(read("lib/wake/run-status.js")), "lib/wake/run-status.js is a leaf: no imports");
+    const names = [...statusNames, ...runNames];
+    for (const rel of libFiles().filter((f) => !homes.includes(f))) {
       const src = read(rel);
       const exported = [
         ...[...src.matchAll(/^export\s+(?:async\s+)?(?:const|let|function)\s+(\w+)/gm)].map((m) => m[1]),
