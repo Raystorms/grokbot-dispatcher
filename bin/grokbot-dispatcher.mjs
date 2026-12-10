@@ -27,13 +27,15 @@ async function main() {
     const topic = parsed.positional[asksHelp ? 1 : 0];
     // One command's help is read from its own module; the whole help is put together from every command's module,
     // so lib/cli/help.js is loaded only for that (and for a topic its module can't answer: the whole help says why).
-    const own = topic ? await ownCommandHelp(topic) : null;
-    const { commandHelp, commandHelpFor } = own === null ? await import("../lib/cli/help.js") : {};
-    if (!topic) {
-      printJson({ ok: true, help: commandHelp() });
-      return;
+    let text = topic ? await ownCommandHelp(topic) : null;
+    if (text === null) {
+      const { commandHelp, commandHelpFor } = await import("../lib/cli/help.js");
+      if (!topic) {
+        printJson({ ok: true, help: commandHelp() });
+        return;
+      }
+      text = commandHelpFor(topic);
     }
-    const text = own ?? commandHelpFor(topic);
     if (!text) fail(`No help for "${topic}": it is not a command`, 1, { hint: HELP_HINT });
     process.stdout.write(`${text}\n`);
     return;
