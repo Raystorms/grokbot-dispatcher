@@ -62,7 +62,7 @@ describe("sync", () => {
       gitIn(r.wt, "push", "-q", "origin", "HEAD:main");
       const asked = [];
       const run = (cmd, args, o) => (asked.push(args.join(" ")), runProcess(cmd, args, o));
-      const sync = () => runSync({ repoPath: r.app, branch: "main", ...(known ? { known: { checkout: r.app } } : {}) }, { run, ...free });
+      const sync = () => runSync({ repoPath: r.app, branch: "main", ...(known ? { root: r.app } : {}) }, { run, ...free });
       const moved = await sync();
       asked.length = 0;
       const still = await sync();
