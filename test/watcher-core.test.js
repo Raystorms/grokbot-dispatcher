@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -626,6 +626,44 @@ describe("watcher process helpers", () => {
     assert.ok(!existsSync(`${file}.${LOG_KEEP + 1}`), "older ones dropped");
     const starts = files.map(firstN);
     for (let i = 1; i < starts.length; i++) assert.ok(starts[i] < starts[i - 1], `${path.basename(files[i])} is older than the one before`);
+  });
+});
+
+describe("watch.log (makeLogger)", () => {
+  const lines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+  it("makes its folder when the first line is written, and again if it is removed later", () => {
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "nested", "logs");
+    const file = path.join(dir, "watch.log");
+    const log = makeLogger(file);
+    log("one");
+    assert.deepEqual(lines(file).map((l) => l.event), ["one"]);
+    rmSync(path.dirname(dir), { recursive: true });
+    log("two");
+    assert.deepEqual(lines(file).map((l) => l.event), ["two"]);
+  });
+
+  it("starts by rotating a file that is already past its size, and keeps counting after that", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "watch.log");
+    writeFileSync(file, `${"x".repeat(400)}\n`);
+    const log = makeLogger(file, { maxBytes: 300 });
+    log("first");
+    assert.equal(readFileSync(`${file}.1`, "utf8").startsWith("xxx"), true, "the old file is watch.log.1");
+    assert.deepEqual(lines(file).map((l) => l.event), ["first"]);
+    for (let n = 0; n < 12; n++) log("more", { n });
+    assert.ok(existsSync(`${file}.2`), "it rotated again as lines went in");
+    assert.ok(readFileSync(file, "utf8").length <= 300 + 200, "the live file stays near its limit");
+  });
+
+  it("sees a file that was emptied or rotated by someone else: no rotation for a size it no longer has", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "watch.log");
+    const log = makeLogger(file, { maxBytes: 300 });
+    log("a");
+    // Another process truncated it; this logger's count is now too high, and passing the limit asks the file again.
+    writeFileSync(file, "");
+    for (let n = 0; n < 4; n++) log("b", { n });
+    assert.equal(existsSync(`${file}.1`), false, "a rotation of an emptied file is not made");
+    assert.equal(lines(file).length, 4);
   });
 });
 
