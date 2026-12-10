@@ -488,6 +488,7 @@ describe("merge CLI and merge-when-green both noticing the same merge", () => {
       await w.queue();
       const err = await refusal(() => runMerge({ bot: BOT, pr: 7, repoPath: r.app }, { ...quick, run: gh.run, env: {}, cwd: r.root, now: w.deps.now }));
       assert.equal(err.code, "merge-failed");
+      assert.match(err.hint, /^`pr-status --pr <n> --bot <id> --repo-path <path>` shows the PR's state and checks;/);
       assert.equal(readPendingMerges()[`${REPO}#7`].stage, "waiting", "claim released back to waiting");
 
       w.gh.state.checks = [check("build", "pass")];
@@ -1345,6 +1346,7 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
         // Queuing merge-when-green for the same bot while CLI merge is in progress must refuse.
         const err = await refusal(() => w.queue({ repo: REPO }));
         assert.equal(err.code, "merge-already-pending");
+        assert.equal(err.hint, "Wait for its `merge-result` wake instead of queuing again.");
 
         releaseSync();
         const out = await mergePromise;
