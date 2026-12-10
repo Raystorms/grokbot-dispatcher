@@ -15,7 +15,7 @@ import {
 } from "../lib/wake/usage.js";
 // The accounts come from T3's provider caches, as the t3 backend's wake reader reads them.
 import { readUsageAccounts, usageAccount } from "../lib/backend/t3/usage.js";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { coreHarness } from "./helpers/core-harness.js";
 
 const NOW = Date.parse("2026-10-24T00:00:00.000Z");
 const FUTURE = "2026-10-24T05:00:00.000Z";
@@ -328,23 +328,16 @@ describe("wake usage: on every watcher POST", () => {
     ...extra,
   });
   function setup(usageForWake, extra = {}) {
-    const posts = [];
-    const state = { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
-    const core = createWatcherCore({
+    const h = coreHarness({
+      now: Date.parse(AFTER) + 60_000,
+      createdAt: "2026-10-21T07:00:00.000Z",
+      bots: { CoreBot: ENTRY },
       // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-      wakeDefaults: { wakePolicy: "all" },
-      state,
-      baseline: false,
-      persist: () => {},
-      readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-      readConfig: () => ({ bots: { CoreBot: ENTRY } }),
-      post: async (_entry, payload) => (posts.push(payload), { ok: true, status: 200, attempts: 1 }),
-      log: () => {},
-      now: () => Date.parse(AFTER) + 60_000,
-      usageForWake,
-      ...extra,
+      wakePolicy: "all",
+      later: false,
+      extra: { baseline: false, log: () => {}, usageForWake, ...extra },
     });
-    return { core, posts, state };
+    return { core: h.core, posts: h.posts, state: h.state };
   }
 
   it("adds the usage block, asked for the thread's own instance", async () => {

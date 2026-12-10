@@ -33,7 +33,7 @@ export const shellThread = (defaults) => (overrides = {}) => ({
 
 /**
  * A watcher core on a fake clock. `now`: the clock's start (ms); `state` (else a new one made at `createdAt`);
- * `tracked`: the live tracked records the core reads (or a function returning them, read on every call); `bots` and `config`: what `readConfig` returns (`config` may be
+ * `clock`: a clock object shared with the test (instead of one made from `now`); `tracked`: the live tracked records the core reads (or a function returning them, read on every call); `bots` and `config`: what `readConfig` returns (`config` may be
  * a function, read on every call); `wakePolicy`: sets `wakeDefaults.wakePolicy`; `persist(state)`: what a state write
  * does; `post(entry, payload, harness)`: replaces the default POST (which records the payload and answers OK);
  * `logEntry(event, fields, harness)`: the record a log line leaves; `later: false`: no `later` dep at all;
@@ -42,6 +42,7 @@ export const shellThread = (defaults) => (overrides = {}) => ({
  */
 export function coreHarness({
   now = 0,
+  clock: sharedClock,
   state,
   createdAt = "2026-10-23T06:00:00.000Z",
   tracked = [{ bot: "CoreBot", threadId: "a" }],
@@ -55,7 +56,7 @@ export function coreHarness({
   flushTurns = 10,
   extra = {},
 } = {}) {
-  const clock = { now };
+  const clock = sharedClock ?? { now };
   const posts = [];
   const logs = [];
   const timers = [];
