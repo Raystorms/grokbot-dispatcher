@@ -3,7 +3,6 @@ import { parseArgv } from "../lib/cli/parse-args.js";
 import { printJson, fail } from "../lib/cli/output.js";
 import { failureFields, HELP_HINT } from "../lib/cli/failure.js";
 import { runCommand } from "../lib/cli/run-command.js";
-import { ownCommandHelp } from "../lib/cli/help-entry.js";
 import { argsCutByCmd, cutArgsError, promptWarning, resolvePromptInput, takeShimEnv } from "../lib/cli/prompt-input.js";
 
 async function main() {
@@ -27,6 +26,7 @@ async function main() {
     const topic = parsed.positional[asksHelp ? 1 : 0];
     // One command's help is read from its own module; the whole help is put together from every command's module,
     // so lib/cli/help.js is loaded only for that (and for a topic its module can't answer: the whole help says why).
+    const { ownCommandHelp } = await import("../lib/cli/help-entry.js");
     let text = topic ? await ownCommandHelp(topic) : null;
     if (text === null) {
       const { commandHelp, commandHelpFor } = await import("../lib/cli/help.js");

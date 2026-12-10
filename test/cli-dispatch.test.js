@@ -240,9 +240,11 @@ describe("CLI dispatch", () => {
     assert.equal(await ownCommandHelp("constructor"), null);
     assert.equal(await ownCommandHelp("send", { send: () => Promise.reject(new Error("boom")) }), null);
     assert.equal(await ownCommandHelp("send", { send: async () => ({ run() {} }) }), null);
-    // The CLI's own path: `help <command>` loads help-entry.js, not help.js (which loads every command).
+    // The CLI's own path: help-entry.js and help.js (which loads every command) are loaded only for help, the second
+    // only when the first can't answer.
     const bin = readFileSync(BIN, "utf8");
-    assert.ok(loadsIn(bin, "bin/grokbot-dispatcher.mjs", { dynamic: false }).includes("lib/cli/help-entry.js"));
+    assert.ok(loadsIn(bin, "bin/grokbot-dispatcher.mjs").includes("lib/cli/help-entry.js"));
+    assert.deepEqual(loadsIn(bin, "bin/grokbot-dispatcher.mjs", { dynamic: false }).filter((rel) => rel.startsWith("lib/cli/help")), []);
     assert.deepEqual(loadsIn(readFileSync(path.join(path.dirname(BIN), "..", "lib/cli/help-entry.js"), "utf8"), "lib/cli/help-entry.js"), ["lib/cli/commands/index.js"]);
   });
 
