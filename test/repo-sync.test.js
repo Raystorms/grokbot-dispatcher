@@ -63,14 +63,14 @@ describe("sync", () => {
     assert.equal((await runSync({ repoPath: r.app }, free)).action, "up-to-date");
   });
 
-  it("given the checkout and branch it was just told, answers as it does without them and asks git less", async () => {
+  it("given the checkout it was just told, answers as it does without it and asks git less", async () => {
     const answer = (known) => async () => {
       const r = makeRepos();
       commitFile(r.wt, "landed.txt", "x\n");
       gitIn(r.wt, "push", "-q", "origin", "HEAD:main");
       const asked = [];
       const run = (cmd, args, o) => (asked.push(args.join(" ")), runProcess(cmd, args, o));
-      const sync = () => runSync({ repoPath: r.app, branch: "main", ...(known ? { known: { checkout: r.app, current: "main" } } : {}) }, { run, ...free });
+      const sync = () => runSync({ repoPath: r.app, branch: "main", ...(known ? { known: { checkout: r.app } } : {}) }, { run, ...free });
       const moved = await sync();
       asked.length = 0;
       const still = await sync();
@@ -85,9 +85,9 @@ describe("sync", () => {
     assert.deepEqual(cut(given.still), cut(without.still));
     assert.equal(given.moved.to, given.head, "the fast-forward's `to` is the new HEAD");
     assert.equal(given.still.from, given.head);
-    // Fetch, origin's branch, status and HEAD (once: it is `from`, `local` and `to`).
-    assert.equal(given.asked.length, 4, given.asked.join("\n"));
-    assert.equal(without.asked.length, 6, "without them it also asks for the checkout and the branch");
+    // Fetch, the branch, origin's branch, status and HEAD (once: it is `from`, `local` and `to`).
+    assert.equal(given.asked.length, 5, given.asked.join("\n"));
+    assert.equal(without.asked.length, 6, "without it, it also asks for the checkout");
   });
 
   it("refuses over uncommitted changes, and moves nothing", async () => {

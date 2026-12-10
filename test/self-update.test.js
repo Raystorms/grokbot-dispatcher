@@ -321,7 +321,7 @@ describe("the auto-update (a newer main merged on the other computer)", () => {
     assert.ok(t.logs.some((l) => l.event === "auto-update-done" && l.code === "sync-dirty"));
   });
 
-  it("an up-to-date check runs six git commands, none of them asked twice", async () => {
+  it("an up-to-date check runs seven git commands, only the branch asked twice (again after the fetch)", async () => {
     const r = makeRepos();
     const asked = [];
     const run = (cmd, args, o) => (asked.push(args.join(" ")), runProcess(cmd, args, o));
@@ -329,8 +329,8 @@ describe("the auto-update (a newer main merged on the other computer)", () => {
     assert.equal(out.state, "up-to-date");
     assert.equal(out.from, out.to);
     assert.equal(out.to, gitIn(r.app, "rev-parse", "HEAD"));
-    assert.equal(asked.length, 6, asked.join("\n"));
-    assert.equal(new Set(asked).size, asked.length, "no repeats");
+    assert.equal(asked.length, 7, asked.join("\n"));
+    assert.equal(new Set(asked).size, asked.length - 1, "one repeat: the branch, read again right before anything moves");
   });
 
   it("never restarts for code pulled by hand, and never moves an install on another branch", async () => {
