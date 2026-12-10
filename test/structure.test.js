@@ -23,7 +23,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROVIDERS } from "../lib/usage/providers.js";
-import { KINDS, RESEND_KINDS } from "../lib/wake/kinds/index.js";
+import { KINDS } from "../lib/wake/kinds/index.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
 import { GATES } from "../lib/watcher/core/gates/index.js";
 import { COMMAND_MODULES } from "../lib/cli/commands/index.js";
@@ -140,9 +140,9 @@ const CYCLE_EXCEPTIONS = [
  */
 const FILE_CEILINGS = {
   "lib/backend/claude/control.js": 441,
-  "lib/backend/codex/live.js": 570,
+  "lib/backend/codex/live.js": 568,
   "lib/backend/codex/session-ops.js": 544,
-  "lib/backend/index.js": 407,
+  "lib/backend/index.js": 402,
   "lib/backend/t3/backend.js": 466,
   "lib/backend/t3/renew.js": 513,
   "lib/cli/launch/check.js": 458,
@@ -154,7 +154,7 @@ const FILE_CEILINGS = {
   "lib/watcher/core/finals.js": 418,
   "lib/watcher/core/groups.js": 556,
   "lib/watcher/core/holds-jobs.js": 450,
-  "lib/watcher/core/index.js": 451,
+  "lib/watcher/core/index.js": 448,
   "lib/watcher/core/snapshot.js": 434,
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 512,
@@ -294,7 +294,7 @@ describe("structure: the wake-kind registry", () => {
   });
 
   it("gives every kind its contract fields, a file of its own and a row in the reference wake table", () => {
-    assert.deepEqual(wakeKindProblems(KINDS, { rows, resendKinds: RESEND_KINDS, files: KIND_FILES }), []);
+    assert.deepEqual(wakeKindProblems(KINDS, { rows, resendKinds: ["input", "unread", "never"], files: KIND_FILES }), []);
   });
 });
 
