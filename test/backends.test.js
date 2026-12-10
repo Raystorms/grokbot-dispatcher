@@ -12,12 +12,15 @@ import {
   backendName,
   BACKEND_ENV,
   CAPABILITIES,
+  findBackend,
   knownBackends,
+  loadBackends,
   openWorker,
   registerBackend,
   selectBackend,
 } from "../lib/backend/index.js";
 import { UnsupportedCapabilityError } from "../lib/backend/errors.js";
+import { BUILTIN_BACKENDS, lazyBackend } from "../lib/backend/builtins.js";
 import { DEFAULT_BACKEND } from "../lib/backend/default.js";
 import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
@@ -134,7 +137,8 @@ describe("backend selection", () => {
     assert.equal(backendName({ env: {} }), "t3");
     assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: "  " } }), "t3");
     assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: " T3 " } }), "t3");
-    assert.equal(selectBackend({ env: {} }), t3Backend);
+    assert.equal(selectBackend({ env: {} }), findBackend("t3"));
+    assert.equal(selectBackend({ env: {} }).name, "t3");
     assert.equal(openWorker({ bot: "grok", env: {} }).backend, "t3");
     assert.deepEqual(knownBackends(), ["t3", "claude", "codex"]);
   });
@@ -156,6 +160,48 @@ describe("backend selection", () => {
       remove();
     }
     assert.deepEqual(knownBackends(), ["t3", "claude", "codex"]);
+  });
+});
+
+describe("the built-in backends' descriptors (lib/backend/builtins.js)", () => {
+  it("name each backend's groups and own ids as its code does, so the contract answers them before loading it", async () => {
+    const loaded = await loadBackends();
+    assert.deepEqual(loaded.map((b) => b.name), knownBackends());
+    assert.equal(loaded[0], t3Backend);
+    const ids = ["thread:project:p:" + BOT_ID, BOT_ID, `claude-${BOT_ID}`, `CLAUDE-${BOT_ID}`, `codex-${BOT_ID}`, `CODEX-${BOT_ID.toUpperCase()}`, "th_1", "", null, 7];
+    for (const [i, descriptor] of BUILTIN_BACKENDS.entries()) {
+      const real = loaded[i];
+      const lazy = findBackend(descriptor.name);
+      assert.equal(assertBackend(lazy), lazy);
+      assert.deepEqual(Object.keys(lazy).filter((key) => key !== "name" && key !== "connect"), Object.keys(CAPABILITIES).filter((g) => real[g] !== undefined), descriptor.name);
+      for (const id of ids) assert.equal(lazy.threads.owns(null, id), real.threads.owns(null, id), `${descriptor.name} owns ${id}`);
+    }
+    // Loaded (as the watcher has them before it starts), the methods taken at once answer at once, as the backend does.
+    const worker = openWorker({ backend: findBackend("t3") });
+    assert.equal(typeof worker.usage.wakeReader().forWake, "function");
+    assert.deepEqual(Object.keys(worker.events.messageIds()).sort(), ["commandId", "messageId"]);
+  });
+
+  it("load the backend once, on first use, and hold it to the contract and the descriptor", async () => {
+    const { backend: real } = fakeBackend("lazy", ["threads", "runs"]);
+    let loads = 0;
+    const descriptor = { name: "lazy", groups: ["threads", "runs"], owns: (id) => id === "lazy-1", load: async () => (loads++, real) };
+    const { backend, load } = lazyBackend(descriptor, CAPABILITIES, assertBackend);
+    const worker = openWorker({ bot: "grok", backend });
+    assert.equal(worker.supports("threads"), true);
+    assert.equal(worker.supports("events"), false);
+    assert.equal(worker.threads.owns("lazy-1"), true, "answered without loading");
+    assert.equal(loads, 0);
+    assert.throws(() => worker.runs.ordinal("r1"), /not loaded yet, and runs\.ordinal answers at once/);
+    assert.deepEqual(await worker.threads.list(), { group: "threads", m: "list" });
+    assert.deepEqual(await worker.runs.ordinal("r1"), { group: "runs", m: "ordinal" }, "straight through once loaded");
+    assert.equal(await load(), real);
+    assert.equal(loads, 1);
+    for (const [bad, why] of [[{ ...real, name: "other" }, /doesn't match its descriptor/], [{ ...real, runs: undefined }, /doesn't match its descriptor/], [{ ...real, runs: {} }, /supports runs only in part/]]) {
+      const broken = lazyBackend({ ...descriptor, load: async () => bad }, CAPABILITIES, assertBackend).backend;
+      await assert.rejects(openWorker({ backend: broken }).threads.list(), why);
+      await assert.rejects(openWorker({ backend: broken }).connect(), why);
+    }
   });
 });
 
@@ -641,8 +687,8 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     for (const dir of ["bin", "lib", "scripts"]) walk(dir);
     return files;
   };
-  /** Where the backends are registered: the one module outside lib/backend/t3/ that loads the t3 backend. */
-  const REGISTERS_BACKENDS = "lib/backend/index.js";
+  /** Where the built-in backends are described: the one module outside lib/backend/t3/ that loads the t3 backend. */
+  const REGISTERS_BACKENDS = "lib/backend/builtins.js";
 
   it("sees every way a module loads another", () => {
     const src = [

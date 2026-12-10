@@ -145,13 +145,19 @@ describe("CLI dispatch", () => {
       // batch.js is not in the loop above (NOT_IN_BATCH) but a batch process always loads it, and run-command.js with it.
       loadedWith("lib/cli/commands/batch.js", loaded);
       assert.ok(loaded.has("lib/backend/index.js") && loaded.has("lib/cli/run-command.js"));
-      // What preloadCommands loads itself, each by a path written out: the command modules, the thread store and the
-      // supervisor. Those two bring their own imports, which are held to the same rule.
-      const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js"]);
+      // What preloadCommands loads itself, each by a path written out: the command modules, the thread store, every
+      // backend (lib/backend/builtins.js loads each on first use; loadBackends, all of them) and the supervisor. Those
+      // bring their own imports, which are held to the same rule.
+      const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js", "lib/backend/builtins.js"]);
       const own = loadsIn(readFileSync(path.join(ROOT, "lib/cli/run-command.js"), "utf8"), "lib/cli/run-command.js");
-      for (const rel of ["lib/state/thread-store-migrate.js", "lib/watcher/supervisor.js"]) {
+      for (const rel of ["lib/state/thread-store-migrate.js", "lib/backend/index.js", "lib/watcher/supervisor.js"]) {
         assert.ok(own.includes(rel), rel);
         loadedWith(rel, loaded);
+      }
+      const backends = loadsIn(readFileSync(path.join(ROOT, "lib/backend/builtins.js"), "utf8"), "lib/backend/builtins.js");
+      for (const name of ["t3", "claude", "codex"]) {
+        assert.ok(backends.includes(`lib/backend/${name}/backend.js`), name);
+        loadedWith(`lib/backend/${name}/backend.js`, loaded);
       }
       const late = [...loaded].flatMap((rel) => {
         const src = readFileSync(path.join(ROOT, rel), "utf8");
