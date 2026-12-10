@@ -83,7 +83,7 @@ If it isn't signed in, ask the user to run `codex login` themselves. Bots run Co
 
 ### Known limits
 
-Tell the user about these up front if they pick Claude Code or Codex. In short: Claude Code has no `usage`, low-usage pause or auto-resume after a usage limit, and its approvals are the user's; a Codex thread shows in the ChatGPT app only after the app restarts (or through its app link), can be continued there only once the bot lets go of it (`takeover` or `stop`), and some commands aren't supported there. The full list is under [Known limits](backends.md#known-limits) in the backends page.
+Tell the user about these up front if they pick Claude Code or Codex. In short: Claude Code has no `usage`, low-usage pause or auto-resume after a usage limit, its approvals are the user's, and a follow-up to a live, idle session restarts it and closes any terminal attached to it; a Codex thread shows in the ChatGPT app only after the app restarts (or through its app link), is read-only there while the bot's turn runs and for 30 minutes after (`takeover` or `stop` lets go at once), and some commands aren't supported there. The full list is under [Known limits](backends.md#known-limits) in the backends page.
 
 ### When something is missing
 

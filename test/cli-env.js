@@ -63,16 +63,16 @@ export async function withHome(home, fn) {
 /** The CLI's entry script. */
 export const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 
-/** The one JSON object a command printed: all of stdout, else its last line, else null. */
+/**
+ * The one JSON object a command printed: all of stdout, or null when stdout is anything else (empty, not JSON, or JSON
+ * with something more printed around it: a command prints exactly one object).
+ */
 function printedJson(stdout) {
-  for (const text of [stdout.trim(), stdout.trim().split("\n").pop() ?? ""]) {
-    try {
-      return JSON.parse(text);
-    } catch {
-      /* try the next */
-    }
+  try {
+    return JSON.parse(stdout.trim());
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**
