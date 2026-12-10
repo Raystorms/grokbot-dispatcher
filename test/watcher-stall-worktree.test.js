@@ -1,8 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { STALLED_STATUS } from "../lib/wake/statuses.js";
+import { coreHarness, flush, shellThread } from "./helpers/core-harness.js";
 
 const MIN = 60_000;
 const T_DONE = "2026-10-21T08:00:00.000Z";
@@ -11,20 +11,8 @@ const at = (ms) => new Date(DONE_MS + ms).toISOString();
 const RUN = "run:thread:a:ordinal:3";
 const WT = "/Users/me/.t3/worktrees/corebot-1";
 
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-
 /** A completed shell thread with a worktree path. */
-const shell = (o = {}) => ({
-  id: "a", projectId: "p", title: "T", status: "completed",
-  latestRunId: RUN, activeRunId: null,
-  latestRunStartedAt: at(-15 * MIN),
-  latestRunCompletedAt: T_DONE,
-  pendingRuntimeRequest: null, branch: "corebot/feature",
-  worktreePath: WT, pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = shellThread({ id: "a", projectId: "p", latestRunId: RUN, latestRunStartedAt: at(-15 * MIN), latestRunCompletedAt: T_DONE, branch: "corebot/feature", worktreePath: WT, pendingBackgroundTasks: [] });
 
 const projection = () => ({
   runs: [],
@@ -44,43 +32,23 @@ const signalsDirtyNoProcess = () => ({ dirty: true, processes: [] });
 
 /** Set up a watcher core with a fake worktreeSignals dep. */
 function setup({ worktreeStallMs = 10 * MIN, worktreeSignals = null, state, baseline = false } = {}) {
-  const clock = { now: DONE_MS + 1_000 };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const st = state ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
-  const core = createWatcherCore({
-    pendingWork,
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    baseline,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => { posts.push(payload); return { ok: true, status: 200, attempts: 1 }; },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => projection(),
-    headCommit: async () => null,
-    ...(worktreeSignals ? { worktreeSignals } : {}),
-    worktreeStallMs,
+  const h = coreHarness({
+    now: DONE_MS + 1_000,
+    state,
+    createdAt: "2026-10-21T07:00:00.000Z",
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
+    wakePolicy: "all",
+    extra: {
+      pendingWork,
+      baseline,
+      fetchResultProjection: async () => projection(),
+      headCommit: async () => null,
+      ...(worktreeSignals ? { worktreeSignals } : {}),
+      worktreeStallMs,
+    },
   });
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    for (;;) {
-      timers.sort((a, b) => a.due - b.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-    await flush();
-  };
-  return { core, posts, logs, state: st, clock, tick, timers };
+  const tick = (ms) => h.advance(ms);
+  return { ...h, tick };
 }
 
 describe("worktree stall detection", () => {

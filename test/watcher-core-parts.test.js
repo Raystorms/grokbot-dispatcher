@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore, MAX_DELIVERY_ROUNDS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
+import { MAX_DELIVERY_ROUNDS, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
 import { threadFlags } from "../lib/watcher/core/wake-blocks.js";
+import { coreHarness, OK } from "./helpers/core-harness.js";
 
 // Paths where one part of the watcher core hands a decision to another (a final or stepped-in wake that is
 // recorded instead of sent, a user-message check that fails), seen through createWatcherCore only.
@@ -26,60 +27,42 @@ const shell = (o = {}) => ({
 
 /** A core on a fake clock with in-memory takeovers; `later` timers run on `tick`. */
 function setup({ state, bots = { CoreBot: ENTRY }, takeovers = {}, fetchProjection, dryRun = false, tracked = ["a"], fail = () => false } = {}) {
-  const clock = { now: Date.parse(at(MIN)) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
   const store = { threads: { ...takeovers } };
-  const st = state ?? { createdAt: T0, threads: {} };
   const settled = { threads: {} };
-  const core = createWatcherCore({
+  const h = coreHarness({
+    now: Date.parse(at(MIN)),
+    state,
+    createdAt: T0,
+    tracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    bots,
+    config: { userName: "Alex" },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    settled,
-    baseline: false,
-    persist: () => {},
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
-    readConfig: () => ({ bots, userName: "Alex" }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return fail() ? { ok: false, status: 503, attempts: 1, error: "HTTP 503" } : { ok: true, status: 200, attempts: 1 };
+    wakePolicy: "all",
+    flushTurns: 5,
+    post: async (_e, payload, self) => {
+      self.posts.push(payload);
+      return fail() ? { ok: false, status: 503, attempts: 1, error: "HTTP 503" } : OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    dryRun,
-    ...(fetchProjection
-      ? {
-          fetchProjection,
-          readSent: () => ({ messages: new Map(), requests: new Map() }),
-          readTakeovers: () => store,
-          updateTakeover: (threadId, fn) => {
-            const next = fn(store.threads[threadId] ?? null);
-            if (next) store.threads[threadId] = next;
-            else delete store.threads[threadId];
-          },
-        }
-      : {}),
+    extra: {
+      settled,
+      baseline: false,
+      dryRun,
+      ...(fetchProjection
+        ? {
+            fetchProjection,
+            readSent: () => ({ messages: new Map(), requests: new Map() }),
+            readTakeovers: () => store,
+            updateTakeover: (threadId, fn) => {
+              const next = fn(store.threads[threadId] ?? null);
+              if (next) store.threads[threadId] = next;
+              else delete store.threads[threadId];
+            },
+          }
+        : {}),
+    },
   });
-  const flush = async () => {
-    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-  };
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    for (;;) {
-      timers.sort((a, b) => a.due - b.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-  };
-  return { core, posts, logs, store, state: st, settled, flush, tick };
+  const tick = (ms) => h.advance(ms, { flushAfter: false });
+  return { ...h, store, settled, tick };
 }
 
 describe("watcher core parts: decisions handed between parts", () => {

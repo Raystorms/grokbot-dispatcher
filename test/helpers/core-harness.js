@@ -33,7 +33,7 @@ export const shellThread = (defaults) => (overrides = {}) => ({
 
 /**
  * A watcher core on a fake clock. `now`: the clock's start (ms); `state` (else a new one made at `createdAt`);
- * `tracked`: the live tracked records the core reads; `bots` and `config`: what `readConfig` returns (`config` may be
+ * `tracked`: the live tracked records the core reads (or a function returning them, read on every call); `bots` and `config`: what `readConfig` returns (`config` may be
  * a function, read on every call); `wakePolicy`: sets `wakeDefaults.wakePolicy`; `persist(state)`: what a state write
  * does; `post(entry, payload, harness)`: replaces the default POST (which records the payload and answers OK);
  * `logEntry(event, fields, harness)`: the record a log line leaves; `later: false`: no `later` dep at all;
@@ -66,7 +66,7 @@ export function coreHarness({
     ...(wakePolicy ? { wakeDefaults: { wakePolicy } } : {}),
     state: st,
     persist: () => persist(st),
-    readTracked: () => tracked,
+    readTracked: () => (typeof tracked === "function" ? tracked() : tracked),
     readConfig: () => ({ bots, ...(typeof config === "function" ? config() : config) }),
     post: async (entry, payload) => {
       if (post) return post(entry, payload, h);
