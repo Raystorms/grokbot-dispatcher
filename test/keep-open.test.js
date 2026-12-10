@@ -16,7 +16,7 @@ import { updateTakeover } from "../lib/state/takeover-store.js";
 import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { withStore } from "./helpers/plain-store.js";
 import { BOT_ID } from "./fixtures.js";
-import { coreHarness, flush, shellThread } from "./helpers/core-harness.js";
+import { coreHarness, shellThread } from "./helpers/core-harness.js";
 
 const run = (id, n) => `run:${id}:ordinal:${n}`;
 

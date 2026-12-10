@@ -12,7 +12,7 @@ import { answerThreadQuestion, respondToApproval } from "../lib/backend/t3/threa
 import { buildReadView } from "../lib/backend/t3/thread-read.js";
 import { reviewWithFor } from "../lib/usage/review.js";
 import { THREAD_ID } from "./fixtures.js";
-import { coreHarness, flush } from "./helpers/core-harness.js";
+import { coreHarness } from "./helpers/core-harness.js";
 
 const T0 = "2026-11-30T11:00:00.000Z";
 const at = (sec) => new Date(Date.parse(T0) + sec * 1000).toISOString();
