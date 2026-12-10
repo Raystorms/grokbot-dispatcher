@@ -1,6 +1,6 @@
 # Extending the dispatcher
 
-Where each kind of addition goes. The rule is the same for all of them: **a new command, wake kind, usage provider, delivery gate or launch stage is its own file plus a row in its registry**, never a new branch inside an existing function ([standards.md](standards.md#code-and-modules)). The module map is [Source layout](reference.md#source-layout); the rules code is reviewed against are in [standards.md](standards.md); coding agents also read [AGENTS.md](../AGENTS.md).
+Where each kind of addition goes. The rule for all of them is in [standards.md](standards.md#code-and-modules): **each is its own file plus a row in its registry**, never a new branch inside an existing function. The module map is [Source layout](reference.md#source-layout); the rules code is reviewed against are in [standards.md](standards.md); coding agents also read [AGENTS.md](../AGENTS.md).
 
 Not every registry is in the tree yet. A path or registry marked **(planned)** is not there today: its plan PR adds it, takes the mark off and fills in the row. Until then, put the code where the row's "today" column says. `test/structure.test.js` checks this page against the tree ([What the structure test checks](#what-the-structure-test-checks)), so a path named here without the mark has to exist, and a mark on something that now exists fails until it comes off.
 
