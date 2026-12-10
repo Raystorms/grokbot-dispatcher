@@ -585,13 +585,13 @@ describe("gatherWorktreeState (real git)", () => {
   it("asks which branches are merged once for all the worktrees, and checks an ancestor only for a branch not in that list", () => {
     const ctx = setupRepo();
     const paths = [1, 2, 3, 4].map((n) => path.join(ctx.root, `wt-${n}`));
-    git(ctx.repo, "worktree", "add", "-q", "-b", "bot/merged", paths[0], "origin/main");
-    git(ctx.repo, "worktree", "add", "-q", "-b", "bot/own-work", paths[1], "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "bot/merged", paths[0], "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "bot/own-work", paths[1], "origin/main");
     writeFileSync(path.join(paths[1], "own.txt"), "work\n");
-    git(paths[1], "add", ".");
-    git(paths[1], "commit", "-qm", "own work");
-    git(ctx.repo, "worktree", "add", "-q", "-b", "bot/also-merged", paths[2], "origin/main");
-    git(ctx.repo, "worktree", "add", "-q", "--detach", paths[3], "origin/main");
+    gitIn(paths[1], "add", ".");
+    gitIn(paths[1], "commit", "-qm", "own work");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "bot/also-merged", paths[2], "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "--detach", paths[3], "origin/main");
     const worktrees = [
       { path: paths[0], branch: "bot/merged" },
       { path: paths[1], branch: "bot/own-work" },
