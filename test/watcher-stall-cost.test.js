@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { WORKTREE_CHECK_CONCURRENCY } from "../lib/watcher/core/constants.js";
 import { readCwdTable } from "../lib/worktree/jobs/list-processes-posix.js";
 import { createWorktreeSignals, sharedCall, WORKTREE_SCAN_TTL_MS } from "../lib/worktree/signals.js";
+import { coreHarness, flush as flushTurns, OK, shellThread } from "./helpers/core-harness.js";
 
 const MIN = 60_000;
 const T_DONE = "2026-10-21T08:00:00.000Z";
@@ -11,23 +11,22 @@ const DONE_MS = Date.parse(T_DONE);
 const WT = (id) => `/Users/me/.t3/worktrees/${id}`;
 const ids = (n) => Array.from({ length: n }, (_, i) => `th_${i + 1}`);
 
-const flush = async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-};
+const flush = () => flushTurns(20);
 
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `T ${id}`,
-  status: "completed",
-  latestRunId: `run_${id}`,
-  activeRunId: null,
-  latestRunStartedAt: new Date(DONE_MS - 5 * MIN).toISOString(),
-  latestRunCompletedAt: T_DONE,
-  pendingRuntimeRequest: null,
-  worktreePath: WT(id),
-  ...o,
-});
+const shell = (id, o = {}) =>
+  shellThread({ id, title: `T ${id}`, latestRunId: `run_${id}`, latestRunStartedAt: new Date(DONE_MS - 5 * MIN).toISOString(), latestRunCompletedAt: T_DONE, worktreePath: WT(id) })(o);
+
+/** A core for a restarted watcher: it reads `tracked()` and has no timers, log or clock beyond a fixed `now`. */
+const quietCore = ({ state, tracked, extra }) =>
+  coreHarness({
+    now: DONE_MS + 60 * MIN,
+    state,
+    tracked,
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
+    wakePolicy: "all",
+    post: async () => OK(),
+    extra: { log: () => {}, later: () => {}, fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }), headCommit: async () => null, worktreeStallMs: 10 * MIN, ...extra },
+  }).core;
 
 /**
  * A watcher started long after its threads' turns ended (a restart): every completed thread is past the stall window.
@@ -35,27 +34,19 @@ const shell = (id, o = {}) => ({
  */
 function watcher({ threads, state, settled, signals = () => ({ dirty: false, processes: [] }) }) {
   const count = { checks: 0, running: 0, maxRunning: 0 };
-  const core = createWatcherCore({
-    wakeDefaults: { wakePolicy: "all" },
+  const core = quietCore({
     state,
-    settled,
-    persist: () => {},
-    readTracked: () => threads.map((t) => ({ bot: "CoreBot", threadId: t.id })),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async () => ({ ok: true, status: 200, attempts: 1 }),
-    log: () => {},
-    now: () => DONE_MS + 60 * MIN,
-    later: () => {},
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
-    headCommit: async () => null,
-    worktreeStallMs: 10 * MIN,
-    worktreeSignals: async (thread) => {
-      count.checks++;
-      count.running++;
-      count.maxRunning = Math.max(count.maxRunning, count.running);
-      await new Promise((r) => setImmediate(r));
-      count.running--;
-      return signals(thread);
+    tracked: () => threads.map((t) => ({ bot: "CoreBot", threadId: t.id })),
+    extra: {
+      settled,
+      worktreeSignals: async (thread) => {
+        count.checks++;
+        count.running++;
+        count.maxRunning = Math.max(count.maxRunning, count.running);
+        await new Promise((r) => setImmediate(r));
+        count.running--;
+        return signals(thread);
+      },
     },
   });
   core.applyHttpSnapshot({ threads });
@@ -108,25 +99,17 @@ describe("worktree stall checks after a restart", () => {
     // Every check waits until released.
     const running = new Set();
     let maxRunning = 0;
-    const core = createWatcherCore({
-      wakeDefaults: { wakePolicy: "all" },
+    const core = quietCore({
       state: { createdAt: "2026-10-21T07:00:00.000Z", threads: {} },
-      persist: () => {},
-      readTracked: () => all.map((t) => ({ bot: "CoreBot", threadId: t.id })),
-      readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-      post: async () => ({ ok: true, status: 200, attempts: 1 }),
-      log: () => {},
-      now: () => DONE_MS + 60 * MIN,
-      later: () => {},
-      fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
-      headCommit: async () => null,
-      worktreeStallMs: 10 * MIN,
-      worktreeSignals: async (thread) => {
-        running.add(thread.id);
-        maxRunning = Math.max(maxRunning, running.size);
-        await hold;
-        running.delete(thread.id);
-        return { dirty: false, processes: [] };
+      tracked: () => all.map((t) => ({ bot: "CoreBot", threadId: t.id })),
+      extra: {
+        worktreeSignals: async (thread) => {
+          running.add(thread.id);
+          maxRunning = Math.max(maxRunning, running.size);
+          await hold;
+          running.delete(thread.id);
+          return { dirty: false, processes: [] };
+        },
       },
     });
     core.applyHttpSnapshot({ threads: all });

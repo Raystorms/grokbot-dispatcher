@@ -3,7 +3,6 @@
 // sending wakes; `settle` takes the mark off, and so does `keep-open --off`.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { KEEP_OPEN_MAX_REOPENS, KEEP_OPEN_MAX_TRIES, KEEP_OPEN_RETRY_MS } from "../lib/watcher/core/constants.js";
 import { createKeepOpen } from "../lib/watcher/core/keep-open.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
@@ -17,27 +16,21 @@ import { updateTakeover } from "../lib/state/takeover-store.js";
 import { SNOOZE_INDEFINITE_UNTIL } from "../lib/thread-snooze.js";
 import { withStore } from "./helpers/plain-store.js";
 import { BOT_ID } from "./fixtures.js";
+import { coreHarness, shellThread } from "./helpers/core-harness.js";
 
 const run = (id, n) => `run:${id}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `T ${id}`,
-  status: "completed",
-  latestRunId: run(id, 1),
-  activeRunId: null,
-  latestRunRequestedAt: "2026-11-17T19:50:00.000Z",
-  latestRunStartedAt: "2026-11-17T19:50:00.000Z",
-  latestRunCompletedAt: "2026-11-17T19:55:00.000Z",
-  pendingRuntimeRequest: null,
-  pendingBackgroundTasks: [],
-  settledAt: null,
-  ...o,
-});
+const shell = (id, o = {}) =>
+  shellThread({
+    id,
+    title: `T ${id}`,
+    latestRunId: run(id, 1),
+    latestRunRequestedAt: "2026-11-17T19:50:00.000Z",
+    latestRunStartedAt: "2026-11-17T19:50:00.000Z",
+    latestRunCompletedAt: "2026-11-17T19:55:00.000Z",
+    pendingBackgroundTasks: [],
+    settledAt: null,
+  })(o);
 const running = (id, n, startedAt, o = {}) =>
   shell(id, { status: "running", latestRunId: run(id, n), activeRunId: run(id, n), latestRunStartedAt: startedAt, latestRunCompletedAt: null, ...o });
 const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestRunId: run(id, n), latestRunStartedAt: startedAt, latestRunCompletedAt: completedAt, ...o });
@@ -49,12 +42,7 @@ const completed = (id, n, startedAt, completedAt, o = {}) => shell(id, { latestR
  * the passes (and timers due).
  */
 function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }], reopen = true, takenOver = false, now = "2026-11-17T19:50:00.000Z", wake } = {}) {
-  const clock = { now: Date.parse(now) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
   const reopens = [];
-  const state = { createdAt: "2026-11-17T18:00:00.000Z", threads: {} };
   const settled = { threads: {} };
   /**
    * `reopenError`: the unsettle fails with it; `onReopen`: runs while the unsettle is on its way; `takeovers`: what
@@ -62,77 +50,56 @@ function setup({ tracked = [{ bot: "CoreBot", threadId: "th_a", keepOpen: true }
    * the threads settled again.
    */
   const env = { reopenError: null, onReopen: null, takeovers: {}, projection: null, settles: [], settleFailures: 0 };
-  const core = createWatcherCore({
-    pendingWork,
-    state,
-    baseline: false,
-    settled,
-    persistSettled: () => true,
-    persist: () => {},
-    readTracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake: { CoreBot: wake } } : {}) }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
-    },
-    log: (event, fields) => logs.push({ event, at: new Date(clock.now).toISOString(), ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
-    headCommit: async () => null,
-    // The user took the thread over (takeover.json), with takeover detection on.
-    ...(takenOver
-      ? {
-          fetchProjection: async () => (env.projection ? env.projection : { runs: [], visibleTurnItems: [] }),
-          readTakeovers: () => ({ threads: env.takeovers }),
-          readSent: () => ({ messages: new Map(), requests: new Map() }),
+  const h = coreHarness({
+    now: Date.parse(now),
+    createdAt: "2026-11-17T18:00:00.000Z",
+    tracked: () => tracked.map((t) => (settled.threads[t.threadId] ? { ...t, settled: true, settledAt: settled.threads[t.threadId].settledAt } : t)),
+    config: wake ? { wake: { CoreBot: wake } } : undefined,
+    logEntry: (event, fields, self) => ({ event, at: new Date(self.clock.now).toISOString(), ...fields }),
+    extra: {
+      pendingWork,
+      baseline: false,
+      settled,
+      persistSettled: () => true,
+      fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [] }),
+      headCommit: async () => null,
+      // The user took the thread over (takeover.json), with takeover detection on.
+      ...(takenOver
+        ? {
+            fetchProjection: async () => (env.projection ? env.projection : { runs: [], visibleTurnItems: [] }),
+            readTakeovers: () => ({ threads: env.takeovers }),
+            readSent: () => ({ messages: new Map(), requests: new Map() }),
+          }
+        : {}),
+      // The store's mark as it is now: the tracked list's.
+      isKeptOpen: (threadId) => tracked.find((t) => t.threadId === threadId)?.keepOpen === true,
+      settleThread: async (threadId) => {
+        env.settles.push(threadId);
+        if (env.settleFailures > 0) {
+          env.settleFailures -= 1;
+          throw new Error("T3 rejected thread.settle: busy");
         }
-      : {}),
-    // The store's mark as it is now: the tracked list's.
-    isKeptOpen: (threadId) => tracked.find((t) => t.threadId === threadId)?.keepOpen === true,
-    settleThread: async (threadId) => {
-      env.settles.push(threadId);
-      if (env.settleFailures > 0) {
-        env.settleFailures -= 1;
-        throw new Error("T3 rejected thread.settle: busy");
-      }
+      },
+      ...(reopen
+        ? {
+            reopenThread: async (threadId) => {
+              reopens.push({ threadId, at: new Date(h.clock.now).toISOString(), posted: h.posts.length });
+              env.onReopen?.();
+              if (env.reopenError) throw new Error(env.reopenError);
+              return { threadId };
+            },
+          }
+        : {}),
     },
-    ...(reopen
-      ? {
-          reopenThread: async (threadId) => {
-            reopens.push({ threadId, at: new Date(clock.now).toISOString(), posted: posts.length });
-            env.onReopen?.();
-            if (env.reopenError) throw new Error(env.reopenError);
-            return { threadId };
-          },
-        }
-      : {}),
   });
-  let seq = 1;
-  const show = async (iso, ...threads) => {
-    clock.now = Date.parse(iso);
-    if (threads.length) core.applyStreamValues(threads.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
+  const show = (iso, ...threads) => h.showAt(Date.parse(iso), ...threads);
   /** A watcher already running: its first look shows each thread idle after an earlier turn, then `threads`. */
   const start = async (...threads) => {
-    core.applyHttpSnapshot({
-      snapshotSequence: 1,
-      threads: threads.map((t) => shell(t.id, { latestRunId: run(t.id, 0), latestRunStartedAt: "2026-11-17T17:00:00.000Z", latestRunCompletedAt: "2026-11-17T17:10:00.000Z" })),
-    });
-    await core.evaluate();
-    await flush();
-    await show(new Date(clock.now).toISOString(), ...threads);
+    await h.snapshot(threads.map((t) => shell(t.id, { latestRunId: run(t.id, 0), latestRunStartedAt: "2026-11-17T17:00:00.000Z", latestRunCompletedAt: "2026-11-17T17:10:00.000Z" })));
+    await show(new Date(h.clock.now).toISOString(), ...threads);
   };
-  const events = (name) => logs.filter((l) => l.event === name);
-  return { core, posts, logs, reopens, settled, clock, env, show, start, events, tracked };
+  const events = (name) => h.logs.filter((l) => l.event === name);
+  return { ...h, reopens, settled, env, show, start, events, tracked };
 }
 
 const MERGED_AT = "2026-11-17T20:03:30.639Z";

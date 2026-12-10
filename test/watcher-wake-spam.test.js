@@ -3,11 +3,11 @@
 // and a thread that wakes its bot too often has the rest held and combined (lib/watcher/core/cap.js).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { wakeHints } from "../lib/wake/hints.js";
 import { staleReason } from "../lib/watcher/core/stale.js";
 import { THREAD_ID } from "./fixtures.js";
+import { coreHarness, flush, isoAt, shellThread } from "./helpers/core-harness.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,25 +22,9 @@ function restartState(state) {
 
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
 const T0 = "2026-10-23T09:00:00.000Z";
-const at = (sec) => new Date(Date.parse(T0) + sec * 1000).toISOString();
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
+const at = isoAt(T0, 1000);
 
-const shell = (o = {}) => ({
-  id: THREAD_ID,
-  projectId: "proj_1",
-  title: "T",
-  status: "completed",
-  latestRunId: run(1),
-  activeRunId: null,
-  latestRunRequestedAt: at(0),
-  latestRunStartedAt: at(0),
-  latestRunCompletedAt: at(60),
-  pendingRuntimeRequest: null,
-  pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = shellThread({ id: THREAD_ID, latestRunId: run(1), latestRunRequestedAt: at(0), latestRunStartedAt: at(0), latestRunCompletedAt: at(60), pendingBackgroundTasks: [] });
 const running = (n, startSec, o = {}) => shell({ status: "running", latestRunId: run(n), activeRunId: run(n), latestRunStartedAt: at(startSec), latestRunCompletedAt: null, ...o });
 const completed = (n, startSec, endSec, o = {}) => shell({ latestRunId: run(n), latestRunStartedAt: at(startSec), latestRunCompletedAt: at(endSec), ...o });
 const asking = (n, startSec, id, askedSec) => running(n, startSec, { status: "waiting", pendingRuntimeRequest: { id, kind: "command", createdAt: at(askedSec) } });
@@ -49,14 +33,8 @@ const asking = (n, startSec, id, askedSec) => running(n, startSec, { status: "wa
 const request = (id, askedSec, command, status = "pending") => ({ id, kind: "command", status, createdAt: at(askedSec), responseCapability: { type: "live", providerSessionId: "s" }, command });
 
 /** Core on a fake clock; `tracked` is live (a test sets the bot's stop or settle marks on it as the bot would). */
-function setup({ wake, state: saved, now, onPersist, worktreeSignals, runs } = {}) {
-  const clock = { now: Date.parse(now ?? T0) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
+function setup({ wake, state, now, onPersist, worktreeSignals, runs } = {}) {
   const env = { requests: [] };
-  const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
-  const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
   const projection = () => ({
     runs: env.runs ?? [],
     messages: [],
@@ -64,52 +42,33 @@ function setup({ wake, state: saved, now, onPersist, worktreeSignals, runs } = {
     turnItems: env.requests.map((r) => ({ type: "approval_request", requestId: r.id, requestKind: "command", detail: r.command, options: [{ decision: "accept" }, { decision: "decline" }] })),
     visibleTurnItems: [],
   });
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    now: Date.parse(now ?? T0),
     state,
-    persist: () => (onPersist?.(state), true),
-    persistCoalesceMs: 60_000,
-    readTracked: () => tracked,
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake: { CoreBot: wake } } : {}) }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+    tracked: [{ bot: "CoreBot", threadId: THREAD_ID }],
+    config: wake ? { wake: { CoreBot: wake } } : undefined,
+    persist: (st) => (onPersist?.(st), true),
+    extra: {
+      pendingWork,
+      persistCoalesceMs: 60_000,
+      fetchProjection: async () => projection(),
+      fetchResultProjection: async () => projection(),
+      readSent: () => ({ messages: new Map(), requests: new Map() }),
+      lastReadAt: () => null,
+      // A wake's usage read, held while `env.usageGate` is set: the delivery waits there.
+      usageForWake: () => env.usageGate ?? null,
+      readTakeovers: () => ({ threads: {} }),
+      updateTakeover: () => null,
+      ...(worktreeSignals ? { worktreeSignals, worktreeStallMs: 10 * 60_000, headCommit: async () => null } : {}),
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => projection(),
-    fetchResultProjection: async () => projection(),
-    readSent: () => ({ messages: new Map(), requests: new Map() }),
-    lastReadAt: () => null,
-    // A wake's usage read, held while `env.usageGate` is set: the delivery waits there.
-    usageForWake: () => env.usageGate ?? null,
-    readTakeovers: () => ({ threads: {} }),
-    updateTakeover: () => null,
-    ...(worktreeSignals ? { worktreeSignals, worktreeStallMs: 10 * 60_000, headCommit: async () => null } : {}),
   });
   if (runs) env.runs = runs;
-  let seq = 1;
   /** The shell as T3 shows it `sec` seconds after T0 (unchanged when left out), then a pass and any timers due. */
-  const show = async (sec, thread) => {
-    clock.now = Date.parse(at(sec));
-    if (thread) core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
-  const start = async (thread) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
-    await core.evaluate();
-  };
+  const show = (sec, thread) => h.showAt(Date.parse(at(sec)), ...(thread ? [thread] : []));
+  const start = (thread) => h.snapshot([thread], { flushAfter: false });
   /** The shell as T3 shows it now, applied without a pass of its own (a stream update evaluates what it needs). */
-  const glance = (thread) => core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
-  return { core, posts, logs, env, state, tracked, show, start, glance, timers };
+  const glance = (thread) => h.stream(thread);
+  return { ...h, env, show, start, glance };
 }
 
 describe("approval wakes pooled per thread", () => {

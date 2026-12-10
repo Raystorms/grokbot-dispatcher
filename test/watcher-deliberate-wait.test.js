@@ -5,31 +5,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { withHints } from "../lib/wake/hints.js";
 import { exhaustedResetMs, threadWaitUntilMs, WAIT_MAX_MS, workWaitUntilMs } from "../lib/watcher/core/waits.js";
+import { coreHarness, flush, shellThread } from "./helpers/core-harness.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
 const MIN = 60_000;
 const END_MS = Date.parse("2026-10-21T08:00:00.000Z");
 const at = (ms) => new Date(END_MS + ms).toISOString();
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
-const shell = (o = {}) => ({
-  id: "a",
-  projectId: "p",
-  title: "T a",
-  status: "completed",
-  latestRunId: "r1",
-  activeRunId: null,
-  latestRunStartedAt: at(-MIN),
-  latestRunCompletedAt: at(0),
-  pendingRuntimeRequest: null,
-  ...o,
-});
+const shell = shellThread({ id: "a", projectId: "p", title: "T a", latestRunId: "r1", latestRunStartedAt: at(-MIN), latestRunCompletedAt: at(0) });
 const running = (runId) => shell({ status: "running", latestRunId: runId, activeRunId: runId, latestRunStartedAt: at(-MIN), latestRunCompletedAt: null });
 
 const projection = (runId = "r1", text = "Waiting for the reset.") => ({
@@ -39,59 +25,30 @@ const projection = (runId = "r1", text = "Waiting for the reset.") => ({
 });
 
 function setup({ state, usage, extra = {} } = {}) {
-  const clock = { now: END_MS };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const st = state ?? { createdAt: T0, threads: {} };
   const env = { projection: projection(), usage };
-  const core = createWatcherCore({
-    pendingWork,
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    baseline: false,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: ENTRY } }),
-    post: async (_entry, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+  const h = coreHarness({
+    now: END_MS,
+    state,
+    createdAt: T0,
+    bots: { CoreBot: ENTRY },
+    wakePolicy: "all",
+    extra: {
+      pendingWork,
+      baseline: false,
+      fetchResultProjection: async () => env.projection,
+      ...(usage ? { usageForWake: async () => env.usage } : {}),
+      ...extra,
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => env.projection,
-    ...(usage ? { usageForWake: async () => env.usage } : {}),
-    ...extra,
   });
-  let seq = 1;
   const show = async (thread) => {
-    core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
-    await core.evaluate();
-    await flush();
+    h.stream(thread);
+    await h.core.evaluate();
+    await h.flush();
   };
   /** Move the clock on, running the timers that fall due on the way, then a pass. */
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    for (;;) {
-      timers.sort((a, b) => a.due - b.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-    await core.evaluate();
-    await flush();
-  };
-  const start = async (thread) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
-    await core.evaluate();
-    await flush();
-  };
-  return { core, posts, logs, state: st, env, clock, tick, show, start };
+  const tick = (ms) => h.advance(ms, { evaluate: true });
+  const start = (thread) => h.snapshot([thread]);
+  return { ...h, env, tick, show, start };
 }
 
 describe("deliberate waits: when a wait's description says it ends (waits.js workWaitUntilMs)", () => {

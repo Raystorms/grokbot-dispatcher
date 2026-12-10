@@ -8,7 +8,6 @@ import {
   at,
   RUN,
   WT,
-  flush,
   proc,
   processTable,
   shell,
@@ -16,6 +15,7 @@ import {
   RUNNING_ROOTS,
   withoutJobs,
 } from "./job-hold-helpers.js";
+import { flush } from "./helpers/core-harness.js";
 
 describe("background jobs: the completed wake waits for them", () => {
   it("holds the wake while they run and sends it with what ran and how it ended once they exit", async () => {

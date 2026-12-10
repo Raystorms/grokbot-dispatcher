@@ -2,86 +2,52 @@
 // and a run end the thread moved past before the POST is dropped. Real ends, questions and approvals still wake.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { deriveNotifyState, isUnstartedEnd } from "../lib/wake/derive.js";
 import { messageAfter, planNotifications } from "../lib/watcher/core/planning.js";
 import { isBusy } from "../lib/wake/run-status.js";
 import { THREAD_ID } from "./fixtures.js";
+import { coreHarness, flush, shellThread, SUBAGENT } from "./helpers/core-harness.js";
 
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
 
-const shell = (o = {}) => ({
+const shell = shellThread({
   id: THREAD_ID,
-  projectId: "proj_1",
-  title: "T",
-  status: "completed",
   latestRunId: run(1),
-  activeRunId: null,
   latestRunRequestedAt: "2026-10-23T08:59:00.000Z",
   latestRunStartedAt: "2026-10-23T09:00:00.000Z",
   latestRunCompletedAt: "2026-10-23T09:01:00.000Z",
-  pendingRuntimeRequest: null,
   pendingBackgroundTasks: [],
-  ...o,
 });
 
 /** Core with fakes on a fake clock. `env.runs` is the projection's run list; `env.resultGate` holds the result read. */
 function setup({ now = "2026-10-23T09:00:00.000Z", wakePolicy = "all" } = {}) {
-  const clock = { now: Date.parse(now) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
   const env = { runs: [], resultGate: null, fetchFails: 0 };
-  const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
-  const core = createWatcherCore({
-    // `all` by default here: every end at once, every unread wake re-sent (as before wake policies).
-    wakeDefaults: { wakePolicy },
-    state,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: THREAD_ID }],
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+  // `all` by default here: every end at once, every unread wake re-sent (as before wake policies).
+  const h = coreHarness({
+    now: Date.parse(now),
+    wakePolicy,
+    tracked: [{ bot: "CoreBot", threadId: THREAD_ID }],
+    extra: {
+      fetchProjection: async () => {
+        if (env.fetchFails > 0) {
+          env.fetchFails--;
+          throw new Error("ws down");
+        }
+        return { runs: env.runs, messages: [] };
+      },
+      fetchResultProjection: async () => {
+        if (env.resultGate) await env.resultGate;
+        return { runs: env.runs, visibleTurnItems: [] };
+      },
+      readSent: () => ({ messages: new Map(), requests: new Map() }),
+      readTakeovers: () => ({ threads: {} }),
+      updateTakeover: () => null,
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => {
-      if (env.fetchFails > 0) {
-        env.fetchFails--;
-        throw new Error("ws down");
-      }
-      return { runs: env.runs, messages: [] };
-    },
-    fetchResultProjection: async () => {
-      if (env.resultGate) await env.resultGate;
-      return { runs: env.runs, visibleTurnItems: [] };
-    },
-    readSent: () => ({ messages: new Map(), requests: new Map() }),
-    readTakeovers: () => ({ threads: {} }),
-    updateTakeover: () => null,
   });
-  let seq = 1;
-  const nextSeq = () => ++seq;
   /** The shell as T3 shows it at `iso`, then a pass (and any timers due). */
-  const show = async (iso, thread) => {
-    clock.now = Date.parse(iso);
-    core.applyStreamValues([{ kind: "thread.updated", sequence: nextSeq(), thread }]);
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
-  return { core, posts, logs, env, state, clock, show, nextSeq };
+  const show = (iso, thread) => h.showAt(Date.parse(iso), thread);
+  return { ...h, env, show };
 }
 
 describe("busy thread: the planner", () => {

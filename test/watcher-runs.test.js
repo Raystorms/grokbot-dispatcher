@@ -2,71 +2,60 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import {
-  createWatcherCore,
   MAX_RESENDS,
   RESEND_EVERY_MS,
   RESEND_FIRST_MS,
 } from "../lib/watcher/core/index.js";
+import { coreHarness, flush, OK, shellThread } from "./helpers/core-harness.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
 const at = (ms) => new Date(Date.parse("2026-10-21T08:00:00.000Z") + ms).toISOString();
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
-function shell(overrides = {}) {
-  return { id: "a", projectId: "p", title: "T a", status: "completed", latestRunId: "r6", activeRunId: null, latestRunCompletedAt: at(0), pendingRuntimeRequest: null, ...overrides };
-}
+const shell = shellThread({ id: "a", projectId: "p", title: "T a", latestRunId: "r6", latestRunCompletedAt: at(0) });
 
 /**
  * Core with fakes. `clock.now` drives time; `later` timers run on `tick`. `sent` is what
  * readSent returns; `readAt` is the bot's last `read`; `runs` is the projection's run list.
  */
 function setup({ dryRun = false, takeovers = {} } = {}) {
-  const clock = { now: Date.parse(at(0)) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
   const env = { sent: {}, readAt: null, runs: [], fetchFails: 0 };
-  const state = { createdAt: T0, threads: {} };
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    now: Date.parse(at(0)),
+    createdAt: T0,
+    bots: dryRun ? {} : { CoreBot: ENTRY },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state,
-    baseline: false,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
-    post: async (_entry, payload) => {
-      posts.push(payload);
+    wakePolicy: "all",
+    post: async (_entry, payload, self) => {
+      self.posts.push(payload);
       if (env.gate) await env.gate;
-      return { ok: true, status: 200, attempts: 1 };
+      return OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    dryRun,
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => {
-      if (env.projGate) await env.projGate;
-      if (env.fetchFails > 0) {
-        env.fetchFails--;
-        throw new Error("ws down");
-      }
-      return { runs: env.runs, messages: [] };
+    extra: {
+      pendingWork,
+      baseline: false,
+      dryRun,
+      fetchProjection: async () => {
+        if (env.projGate) await env.projGate;
+        if (env.fetchFails > 0) {
+          env.fetchFails--;
+          throw new Error("ws down");
+        }
+        return { runs: env.runs, messages: [] };
+      },
+      readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map(), ...env.sent }),
+      lastReadAt: () => env.readAt,
+      readTakeovers: () => ({ threads: takeovers }),
+      updateTakeover: () => null,
     },
-    readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map(), ...env.sent }),
-    lastReadAt: () => env.readAt,
-    readTakeovers: () => ({ threads: takeovers }),
-    updateTakeover: () => null,
   });
+  // Unlike `h.advance`, a timer not yet due is dropped here, as this file's tests have always had it.
   const tick = async (ms = 0) => {
-    clock.now += ms;
-    for (const t of timers.splice(0).filter((x) => x.due <= clock.now)) t.fn();
-    await flush();
+    h.clock.now += ms;
+    for (const t of h.timers.splice(0).filter((x) => x.due <= h.clock.now)) t.fn();
+    await h.flush();
   };
-  return { core, posts, logs, state, env, clock, tick, timers };
+  return { ...h, env, tick };
 }
 
 describe("watcher: run ends hidden behind a queued follow-up", () => {

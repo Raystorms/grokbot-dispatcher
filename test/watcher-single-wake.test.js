@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { planNotifications } from "../lib/watcher/core/planning.js";
 import { wakeId } from "../lib/wake/payload.js";
+import { coreHarness } from "./helpers/core-harness.js";
 
 // At most one wake per (thread, run, status) per watcher run; only a re-send or a final wake repeats one.
 // Also: a restart right after a wake went out sends nothing more for that turn, and a wake skipped on
@@ -28,61 +29,36 @@ const shell = (o = {}) => ({
 
 /** A core on a fake clock; `later` timers run on `tick`. */
 function setup({ state, nowMs = Date.parse(at(MIN)), previousSeenAt, fetchProjection, lastReadAt } = {}) {
-  const clock = { now: nowMs };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const st = state ?? { createdAt: T0, threads: {} };
   const store = { threads: {} };
-  const core = createWatcherCore({
+  const h = coreHarness({
+    now: nowMs,
+    state,
+    createdAt: T0,
+    bots: { CoreBot: ENTRY },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    baseline: false,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: ENTRY } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+    wakePolicy: "all",
+    flushTurns: 5,
+    extra: {
+      baseline: false,
+      stallMs: 20 * MIN,
+      ...(previousSeenAt !== undefined ? { previousSeenAt } : {}),
+      ...(lastReadAt ? { lastReadAt } : {}),
+      ...(fetchProjection
+        ? {
+            fetchProjection,
+            readSent: () => ({ messages: new Map(), requests: new Map() }),
+            readTakeovers: () => store,
+            updateTakeover: () => {},
+          }
+        : {}),
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    stallMs: 20 * MIN,
-    ...(previousSeenAt !== undefined ? { previousSeenAt } : {}),
-    ...(lastReadAt ? { lastReadAt } : {}),
-    ...(fetchProjection
-      ? {
-          fetchProjection,
-          readSent: () => ({ messages: new Map(), requests: new Map() }),
-          readTakeovers: () => store,
-          updateTakeover: () => {},
-        }
-      : {}),
   });
-  const flush = async () => {
-    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-  };
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    for (;;) {
-      timers.sort((a, b) => a.due - b.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-    await flush();
-  };
+  const tick = (ms) => h.advance(ms);
   const run = async () => {
-    await core.evaluate();
-    await flush();
+    await h.core.evaluate();
+    await h.flush();
   };
-  return { core, posts, logs, clock, state: st, flush, tick, run };
+  return { ...h, tick, run };
 }
 
 describe("single wake: planNotifications", () => {

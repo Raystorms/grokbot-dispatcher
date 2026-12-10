@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore, RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_EVERY_MS, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 import { toWake } from "../lib/wake/format.js";
 import { nextHint, READ_REASONS, wakeHints, withHints } from "../lib/wake/hints.js";
@@ -14,6 +14,7 @@ import { applyHookEvent, sessionProjection } from "../lib/sessions/session-feed.
 import { claimHookEvents, HOOK_EVENT_MAX_BYTES, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
+import { coreHarness, flush as flushTurns } from "./helpers/core-harness.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
 const T1 = "2026-10-21T08:00:00.000Z";
@@ -22,9 +23,7 @@ const at = (ms) => new Date(Date.parse(T1) + ms).toISOString();
 const R = (n) => `run:thread:a:ordinal:${n}`;
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
 const ACT = { wakePolicy: "act", settleSeconds: 0 };
-const flush = async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-};
+const flush = () => flushTurns(20);
 
 /** What a payload looks like once it goes out (lib/wake/format.js adds the hints). */
 const sent = (payload) => toWake(payload).payload;
@@ -45,32 +44,26 @@ const done = (runId, endMs, extra = {}) => ({
 
 /** A watcher core on a fake clock, one tracked thread; `extra` adds or replaces deps. */
 function setup({ wake = ACT, projection = () => ({}), extra = {} } = {}) {
-  const clock = { now: Date.parse(T1) + MIN };
-  const posts = [];
-  const logs = [];
-  const state = { createdAt: T0, threads: {} };
-  const core = createWatcherCore({
-    state,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: ENTRY }, wake: { CoreBot: wake } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+  const h = coreHarness({
+    now: Date.parse(T1) + MIN,
+    createdAt: T0,
+    bots: { CoreBot: ENTRY },
+    config: { wake: { CoreBot: wake } },
+    flushTurns: 20,
+    extra: {
+      later: () => {},
+      fetchResultProjection: async () => projection(),
+      lastReadAt: () => null,
+      ...extra,
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: () => {},
-    fetchResultProjection: async () => projection(),
-    lastReadAt: () => null,
-    ...extra,
   });
+  // The first look carries no snapshot sequence here.
   const show = async (thread) => {
-    core.applyHttpSnapshot({ threads: [thread] });
-    await core.evaluate();
-    await flush();
+    h.core.applyHttpSnapshot({ threads: [thread] });
+    await h.core.evaluate();
+    await h.flush();
   };
-  return { core, posts, logs, state, clock, show };
+  return { core: h.core, posts: h.posts, logs: h.logs, state: h.state, clock: h.clock, show };
 }
 
 describe("wake hints: readNeeded and next", () => {
