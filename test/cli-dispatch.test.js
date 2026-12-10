@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { commandHelp } from "../lib/cli/help.js";
+import { commandHelp, commandHelpFor } from "../lib/cli/help.js";
+import { ownCommandHelp } from "../lib/cli/help-entry.js";
 import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { NOT_IN_BATCH } from "../lib/cli/commands/batch.js";
 import { captureFailures } from "../lib/cli/output.js";
@@ -225,6 +226,24 @@ describe("CLI dispatch", () => {
     const unknown = await cli(["help", "bogus"]);
     assert.equal(unknown.code, 1);
     assert.match(unknown.json.error, /No help for "bogus"/);
+  });
+
+  it("help <command> loads only that command's module, and reads the same as its part of the whole help", async () => {
+    for (const name of Object.keys(COMMAND_MODULES)) {
+      const loaded = [];
+      const modules = Object.fromEntries(Object.entries(COMMAND_MODULES).map(([n, load]) => [n, () => (loaded.push(n), load())]));
+      assert.equal(await ownCommandHelp(name, modules), commandHelpFor(name), name);
+      assert.deepEqual(loaded, [name]);
+    }
+    // Not a command, or a module that can't answer: null, and the whole help is read instead (bin/).
+    assert.equal(await ownCommandHelp("bogus"), null);
+    assert.equal(await ownCommandHelp("constructor"), null);
+    assert.equal(await ownCommandHelp("send", { send: () => Promise.reject(new Error("boom")) }), null);
+    assert.equal(await ownCommandHelp("send", { send: async () => ({ run() {} }) }), null);
+    // The CLI's own path: `help <command>` loads help-entry.js, not help.js (which loads every command).
+    const bin = readFileSync(BIN, "utf8");
+    assert.ok(loadsIn(bin, "bin/grokbot-dispatcher.mjs", { dynamic: false }).includes("lib/cli/help-entry.js"));
+    assert.deepEqual(loadsIn(readFileSync(path.join(path.dirname(BIN), "..", "lib/cli/help-entry.js"), "utf8"), "lib/cli/help-entry.js"), ["lib/cli/commands/index.js"]);
   });
 
   it("no arguments prints the help", async () => {
