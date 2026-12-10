@@ -5,7 +5,7 @@
 // Codex 0.165.0's; the data folder is a decoy home. No real Codex home or daemon is touched.
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { codexBackend } from "../lib/backend/codex/backend.js";
@@ -22,45 +22,16 @@ import { storeSummary, upsertThread } from "../lib/state/thread-store.js";
 import { CODEX_SETTLED_ARCHIVE_MIGRATION, ensureThreadStore, queueSettledCodexArchives } from "../lib/state/thread-store-migrate.js";
 import { migrateBackupDir, sessionRegistryPath } from "../lib/paths.js";
 import { withHome } from "./cli-env.js";
+import { tick, until, withCodexHome } from "./codex-fixtures.js";
 import { BOT_ID, codexUuid } from "./fixtures.js";
 import { archiveAwareHandlers, startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { fakeTimers } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { removeAtEnd, tempHome } from "./helpers/temp.js";
 
 guardChildProcesses();
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
-async function until(cond, what, step = tick) {
-  for (let i = 0; i < 400 && !(await cond()); i++) await step();
-  assert.ok(await cond(), what);
-}
-
-const homes = [];
-after(() => {
-  for (const home of homes) rmSync(home, { recursive: true, force: true });
-});
-function newHome() {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-codex-settle-"));
-  homes.push(home);
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-}
-
-/** CODEX_HOME at the fake daemon, and no real `codex` to start (a test never reaches the user's daemon). */
-async function withCodexHome(daemon, fn) {
-  const saved = { home: process.env.CODEX_HOME, bin: process.env.GROKBOT_DISPATCHER_CODEX_BIN };
-  process.env.CODEX_HOME = daemon.home;
-  process.env.GROKBOT_DISPATCHER_CODEX_BIN = path.join(daemon.home, "no-codex-here");
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of [["CODEX_HOME", saved.home], ["GROKBOT_DISPATCHER_CODEX_BIN", saved.bin]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
+const newHome = () => tempHome("gd-codex-settle-");
 const unreachable = async () => {
   throw Object.assign(new Error("Can't reach the Codex app-server daemon: the Codex app-server daemon is not running"), { code: "codex-unreachable" });
 };
@@ -353,7 +324,7 @@ describe("settling a Codex session archives it in the ChatGPT app", () => {
           return { thread: { id: codexUuid(19) } };
         };
         const worktree = mkdtempSync(path.join(tmpdir(), "gd-codex-wt-"));
-        homes.push(worktree);
+        removeAtEnd(worktree);
         const spec = { title: "new work", modelSelection: { model: "gpt-test" }, workspace: { type: "worktree", path: worktree, branch: "corebot/x" }, prompt: "start" };
         await race(19, "turn/start", () => launchThread({ bot: BOT_ID }, spec));
       }),

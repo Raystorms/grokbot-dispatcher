@@ -3,7 +3,6 @@
 // watcher lane that posts to a local webhook; the "CLI" reports through hook event files, as a real one's hooks do.
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CAPABILITIES, openWorker, registerBackend } from "../lib/backend/index.js";
@@ -23,6 +22,7 @@ import { cliEnv, runCliSync, withHome } from "./cli-env.js";
 import { tempHome } from "./helpers/temp.js";
 import { fakeTimers } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { webhook } from "./helpers/webhook.js";
 import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
@@ -88,25 +88,6 @@ const cli = {
   turnEnded: (message, at) => writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, message, at }),
   sessionEnded: (at) => writeHookEvent({ backend: BACKEND, event: "session-ended", sessionId: SESSION, at }),
 };
-
-async function webhook() {
-  const posts = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      // A delivery cut short (the machine slow, the test over) is no wake.
-      try {
-        posts.push(JSON.parse(body));
-      } catch {
-        res.statusCode = 400;
-      }
-      res.end("{}");
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { posts, server, url: `http://127.0.0.1:${server.address().port}/wake` };
-}
 
 /** A bot that launched one CLI session (thread log, sent log with its launch prompt, registry), wakes to `url`. */
 function launchSession(url) {

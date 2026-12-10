@@ -6,7 +6,7 @@ import path from "node:path";
 import { BOT_ID, OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { cliEnv, runCliSync, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { fakeGh, gitIn, makeRepos, prFields, quick } from "./repo-helpers.js";
+import { fakeGh, gitIn, makeRepos, prFields, quick, refusal } from "./repo-helpers.js";
 import { resolveMergeMethod } from "../lib/repo/merge-method.js";
 import { runMerge } from "../lib/repo/merge.js";
 import { setMergeMethod } from "../lib/state/settings.js";
@@ -18,14 +18,6 @@ import { ARCHIVED_NOTE, getThread, setKeepOpen, settleThreads, upsertThread } fr
 guardChildProcesses();
 
 const BOT = "CoreBot";
-const refusal = async (fn) => {
-  try {
-    await fn();
-  } catch (e) {
-    return e;
-  }
-  assert.fail("expected a refusal");
-};
 
 /** A backend worker for one thread: its summary, and the settles it was asked for. */
 function fakeThreads(summaries) {

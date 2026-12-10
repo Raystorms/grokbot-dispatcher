@@ -8,7 +8,7 @@ import path from "node:path";
 import { OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { gitIn, makeRepos } from "./repo-helpers.js";
+import { gitIn, makeRepos, refusal } from "./repo-helpers.js";
 import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO, UPDATED_HEAD } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { BLOCKED_GRACE_MS } from "../lib/repo/merge-advance.js";
@@ -21,14 +21,6 @@ guardChildProcesses();
 
 const BOT = "CoreBot";
 const MIN = 60_000;
-const refusal = async (fn) => {
-  try {
-    await fn();
-  } catch (e) {
-    return e;
-  }
-  assert.fail("expected a refusal");
-};
 
 /** A test world: a home with the thread store, the fake CI, a clock, and a watcher whose wakes are collected. */
 function world({ ci = {}, home, lanes, bot = { url: "https://example.com/hook" } } = {}) {

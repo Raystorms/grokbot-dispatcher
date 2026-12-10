@@ -4,7 +4,6 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import path from "node:path";
@@ -12,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { BOT_ID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { cliEnv, runCli, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { webhook } from "./helpers/webhook.js";
 import { openWorker } from "../lib/backend/index.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
@@ -40,25 +40,6 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 
 /** The recorded hook inputs, as this test's session's. */
 const hookInputs = () => JSON.parse(readFileSync(path.join(FIX, "hook-inputs.json"), "utf8").replaceAll("session-0001", CLAUDE_SESSION_UUID));
-
-async function webhook() {
-  const posts = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      // A delivery cut short (the machine slow, the test over) is no wake.
-      try {
-        posts.push(JSON.parse(body));
-      } catch {
-        res.statusCode = 400;
-      }
-      res.end("{}");
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { posts, server, url: `http://127.0.0.1:${server.address().port}/wake` };
-}
 
 function openLane() {
   const worker = openWorker({ backend: claudeBackend });

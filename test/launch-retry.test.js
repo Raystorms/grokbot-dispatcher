@@ -1,7 +1,7 @@
 // Over 400 lines: every launch and worktree failure path that must leave a retry, against one fake T3 and real temporary repos.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -23,6 +23,7 @@ import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { cliEnv, runCli, withHome } from "./cli-env.js";
 import { BOT_ID, BOT_TAG } from "./fixtures.js";
 import { botThreads, upsertThread } from "../lib/state/thread-store.js";
+import { gitIn } from "./repo-helpers.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
@@ -468,10 +469,6 @@ describe("what holds a worktree", () => {
   });
 });
 
-function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-}
-
 /** The CLI with no timeout (these runs wait on a real git and a stand-in T3). */
 const cli = (args, env) => runCli(args, { env, timeoutMs: 0 });
 
@@ -481,14 +478,14 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
     const root = real(mkdtempSync(path.join(tmpdir(), "gd-launch-")));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
-    git(root, "init", "--bare", "-q", "-b", "main", origin);
-    git(root, "clone", "-q", origin, repo);
-    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+    gitIn(root, "init", "--bare", "-q", "-b", "main", origin);
+    gitIn(root, "clone", "-q", origin, repo);
+    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) gitIn(repo, "config", k, v);
     writeFileSync(path.join(repo, "Big.fbx"), "binary\n");
-    git(repo, "add", ".");
-    git(repo, "commit", "-qm", "init");
-    git(repo, "push", "-q", "origin", "main");
-    git(repo, "remote", "set-head", "origin", "main");
+    gitIn(repo, "add", ".");
+    gitIn(repo, "commit", "-qm", "init");
+    gitIn(repo, "push", "-q", "origin", "main");
+    gitIn(repo, "remote", "set-head", "origin", "main");
 
     // Fake T3: the shell works, the websocket ticket fails, so the launch fails after the worktree.
     let threads = [];
@@ -528,7 +525,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(first.json.retry, `--worktree --worktree-path ${wtPath} --branch feature/x`);
       assert.match(first.json.error, /ticket unavailable/);
       assert.match(first.json.error, /retry with: --worktree --worktree-path/);
-      assert.equal(git(wtPath, "branch", "--show-current"), "feature/x");
+      assert.equal(gitIn(wtPath, "branch", "--show-current"), "feature/x");
 
       // A fresh checkout of the repo with LFS binaries shows tracked binaries as modified; that must not block reuse.
       writeFileSync(path.join(wtPath, "Big.fbx"), "binary changed by checkout\n");
@@ -540,7 +537,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(retry.json.branch, "feature/x");
       // Nothing was cleaned or reset.
       assert.equal(readFileSync(path.join(wtPath, "Big.fbx"), "utf8"), "binary changed by checkout\n");
-      assert.equal(git(repo, "worktree", "list").split("\n").length, 2);
+      assert.equal(gitIn(repo, "worktree", "list").split("\n").length, 2);
 
       // A settled thread on the worktree has let it go: the same command still resumes it.
       threads = [{ id: "th_1", worktreePath: wtPath, status: "idle", settledAt: "2026-10-01T00:00:00Z" }];
@@ -556,7 +553,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.match(held.json.hint, /--branch/);
       assert.equal(real(held.json.worktreePath), real(wtPath));
       assert.equal(held.json.retry, undefined);
-      assert.equal(git(wtPath, "branch", "--show-current"), "feature/x");
+      assert.equal(gitIn(wtPath, "branch", "--show-current"), "feature/x");
       assert.ok(seen.includes("POST /api/auth/websocket-ticket"));
 
       // A --base that names nothing is refused with its code and hint before any worktree is touched.
@@ -565,7 +562,7 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(badBase.json.code, "bad-base");
       assert.match(badBase.json.hint, /origin\/<branch>/);
       assert.equal(badBase.json.worktreePath, undefined);
-      assert.equal(git(repo, "worktree", "list").split("\n").length, 2);
+      assert.equal(gitIn(repo, "worktree", "list").split("\n").length, 2);
 
       // --worktree-path must have --branch checked out; refused before T3 is asked anything.
       const head = args.slice(0, args.indexOf("--worktree"));
@@ -600,14 +597,14 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
     const root = mkdtempSync(path.join(tmpdir(), "gd-claimfail-"));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
-    git(root, "init", "--bare", "-q", "-b", "main", origin);
-    git(root, "clone", "-q", origin, repo);
-    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+    gitIn(root, "init", "--bare", "-q", "-b", "main", origin);
+    gitIn(root, "clone", "-q", origin, repo);
+    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) gitIn(repo, "config", k, v);
     writeFileSync(path.join(repo, "a.txt"), "a\n");
-    git(repo, "add", ".");
-    git(repo, "commit", "-qm", "init");
-    git(repo, "push", "-q", "origin", "main");
-    git(repo, "remote", "set-head", "origin", "main");
+    gitIn(repo, "add", ".");
+    gitIn(repo, "commit", "-qm", "init");
+    gitIn(repo, "push", "-q", "origin", "main");
+    gitIn(repo, "remote", "set-head", "origin", "main");
     const home = path.join(root, "home");
     mkdirSync(home);
     await withHome(home, async () => {
@@ -624,7 +621,7 @@ describe("worktree preparation whose bookkeeping fails after git", () => {
       assert.equal(real(err.preparedWorktree.worktreePath), real(wt));
       assert.equal(err.preparedWorktree.branch, "feature/x");
       assert.match(err.preparedWorktree.retry, /^--worktree --worktree-path .+ --branch feature\/x$/);
-      assert.equal(git(wt, "branch", "--show-current"), "feature/x");
+      assert.equal(gitIn(wt, "branch", "--show-current"), "feature/x");
     });
   });
 });
@@ -634,14 +631,14 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
     const root = mkdtempSync(path.join(tmpdir(), "gd-lost-"));
     const origin = path.join(root, "origin.git");
     const repo = path.join(root, "game");
-    git(root, "init", "--bare", "-q", "-b", "main", origin);
-    git(root, "clone", "-q", origin, repo);
-    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+    gitIn(root, "init", "--bare", "-q", "-b", "main", origin);
+    gitIn(root, "clone", "-q", origin, repo);
+    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) gitIn(repo, "config", k, v);
     writeFileSync(path.join(repo, "a.txt"), "a\n");
-    git(repo, "add", ".");
-    git(repo, "commit", "-qm", "init");
-    git(repo, "push", "-q", "origin", "main");
-    git(repo, "remote", "set-head", "origin", "main");
+    gitIn(repo, "add", ".");
+    gitIn(repo, "commit", "-qm", "init");
+    gitIn(repo, "push", "-q", "origin", "main");
+    gitIn(repo, "remote", "set-head", "origin", "main");
     const wt = path.join(root, `game-wt-${BOT_TAG}-1`);
 
     // Fake T3: the launch request "creates" a thread on the worktree, then the socket drops.
@@ -694,7 +691,7 @@ describe("launch whose answer is lost after T3 created the thread (fake T3)", ()
       assert.equal(out.json.recoveredFromLostReply, true);
       assert.match(out.json.warnings.join(" "), /answer was lost .* created thread created/);
       // What was done to the branch: a new one at origin/main.
-      const main = git(repo, "rev-parse", "origin/main");
+      const main = gitIn(repo, "rev-parse", "origin/main");
       assert.deepEqual(out.json.checkout, { branch: "feature/x", base: "origin/main", baseSha: main, headSha: main, fastForwarded: false });
       const records = botThreads(BOT_ID, { dir: path.join(home, ".grokbot-dispatcher") });
       assert.ok(records.some((r) => r.threadId === "created" && real(r.worktreePath) === real(wt)));

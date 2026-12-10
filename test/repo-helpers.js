@@ -1,6 +1,7 @@
 // Real git repositories in a temp folder for the gate, sync and merge tests: a bare `origin.git`, its clone `app`
 // (main checkout, on main) and a bot worktree `app-wt-CoreBot-1` on `feature`, plus a fake `gh` that answers as
 // GitHub would for one pull request.
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,6 +98,16 @@ export const prFields = (head, o = {}) => ({
   mergedAt: null,
   ...o,
 });
+
+/** What `fn` rejects with (the test fails when it does not reject). */
+export const refusal = async (fn) => {
+  try {
+    await fn();
+  } catch (e) {
+    return e;
+  }
+  assert.fail("expected a refusal");
+};
 
 /** Deps that make a gate quick and blind to the machine's own processes. */
 export const quick = { sleep: async () => {}, settleMs: 0, scan: async () => [] };

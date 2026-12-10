@@ -10,26 +10,23 @@ import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { executeWorktreePlan, listMergedBranches } from "../lib/worktree/git-runner.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { withHome } from "./cli-env.js";
+import { gitIn } from "./repo-helpers.js";
 
 const BOT = "CoreBot";
-
-function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-}
 
 /** origin (bare) and a clone `game` with one commit on main; HOME is a fresh dir under the same root. */
 function setupRepo() {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-wtbranch-")));
   const origin = path.join(root, "origin.git");
   const repo = path.join(root, "game");
-  git(root, "init", "--bare", "-q", "-b", "main", origin);
-  git(root, "clone", "-q", origin, repo);
-  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+  gitIn(root, "init", "--bare", "-q", "-b", "main", origin);
+  gitIn(root, "clone", "-q", origin, repo);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) gitIn(repo, "config", k, v);
   writeFileSync(path.join(repo, "a.txt"), "a\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-qm", "init");
-  git(repo, "push", "-q", "origin", "main");
-  git(repo, "remote", "set-head", "origin", "main");
+  gitIn(repo, "add", ".");
+  gitIn(repo, "commit", "-qm", "init");
+  gitIn(repo, "push", "-q", "origin", "main");
+  gitIn(repo, "remote", "set-head", "origin", "main");
   const home = path.join(root, "home");
   mkdirSync(home);
   return { root, repo, home, wt1: path.join(root, `game-wt-${BOT}-1`), wt2: path.join(root, `game-wt-${BOT}-2`) };
@@ -37,21 +34,21 @@ function setupRepo() {
 
 /** A branch `name` off `from` (default: what the clone has checked out) with one commit of its own; the clone stays on main. */
 function commitOnBranch(repo, name, from = "main") {
-  git(repo, "switch", "-q", "-c", name, from);
+  gitIn(repo, "switch", "-q", "-c", name, from);
   writeFileSync(path.join(repo, `${name.replace(/\W/g, "_")}.txt`), "work\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-qm", `work on ${name}`);
-  git(repo, "switch", "-q", "main");
-  return git(repo, "rev-parse", name);
+  gitIn(repo, "add", ".");
+  gitIn(repo, "commit", "-qm", `work on ${name}`);
+  gitIn(repo, "switch", "-q", "main");
+  return gitIn(repo, "rev-parse", name);
 }
 
 /** A new commit on origin's main (made in the clone and pushed); returns its sha. */
 function advanceMain(repo, file = "later.txt") {
   writeFileSync(path.join(repo, file), "later\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-qm", `add ${file}`);
-  git(repo, "push", "-q", "origin", "main");
-  return git(repo, "rev-parse", "HEAD");
+  gitIn(repo, "add", ".");
+  gitIn(repo, "commit", "-qm", `add ${file}`);
+  gitIn(repo, "push", "-q", "origin", "main");
+  return gitIn(repo, "rev-parse", "HEAD");
 }
 
 /** The worktree command, with T3's thread list read as `shell` (none by default); `token: null` means T3 can't be asked. */
@@ -73,7 +70,7 @@ function recordingSpawn() {
 
 const branchSha = (repo, name) => {
   try {
-    return git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${name}`);
+    return gitIn(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${name}`);
   } catch {
     return null;
   }
@@ -81,7 +78,7 @@ const branchSha = (repo, name) => {
 
 const upstreamOf = (cwd, name) => {
   try {
-    return git(cwd, "rev-parse", "--abbrev-ref", `${name}@{upstream}`);
+    return gitIn(cwd, "rev-parse", "--abbrev-ref", `${name}@{upstream}`);
   } catch {
     return null;
   }
@@ -91,13 +88,13 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
   it("checks out a pushed, unmerged branch as it is instead of deleting or rebuilding it", async () => {
     const ctx = setupRepo();
     const sha = commitOnBranch(ctx.repo, "feat/work");
-    git(ctx.repo, "push", "-q", "-u", "origin", "feat/work");
+    gitIn(ctx.repo, "push", "-q", "-u", "origin", "feat/work");
 
     const out = await prepare(ctx, "feat/work");
     assert.equal(out.ok, true, out.message);
     assert.equal(out.action, "create");
     assert.equal(out.reused, false);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), sha);
     assert.equal(out.headSha, sha);
     assert.equal(out.base, "origin/feat/work");
     assert.equal(out.baseSha, sha);
@@ -113,7 +110,7 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
     const out = await prepare(ctx, "feat/local");
     assert.equal(out.ok, true, out.message);
     assert.equal(branchSha(ctx.repo, "feat/local"), sha);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), sha);
     assert.equal(out.baseIgnored, undefined);
   });
 
@@ -124,7 +121,7 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
 
     const out = await prepare(ctx, "feat/old-work");
     assert.equal(out.ok, true, out.message);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), sha);
     assert.equal(out.baseIgnored, true);
     assert.match(out.baseIgnoredReason, /origin\/main/);
   });
@@ -132,75 +129,75 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
   it("makes a branch that exists only on origin track it, with the PR's content", async () => {
     const ctx = setupRepo();
     const sha = commitOnBranch(ctx.repo, "feature/pr-42");
-    git(ctx.repo, "push", "-q", "origin", "feature/pr-42");
-    git(ctx.repo, "branch", "-q", "-D", "feature/pr-42");
+    gitIn(ctx.repo, "push", "-q", "origin", "feature/pr-42");
+    gitIn(ctx.repo, "branch", "-q", "-D", "feature/pr-42");
 
     const out = await prepare(ctx, "feature/pr-42");
     assert.equal(out.ok, true, out.message);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), sha);
     assert.equal(upstreamOf(out.path, "feature/pr-42"), "origin/feature/pr-42");
     assert.equal(out.base, "origin/feature/pr-42");
   });
 
   it("reuses a free worktree for a branch that exists only on origin, tracking it", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
     const sha = commitOnBranch(ctx.repo, "feature/pr-42");
-    git(ctx.repo, "push", "-q", "origin", "feature/pr-42");
-    git(ctx.repo, "branch", "-q", "-D", "feature/pr-42");
+    gitIn(ctx.repo, "push", "-q", "origin", "feature/pr-42");
+    gitIn(ctx.repo, "branch", "-q", "-D", "feature/pr-42");
 
     const out = await prepare(ctx, "feature/pr-42");
     assert.equal(out.ok, true, out.message);
     assert.equal(out.action, "reuse");
     assert.equal(out.reused, true);
     assert.equal(out.path, ctx.wt1);
-    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(ctx.wt1, "rev-parse", "HEAD"), sha);
     assert.equal(upstreamOf(ctx.wt1, "feature/pr-42"), "origin/feature/pr-42");
   });
 
   it("treats refs/heads/<branch> as the same branch", async () => {
     const ctx = setupRepo();
     const sha = commitOnBranch(ctx.repo, "feature/work");
-    git(ctx.repo, "push", "-q", "origin", "feature/work");
-    git(ctx.repo, "branch", "-q", "-D", "feature/work");
+    gitIn(ctx.repo, "push", "-q", "origin", "feature/work");
+    gitIn(ctx.repo, "branch", "-q", "-D", "feature/work");
 
     const out = await prepare(ctx, "refs/heads/feature/work");
     assert.equal(out.branch, "feature/work");
-    assert.equal(git(out.path, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), sha);
   });
 
   it("strips refs/heads/ once: a doubly prefixed --branch is checked under the name it was probed with", async () => {
     const ctx = setupRepo();
     // refs/heads/refs/heads/feature/work, merged (at main); and feature/work with unmerged work.
-    git(ctx.repo, "branch", "refs/heads/feature/work");
+    gitIn(ctx.repo, "branch", "refs/heads/feature/work");
     const sha = commitOnBranch(ctx.repo, "feature/work");
 
     const out = await prepare(ctx, "refs/heads/refs/heads/feature/work");
     assert.equal(out.ok, true, out.message);
-    assert.equal(git(out.path, "symbolic-ref", "HEAD"), "refs/heads/refs/heads/feature/work");
+    assert.equal(gitIn(out.path, "symbolic-ref", "HEAD"), "refs/heads/refs/heads/feature/work");
     assert.equal(branchSha(ctx.repo, "feature/work"), sha);
   });
 
   it("checks out an existing local branch at main as it is, without -b", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "branch", "fix/old");
+    gitIn(ctx.repo, "branch", "fix/old");
 
     const out = await prepare(ctx, "fix/old");
     assert.equal(out.ok, true, out.message);
     assert.equal(out.action, "create");
-    assert.equal(git(out.path, "branch", "--show-current"), "fix/old");
+    assert.equal(gitIn(out.path, "branch", "--show-current"), "fix/old");
     assert.equal(out.fastForwarded, false);
   });
 
   it("fast-forwards a merged local branch that is behind main", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "branch", "fix/old");
+    gitIn(ctx.repo, "branch", "fix/old");
     const main = advanceMain(ctx.repo);
 
     const out = await prepare(ctx, "fix/old");
     assert.equal(out.ok, true, out.message);
     assert.equal(out.fastForwarded, true);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), main);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), main);
     assert.equal(branchSha(ctx.repo, "fix/old"), main);
   });
 
@@ -208,14 +205,14 @@ describe("worktree --branch for a branch that already exists (real git)", () => 
     const ctx = setupRepo();
     const out = await prepare(ctx, "feature/new");
     assert.equal(out.ok, true, out.message);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), git(ctx.repo, "rev-parse", "origin/main"));
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), gitIn(ctx.repo, "rev-parse", "origin/main"));
     assert.equal(out.base, "origin/main");
     assert.equal(upstreamOf(out.path, "feature/new"), null);
   });
 
   it("refuses a branch checked out in the user's own checkout", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "switch", "-q", "-c", "feature/mine");
+    gitIn(ctx.repo, "switch", "-q", "-c", "feature/mine");
 
     const err = await prepare(ctx, "feature/mine");
     assert.equal(err.code, "worktree-branch-checked-out");
@@ -228,8 +225,8 @@ describe("worktree --base (real git)", () => {
   /** origin/release, one commit ahead of main. */
   function withRelease(ctx) {
     const sha = commitOnBranch(ctx.repo, "release");
-    git(ctx.repo, "push", "-q", "origin", "release");
-    git(ctx.repo, "branch", "-q", "-D", "release");
+    gitIn(ctx.repo, "push", "-q", "origin", "release");
+    gitIn(ctx.repo, "branch", "-q", "-D", "release");
     return sha;
   }
 
@@ -239,7 +236,7 @@ describe("worktree --base (real git)", () => {
 
     const out = await prepare(ctx, "feature/on-release", { base: "origin/release" });
     assert.equal(out.ok, true, out.message);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), release);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), release);
     assert.equal(out.base, "origin/release");
     assert.equal(out.baseSha, release);
     assert.equal(upstreamOf(out.path, "feature/on-release"), null);
@@ -251,7 +248,7 @@ describe("worktree --base (real git)", () => {
     const out = await prepare(ctx, undefined, { base: "origin/release" });
     assert.equal(out.ok, true, out.message);
     assert.match(out.branch, /^feature\/bot-/);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), release);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), release);
   });
 
   it("refuses a base that names no commit, before touching anything", async () => {
@@ -267,13 +264,13 @@ describe("worktree --base (real git)", () => {
 
   it("fast-forwards an existing branch that is behind the base", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "branch", "feature/x");
+    gitIn(ctx.repo, "branch", "feature/x");
     const release = withRelease(ctx);
 
     const out = await prepare(ctx, "feature/x", { base: "origin/release" });
     assert.equal(out.ok, true, out.message);
     assert.equal(out.fastForwarded, true);
-    assert.equal(git(out.path, "rev-parse", "HEAD"), release);
+    assert.equal(gitIn(out.path, "rev-parse", "HEAD"), release);
   });
 
   it("refuses an existing branch that has diverged from the base, and changes nothing", async () => {
@@ -315,18 +312,18 @@ describe("asking again for the branch of this bot's worktree (real git)", () => 
     assert.equal(out.action, "resume");
     assert.equal(out.fastForwarded, true);
     assert.equal(out.headSha, main);
-    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), main);
+    assert.equal(gitIn(ctx.wt1, "rev-parse", "HEAD"), main);
   });
 
   it("refuses with worktree-dirty when main moved on and the tree has changes, and keeps them", async () => {
     const ctx = await prepared();
-    const before = git(ctx.wt1, "rev-parse", "HEAD");
+    const before = gitIn(ctx.wt1, "rev-parse", "HEAD");
     advanceMain(ctx.repo);
     writeFileSync(path.join(ctx.wt1, "a.txt"), "uncommitted work\n");
     const err = await prepare(ctx, "feature/x");
     assert.equal(err.code, "worktree-dirty");
     assert.equal(err.worktreePath, ctx.wt1);
-    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), before);
+    assert.equal(gitIn(ctx.wt1, "rev-parse", "HEAD"), before);
     assert.equal(readFileSync(path.join(ctx.wt1, "a.txt"), "utf8"), "uncommitted work\n");
   });
 
@@ -365,22 +362,22 @@ describe("fast-forward checks at the last moment (real git)", () => {
 
   it("does not fast-forward a worktree that moved to another branch or got changes after planning", () => {
     const ctx = setupRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/x", ctx.wt1, "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/x", ctx.wt1, "origin/main");
     const main = advanceMain(ctx.repo);
     const plan = { steps: [{ cmd: "merge", args: ["--ff-only", main], cwd: ctx.wt1, branch: "feature/x" }] };
-    const before = git(ctx.wt1, "rev-parse", "HEAD");
+    const before = gitIn(ctx.wt1, "rev-parse", "HEAD");
 
-    git(ctx.wt1, "switch", "-q", "-c", "feature/other");
+    gitIn(ctx.wt1, "switch", "-q", "-c", "feature/other");
     assert.throws(
       () => executeWorktreePlan(plan),
       (e) => e.code === "worktree-branch-mismatch" && e.worktreePath === ctx.wt1 && /now "feature\/other"/.test(e.message) && Boolean(e.hint),
     );
-    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), before);
+    assert.equal(gitIn(ctx.wt1, "rev-parse", "HEAD"), before);
 
-    git(ctx.wt1, "switch", "-q", "feature/x");
+    gitIn(ctx.wt1, "switch", "-q", "feature/x");
     writeFileSync(path.join(ctx.wt1, "new.txt"), "work in progress\n");
     assert.throws(() => executeWorktreePlan(plan), (e) => e.code === "worktree-dirty" && e.worktreePath === ctx.wt1);
-    assert.equal(git(ctx.wt1, "rev-parse", "HEAD"), before);
+    assert.equal(gitIn(ctx.wt1, "rev-parse", "HEAD"), before);
     assert.equal(readFileSync(path.join(ctx.wt1, "new.txt"), "utf8"), "work in progress\n");
   });
 });
@@ -388,7 +385,7 @@ describe("fast-forward checks at the last moment (real git)", () => {
 describe("worktree fetch (real git)", () => {
   it("--explain still answers offline, with a warning; preparing a worktree does not", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "remote", "set-url", "origin", path.join(ctx.root, "gone.git"));
+    gitIn(ctx.repo, "remote", "set-url", "origin", path.join(ctx.root, "gone.git"));
     const explained = await prepare(ctx, undefined, { explainOnly: true });
     assert.equal(explained.ok, true, explained.message);
     assert.match(explained.warning, /git fetch origin failed/);
@@ -398,7 +395,7 @@ describe("worktree fetch (real git)", () => {
 
   it("fetches once per command", async () => {
     const ctx = setupRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
     const { calls, spawnSync } = recordingSpawn();
     const out = await prepare(ctx, "feature/next", { spawnSync });
     assert.equal(out.action, "reuse", out.message);
@@ -410,11 +407,11 @@ describe("worktree fetch (real git)", () => {
 function setupLocalOnlyRepo(initial = "main") {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-wtlocal-")));
   const repo = path.join(root, "game");
-  git(root, "init", "-q", "-b", initial, repo);
-  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+  gitIn(root, "init", "-q", "-b", initial, repo);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]]) gitIn(repo, "config", k, v);
   writeFileSync(path.join(repo, "a.txt"), "a\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-qm", "init");
+  gitIn(repo, "add", ".");
+  gitIn(repo, "commit", "-qm", "init");
   const home = path.join(root, "home");
   mkdirSync(home);
   return { root, repo, home, wt1: path.join(root, `game-wt-${BOT}-1`), wt2: path.join(root, `game-wt-${BOT}-2`) };
@@ -423,7 +420,7 @@ function setupLocalOnlyRepo(initial = "main") {
 describe("worktree in a repository with no origin remote (real git)", () => {
   it("makes a new branch from the local default branch without fetching, and says so", async () => {
     const ctx = setupLocalOnlyRepo();
-    const main = git(ctx.repo, "rev-parse", "main");
+    const main = gitIn(ctx.repo, "rev-parse", "main");
     const { calls, spawnSync } = recordingSpawn();
 
     const out = await prepare(ctx, "feature/x", { spawnSync });
@@ -433,7 +430,7 @@ describe("worktree in a repository with no origin remote (real git)", () => {
     assert.equal(out.base, "main");
     assert.equal(out.baseSha, main);
     assert.equal(out.headSha, main);
-    assert.equal(git(out.path, "branch", "--show-current"), "feature/x");
+    assert.equal(gitIn(out.path, "branch", "--show-current"), "feature/x");
     assert.equal(out.branchedLocally, true);
     assert.match(out.note, /no origin remote/);
     assert.equal(upstreamOf(out.path, "feature/x"), null);
@@ -446,18 +443,18 @@ describe("worktree in a repository with no origin remote (real git)", () => {
     assert.equal(out.ok, true, out.message);
     assert.equal(out.defaultBranch, "master");
     assert.match(out.branch, /^feature\/bot-/);
-    assert.equal(out.headSha, git(ctx.repo, "rev-parse", "master"));
+    assert.equal(out.headSha, gitIn(ctx.repo, "rev-parse", "master"));
   });
 
   it("checks out an existing local branch as it is, and honours a local --base", async () => {
     const ctx = setupLocalOnlyRepo();
     const sha = commitOnBranch(ctx.repo, "feat/local");
-    const first = git(ctx.repo, "rev-parse", "main");
+    const first = gitIn(ctx.repo, "rev-parse", "main");
     advanceLocalMain(ctx.repo);
 
     const existing = await prepare(ctx, "feat/local");
     assert.equal(existing.ok, true, existing.message);
-    assert.equal(git(existing.path, "rev-parse", "HEAD"), sha);
+    assert.equal(gitIn(existing.path, "rev-parse", "HEAD"), sha);
     assert.equal(existing.fastForwarded, false);
 
     const fresh = await prepare(ctx, "feat/from-first", { base: first });
@@ -472,15 +469,15 @@ describe("worktree in a repository with no origin remote (real git)", () => {
 
   it("reuses a free worktree whose branch is merged into the local default branch, and not one with unmerged commits", async () => {
     const ctx = setupLocalOnlyRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
     const reused = await prepare(ctx, "feature/next");
     assert.equal(reused.action, "reuse", reused.message);
     assert.equal(reused.path, ctx.wt1);
-    assert.equal(git(ctx.wt1, "branch", "--show-current"), "feature/next");
+    assert.equal(gitIn(ctx.wt1, "branch", "--show-current"), "feature/next");
 
     writeFileSync(path.join(ctx.wt1, "work.txt"), "work\n");
-    git(ctx.wt1, "add", ".");
-    git(ctx.wt1, "commit", "-qm", "work");
+    gitIn(ctx.wt1, "add", ".");
+    gitIn(ctx.wt1, "commit", "-qm", "work");
     const created = await prepare(ctx, "feature/other");
     assert.equal(created.action, "create", created.message);
     assert.equal(created.path, ctx.wt2);
@@ -488,22 +485,22 @@ describe("worktree in a repository with no origin remote (real git)", () => {
 
   it("compares with the local default branch, not a tag of the same name", async () => {
     const ctx = setupLocalOnlyRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
     writeFileSync(path.join(ctx.wt1, "work.txt"), "work\n");
-    git(ctx.wt1, "add", ".");
-    git(ctx.wt1, "commit", "-qm", "work");
+    gitIn(ctx.wt1, "add", ".");
+    gitIn(ctx.wt1, "commit", "-qm", "work");
     // A tag called main at the worktree's commit, which the branch main does not have.
-    git(ctx.repo, "tag", "main", "feature/done");
+    gitIn(ctx.repo, "tag", "main", "feature/done");
     const out = await prepare(ctx, "feature/next");
     assert.equal(out.action, "create", out.message);
     assert.equal(out.path, ctx.wt2);
-    assert.equal(out.baseSha, git(ctx.repo, "rev-parse", "refs/heads/main"));
+    assert.equal(out.baseSha, gitIn(ctx.repo, "rev-parse", "refs/heads/main"));
   });
 
   it("takes an explicit --base on a detached HEAD with no main or master", async () => {
     const ctx = setupLocalOnlyRepo("develop");
-    const develop = git(ctx.repo, "rev-parse", "develop");
-    git(ctx.repo, "switch", "-q", "--detach");
+    const develop = gitIn(ctx.repo, "rev-parse", "develop");
+    gitIn(ctx.repo, "switch", "-q", "--detach");
     const out = await prepare(ctx, "feature/x", { base: "develop" });
     assert.equal(out.ok, true, out.message);
     assert.equal(out.headSha, develop);
@@ -515,8 +512,8 @@ describe("worktree in a repository with no origin remote (real git)", () => {
 
   it("finds the checked-out default branch when a tag has its name", async () => {
     const ctx = setupLocalOnlyRepo("develop");
-    git(ctx.repo, "tag", "develop");
-    const head = git(ctx.repo, "rev-parse", "refs/heads/develop");
+    gitIn(ctx.repo, "tag", "develop");
+    const head = gitIn(ctx.repo, "rev-parse", "refs/heads/develop");
     const out = await prepare(ctx, "feature/x");
     assert.equal(out.ok, true, out.message);
     assert.equal(out.defaultBranch, "develop");
@@ -525,7 +522,7 @@ describe("worktree in a repository with no origin remote (real git)", () => {
 
   it("--explain answers with no fetch warning", async () => {
     const ctx = setupLocalOnlyRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "main");
     const explained = await prepare(ctx, undefined, { explainOnly: true });
     assert.equal(explained.ok, true, explained.message);
     assert.equal(explained.warning, undefined);
@@ -547,7 +544,7 @@ describe("worktree in a repository with no origin remote (real git)", () => {
   it("refuses with a clear result when the repository has no commit to start from", async () => {
     const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "gd-wtempty-")));
     const repo = path.join(root, "game");
-    git(root, "init", "-q", "-b", "main", repo);
+    gitIn(root, "init", "-q", "-b", "main", repo);
     mkdirSync(path.join(root, "home"));
     const err = await prepare({ repo, home: path.join(root, "home") }, "feature/x");
     assert.equal(err.code, "bad-base", err.message);
@@ -558,9 +555,9 @@ describe("worktree in a repository with no origin remote (real git)", () => {
 /** A new commit on the local main; returns its sha. */
 function advanceLocalMain(repo, file = "later.txt") {
   writeFileSync(path.join(repo, file), "later\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-qm", `add ${file}`);
-  return git(repo, "rev-parse", "HEAD");
+  gitIn(repo, "add", ".");
+  gitIn(repo, "commit", "-qm", `add ${file}`);
+  return gitIn(repo, "rev-parse", "HEAD");
 }
 
 /** spawnSync's result shape from a real run (so a test can watch the calls). */
@@ -576,7 +573,7 @@ function execFileSyncResult(cmd, args, opts) {
 describe("listMergedBranches (real git)", () => {
   it("names a merged branch checked out in another worktree without git's `+` marker", () => {
     const ctx = setupRepo();
-    git(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
+    gitIn(ctx.repo, "worktree", "add", "-q", "-b", "feature/done", ctx.wt1, "origin/main");
     const merged = listMergedBranches("origin/main", ctx.repo);
     assert.ok(merged.includes("feature/done"), merged.join(","));
     assert.ok(merged.includes("main"));
@@ -587,7 +584,7 @@ describe("listMergedBranches (real git)", () => {
 describe("executeWorktreePlan cleanup after a failed worktree add (real git)", () => {
   it("does not delete a branch another process made between the check and the add", () => {
     const ctx = setupRepo();
-    const main = git(ctx.repo, "rev-parse", "origin/main");
+    const main = gitIn(ctx.repo, "rev-parse", "origin/main");
     const other = commitOnBranch(ctx.repo, "feat/race");
     // What the plan saw: no feat/race. It appears (the commit above) before `add -b` runs.
     let checks = 0;
@@ -605,7 +602,7 @@ describe("executeWorktreePlan cleanup after a failed worktree add (real git)", (
   it("does not delete an existing pushed branch that a stale plan asked to create with -b", () => {
     const ctx = setupRepo();
     const sha = commitOnBranch(ctx.repo, "feat/work");
-    git(ctx.repo, "push", "-q", "-u", "origin", "feat/work");
+    gitIn(ctx.repo, "push", "-q", "-u", "origin", "feat/work");
     // The plan older versions made for this branch: `worktree add -b` that is bound to fail.
     const plan = {
       steps: [
