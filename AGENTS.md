@@ -29,7 +29,7 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 
 - **Branches.** Branch from `origin/main` and merge the latest `origin/main` into your branch before opening the PR, and again if main moves before you finish. Never force-push or rewrite history.
 - **Testing.** CI is off for this repo, so run `npm test` and `node scripts/privacy-scan.mjs --base origin/main --head HEAD` yourself before calling a PR ready, and add tests that check real behaviour.
-- **Reviews.** Run `grokbot-dispatcher pick --role review` (no `--bot` needed) to choose which provider, model, effort and review method to use from current usage pacing.
+- **Reviews.** Run `grokbot-dispatcher pick --role review --compact` (no `--bot` needed) to choose which provider, model, effort and review method to use from current usage pacing.
 - **Commits.** No AI attribution in commits, PR text or code. Commit with the git identity the checkout already has and never change it.
 - **Safety.** Never print secrets or tokens. Stop a Node process by its pid, never by image name. Don't run Claude Remote Control tests that register real sessions.
 - **Long jobs.** If you start a long background job, stay in your turn and check on it until it finishes.

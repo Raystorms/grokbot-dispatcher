@@ -19,7 +19,8 @@ function walk(dir, keep, out = []) {
   return out;
 }
 
-const read = (file) => readFileSync(file, "utf8");
+// LF text: a Windows checkout (core.autocrlf) has CRLF, and the caps and regexes measure what the repo holds.
+const read = (file) => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 const rel = (file) => path.relative(ROOT, file).replaceAll("\\", "/");
 const MARKDOWN = walk(ROOT, (n) => n.endsWith(".md"));
 
