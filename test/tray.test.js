@@ -11,6 +11,7 @@ import { helperSpec, openSetup, startTray, traySkipReason, TRAY_MAX_RETRIES } fr
 import { codeDirs, codeStamp, killTrayOf, readPidFile, spawnWatcherDetached, stopWatcher, trayStatus, watcherStatus } from "../lib/watcher/supervisor.js";
 import { claudeRemoteControlEnabled, readSettings, setClaudeRemoteControl } from "../lib/state/settings.js";
 import { BIN, cliEnv, runCliSync } from "./cli-env.js";
+import { exited } from "./helpers/process.js";
 import { SESSION_TOKEN } from "./fixtures.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -55,9 +56,6 @@ function run(mode, extra = {}) {
   };
   return { tray, logs, spawns, changes, exitHooks, waitFor };
 }
-
-const exited = (child) =>
-  child.exitCode != null || child.signalCode != null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
 
 describe("tray supervisor", () => {
   it("passes the data dir, watcher pid and version to the helper", async () => {
