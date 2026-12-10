@@ -94,8 +94,9 @@ const LAYERS = [
   // tray is the watcher's tray icon, a service like the connectors.
   ...["worktree", "repo", "sessions", "notifiers", "tray"].map((name) => ({ name, rank: 3, match: under(`lib/${name}/`), mayUse: ["backend contract"] })),
   { name: "backend", rank: 4, match: (rel) => /^lib\/backend\/[^/]+\//.test(rel) },
-  // The contract registers every backend, so it sits above them; status.js is its health read for doctor and setup.
-  { name: "backend contract", rank: 5, match: (rel) => rel === "lib/backend/index.js" || rel === "lib/backend/status.js" },
+  // The contract registers every backend, so it sits above them (builtins.js: each built-in one's descriptor, which
+  // loads it); status.js is its health read for doctor and setup.
+  { name: "backend contract", rank: 5, match: (rel) => ["lib/backend/index.js", "lib/backend/builtins.js", "lib/backend/status.js"].includes(rel) },
   { name: "watcher/core", rank: 6, match: under("lib/watcher/core/") },
   { name: "watcher", rank: 7, match: under("lib/watcher/") },
   { name: "cli", rank: 8, match: under("lib/cli/") },
