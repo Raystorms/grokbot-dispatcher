@@ -14,7 +14,7 @@ import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
 import { recordSentMessage } from "../lib/state/sent-log.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
-import { findSession, listSessions, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
+import { findSession, readSessionRegistry, recordSession, sessionSummary, updateSessions } from "../lib/state/session-registry.js";
 import { claimHookEvents, HOOK_DRAIN_MAX, HOOK_EVENT_MAX_BYTES, HOOK_INBOX_MAX_FILES, promptDigest, UNMATCHED_EVENT_KEEP_MS, writeHookEvent } from "../lib/sessions/hook-events.js";
 import { createSessionStream, ingestHookEvents, nextSentPromptId, sessionEvents, sessionRunOrdinal } from "../lib/sessions/session-feed.js";
 import { createLane } from "../lib/watcher/lane.js";
@@ -172,15 +172,16 @@ async function until(cond, what) {
 }
 
 describe("session registry", () => {
-  it("lists each bot's sessions with backend, ids, name, worktree, branch, start and state", async () => {
+  it("records each session with backend, ids, name, worktree, branch, start and state", async () => {
     await withHome(newHome(), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", startedAt: T0 });
       recordSession({ bot: "KitBot", backend: "otherc", sessionId: "sess_2", state: "idle", startedAt: "2026-10-29T08:00:00.000Z" });
-      assert.deepEqual(listSessions({ bot: "corebot" }), [
-        { threadId: THREAD, bot: BOT, backend: BACKEND, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", open: null, startedAt: T0, state: "busy", stateAt: listSessions()[0].stateAt },
-      ]);
-      assert.deepEqual(listSessions({ backend: "otherc" }).map((s) => [s.threadId, s.state]), [["sess_2", "idle"]], "the thread id defaults to the session id");
-      assert.equal(listSessions().length, 2);
+      assert.deepEqual(sessionSummary(findSession(THREAD)), {
+        threadId: THREAD, bot: BOT, backend: BACKEND, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", open: null, startedAt: T0, state: "busy", stateAt: findSession(THREAD).stateAt,
+      });
+      const other = findSession("sess_2");
+      assert.deepEqual([other.threadId, other.backend, other.state], ["sess_2", "otherc", "idle"], "the thread id defaults to the session id");
+      assert.equal(Object.keys(readSessionRegistry().sessions).length, 2);
     });
   });
 
@@ -193,7 +194,7 @@ describe("session registry", () => {
       assert.throws(() => recordSession({ bot: BOT, backend: "../t3", sessionId: "sess_3" }), /backend/);
       // Recording the same session again keeps it (and its start).
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle", startedAt: "2030-01-01T00:00:00.000Z" });
-      assert.equal(listSessions().length, 1);
+      assert.equal(Object.keys(readSessionRegistry().sessions).length, 1);
       assert.equal(findSession(THREAD).state, "idle");
       assert.notEqual(findSession(THREAD).startedAt, "2030-01-01T00:00:00.000Z");
     });

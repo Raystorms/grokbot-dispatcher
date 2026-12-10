@@ -10,11 +10,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { codexBackend } from "../lib/backend/codex/backend.js";
 import { threadIdOf } from "../lib/backend/codex/ids.js";
-import { createCodexStream, RELEASE_CONCURRENCY, SYNC_MS } from "../lib/backend/codex/live.js";
+import { createCodexStream, RELEASE_CONCURRENCY } from "../lib/backend/codex/live.js";
 import { settleSession, unsettleSession } from "../lib/backend/codex/settle.js";
 import { compactThread, launchThread, sendPrompt, stopSession } from "../lib/backend/codex/session-ops.js";
 import { withArchiveLock } from "../lib/backend/codex/writer.js";
 import { openWorker } from "../lib/backend/index.js";
+import { SESSION_TICK_MS } from "../lib/sessions/session-feed.js";
 import { findSession, markSession, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { updateTakeover } from "../lib/state/takeover-store.js";
 import { storeSummary, upsertThread } from "../lib/state/thread-store.js";
@@ -92,7 +93,7 @@ describe("settling a Codex session archives it in the ChatGPT app", () => {
     const timers = fakeTimers();
     const stream = createCodexStream({ timers, onValues: () => {} });
     const step = async () => {
-      await timers.advance(SYNC_MS);
+      await timers.advance(SESSION_TICK_MS);
       await tick();
     };
     stream.start();
@@ -603,7 +604,7 @@ describe("the one-time archive of codex sessions settled before settling archive
           const timers = fakeTimers();
           const stream = createCodexStream({ timers, onValues: () => {} });
           const step = async () => {
-            await timers.advance(SYNC_MS);
+            await timers.advance(SESSION_TICK_MS);
             await tick();
           };
           stream.start();

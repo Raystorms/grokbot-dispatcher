@@ -16,7 +16,6 @@ import {
   openWorker,
   registerBackend,
   selectBackend,
-  supportedCapabilities,
 } from "../lib/backend/index.js";
 import { UnsupportedCapabilityError } from "../lib/backend/errors.js";
 import { DEFAULT_BACKEND } from "../lib/backend/default.js";
@@ -77,7 +76,7 @@ describe("backend contract", () => {
   it("accepts a backend with no capability at all (everything unsupported)", () => {
     const bare = { name: "bare", connect: async () => ({}) };
     assert.equal(assertBackend(bare), bare);
-    assert.deepEqual(supportedCapabilities(bare), []);
+    assert.deepEqual(Object.keys(CAPABILITIES).filter((g) => bare[g] !== undefined), []);
   });
 
   it("a worker reads the session once, reuses it, and reads it again after reset or a failure", async () => {
@@ -164,7 +163,7 @@ describe("the default t3 backend", () => {
   it("supports every capability group, whole, except handoff (T3 holds nothing open for the user to take over)", () => {
     assert.equal(assertBackend(t3Backend), t3Backend);
     const groups = Object.keys(CAPABILITIES).filter((g) => g !== "handoff");
-    assert.deepEqual(supportedCapabilities(t3Backend), groups);
+    assert.deepEqual(Object.keys(CAPABILITIES).filter((g) => t3Backend[g] !== undefined), groups);
     const worker = openWorker({ env: {} });
     for (const group of groups) assert.equal(worker.supports(group), true, group);
     assert.equal(worker.supports("handoff"), false);
