@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { deriveNotifyState, isUnstartedEnd } from "../lib/wake/derive.js";
 import { messageAfter, planNotifications } from "../lib/watcher/core/planning.js";
-import { isBusy } from "../lib/wake/statuses.js";
+import { isBusy } from "../lib/wake/run-status.js";
 import { THREAD_ID } from "./fixtures.js";
 import { coreHarness, flush, shellThread, SUBAGENT } from "./helpers/core-harness.js";
 

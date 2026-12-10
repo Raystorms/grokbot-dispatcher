@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/state/sent-log.js";
-import { TERMINAL_RUN_STATUSES } from "../lib/wake/statuses.js";
+import { TERMINAL_RUN_STATUSES } from "../lib/wake/run-status.js";
 import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher/supervisor.js";
 import { redactSecrets } from "../lib/redact.js";
 import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
