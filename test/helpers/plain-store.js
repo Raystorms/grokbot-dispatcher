@@ -10,7 +10,7 @@ import { withHome } from "../cli-env.js";
 import { BOT_ID, OTHER_BOT_ID } from "../fixtures.js";
 
 /** A backend with launch, send, read and organize, all faked; `calls` logs what it was asked. */
-export function plainBackend({ settleError, archived = false } = {}) {
+function plainBackend({ settleError, archived = false } = {}) {
   const calls = [];
   const backend = {
     name: "plain",

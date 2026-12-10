@@ -140,12 +140,12 @@ const CYCLE_EXCEPTIONS = [
  * 400 lines.
  */
 const FILE_CEILINGS = {
-  "lib/backend/claude/control.js": 441,
+  "lib/backend/claude/control.js": 435,
   "lib/backend/codex/live.js": 568,
-  "lib/backend/codex/session-ops.js": 533,
-  "lib/backend/t3/backend.js": 466,
-  "lib/backend/t3/renew.js": 513,
-  "lib/cli/launch/check.js": 458,
+  "lib/backend/codex/session-ops.js": 526,
+  "lib/backend/t3/backend.js": 464,
+  "lib/backend/t3/renew.js": 511,
+  "lib/cli/launch/check.js": 452,
   "lib/setup-ui/actions.js": 452,
   "lib/setup-ui/page-client.js": 1283,
   "lib/state/thread-store-migrate.js": 503,
@@ -158,8 +158,8 @@ const FILE_CEILINGS = {
   "lib/watcher/core/snapshot.js": 434,
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 511,
-  "lib/watcher/supervisor.js": 476,
-  "lib/worktree/git-runner.js": 614,
+  "lib/watcher/supervisor.js": 475,
+  "lib/worktree/git-runner.js": 613,
   "lib/worktree/plan.js": 490,
 };
 

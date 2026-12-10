@@ -59,7 +59,7 @@ export const shell = shellThread({
   pendingBackgroundTasks: [],
 });
 
-export const projection = () => ({
+const projection = () => ({
   runs: [],
   visibleTurnItems: [{ position: 1, item: { id: "m1", type: "assistant_message", runId: RUN, text: "Started the replay; it takes about an hour.", completedAt: T_DONE } }],
   checkpoints: [],
@@ -106,5 +106,5 @@ export function setup({ state, procs = () => processTable(), stallMs, jobHoldMs,
 
 export const RUNNING_ROOTS = [22, 62, 70];
 /** The jobs and the shells wrapping them: all gone once the jobs end. */
-export const JOB_PIDS = [22, 23, 24, 25, 26, 62, 63, 70];
+const JOB_PIDS = [22, 23, 24, 25, 26, 62, 63, 70];
 export const withoutJobs = () => processTable().filter((p) => !JOB_PIDS.includes(p.pid));

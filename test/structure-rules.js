@@ -8,10 +8,10 @@ import { builtinModules } from "node:module";
 import { specifiersIn } from "./import-scan.js";
 
 /** Lines in a file's text: each line ended by a newline, plus a last one without. */
-export const lineCount = (src) => (src === "" ? 0 : src.split("\n").length - (src.endsWith("\n") ? 1 : 0));
+const lineCount = (src) => (src === "" ? 0 : src.split("\n").length - (src.endsWith("\n") ? 1 : 0));
 
 /** The layer `rel` is in: the first row of `layers` whose `match` takes it, or null. */
-export const layerOf = (rel, layers) => layers.find((l) => l.match(rel)) ?? null;
+const layerOf = (rel, layers) => layers.find((l) => l.match(rel)) ?? null;
 
 /**
  * Import edges that break the layer table: `{ from, to }` pairs (repo-relative paths) where `to`'s layer sits above
@@ -122,7 +122,7 @@ export function cycleProblems(cycles, allowed) {
 }
 
 /** The note a file over the limit carries in its first lines, saying why it is that long. */
-export const SIZE_NOTE = /Over 400 lines:/;
+const SIZE_NOTE = /Over 400 lines:/;
 
 /**
  * File sizes against the ratchet. `files` is `[{ rel, src }]`. A file over `maxLines` must have a ceiling in
@@ -162,7 +162,7 @@ const BEFORE_REGEX = new Set("(,=:[!&|?{};+-*%<>~^".split(""));
  * whether line i starts inside one of them. A line that starts in text says nothing about the code's indentation.
  * `literals` is each string and each piece of template text, `{ start, end }` in `src` (quotes, `${` and `}` included).
  */
-export function scanText(src) {
+function scanText(src) {
   const inText = [false];
   const code = [];
   const literals = [];
@@ -375,7 +375,7 @@ export function functionsIn(src) {
 }
 
 /** The `create*` factories are exempt from the function cap: they hold their part's inner functions, which are checked. */
-export const isFactory = (name) => /^create[A-Z]/.test(name);
+const isFactory = (name) => /^create[A-Z]/.test(name);
 
 /**
  * Function sizes against the ratchet. `files` is `[{ rel, src }]`; `ceilings` is `{ "rel#name": lines }`, and
@@ -425,7 +425,7 @@ export function partsAssigned(src) {
 const destructured = (inner) => inner.split(",").map((n) => n.trim().split(/\s*[:=]\s*/)[0]).filter(Boolean);
 
 /** The names `src` reads off `ctx`, in code (not comments or strings): `ctx.x` and `const { x } = ctx`. */
-export function ctxNamesIn(src) {
+function ctxNamesIn(src) {
   const { code } = scanText(src);
   const names = new Set();
   for (const m of code.matchAll(/\bctx\s*\??\.\s*(\w+)/g)) names.add(m[1]);
@@ -487,7 +487,7 @@ const CALLS_NOW = /\.\s*(?:forEach|map|filter|some|every|find|findIndex|findLast
  * to an array method that calls it at once (`forEach`, `map`, …) and a function called where it is defined
  * (`(() => { … })()`) are kept. What is left runs when `code` runs.
  */
-export function withoutFunctionBodies(code) {
+function withoutFunctionBodies(code) {
   const out = code.split("");
   const wipe = (from, to) => {
     for (let k = from; k <= to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
@@ -610,7 +610,7 @@ export function earlyPartReads(rel, src, parts) {
 const DOC_ROOTS = /^(?:bin|config|docs|lib|scripts|skills|test)\//;
 
 /** Whether `src` exports `name`: `export const|let|var|function|async function|class name`, or `export { name }`. */
-export const exportsName = (src, name) =>
+const exportsName = (src, name) =>
   new RegExp(String.raw`\bexport\s+(?:async\s+)?(?:const|let|var|function\*?|class)\s+${name}\b`).test(src) ||
   [...src.matchAll(/\bexport\s*\{([^}]*)\}/g)].some((m) => m[1].split(",").some((part) => part.trim().split(/\s+as\s+/).pop() === name));
 

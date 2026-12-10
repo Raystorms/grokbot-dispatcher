@@ -8,7 +8,7 @@ export const NEW_HEAD = "b".repeat(40);
 export const MERGE_COMMIT = "c".repeat(40);
 /** The head GitHub's update-branch makes: a merge of the PR's head and the base's tip (BASE_TIP). */
 export const UPDATED_HEAD = "d".repeat(40);
-export const BASE_TIP = "e".repeat(40);
+const BASE_TIP = "e".repeat(40);
 
 /** A check as `gh pr checks --json` gives it. */
 export const check = (name, bucket, o = {}) => ({

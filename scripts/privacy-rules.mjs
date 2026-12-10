@@ -6,7 +6,7 @@
  */
 
 /** Home-folder names that are fine in examples and tests (compared case-insensitively). */
-export const NEUTRAL_USERS = new Set(["me", "you", "user", "runner"]);
+const NEUTRAL_USERS = new Set(["me", "you", "user", "runner"]);
 
 /** Email domains that are fine: GitHub's noreply addresses and the reserved example/test domains. */
 const FAKE_EMAIL_DOMAIN_RE = /(?:^|\.)(?:users\.noreply\.github\.com|example\.(?:com|net|org)|example|test|invalid|localhost)$/i;
@@ -15,7 +15,7 @@ const FAKE_EMAIL_DOMAIN_RE = /(?:^|\.)(?:users\.noreply\.github\.com|example\.(?
 const IMAGE_SCALE_RE = /^\d+(?:\.\d+)?x\.(?:png|jpe?g|gif|webp|svg|ico)$/i;
 
 /** The one file allowed to hold UUIDs: the fake ids the tests share. */
-export const UUID_FILE = "test/fixtures.js";
+const UUID_FILE = "test/fixtures.js";
 
 export const RULES_FILE = "scripts/privacy-rules.mjs";
 
