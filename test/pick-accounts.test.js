@@ -55,7 +55,7 @@ describe("pick: several accounts of one provider", () => {
     const bothLow = [claude("claudeAgent", 5, 95), claude("claude-work", 8, 55)];
     assert.throws(
       () => pick({ difficulty: 4, accounts: bothLow }),
-      (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.map((b) => b.instance).sort().join() === "claude-work,claudeAgent",
+      (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.map((b) => b.instance).sort().join() === "claude-work,claudeAgent" && /^Wait for a window to reset .*add --force to pick the best one under its floor\.$/.test(e.hint),
     );
     // A weekly floor per account: the one with the weekly window used up has the least slack and loses.
     const weeklyOut = [claude("claudeAgent", 90, 0), claude("claude-work", 90, 40)];
@@ -174,7 +174,10 @@ describe("pick: blocked models", () => {
     assert.deepEqual([picked.instance, picked.model], ["antigravity", "gemini-4-neon"]);
     assert.ok(picked.dropped.some((d) => d.instance === "claudeAgent" && d.model === "opus" && /blocked/.test(d.reason)));
     // Blocked everywhere it could run: no pick, not a fallback to it.
-    assert.throws(() => pick({ difficulty: 5, accounts: [accounts[0]], settings: { pick: { blocked: ["opus"] } } }), (e) => e.code === "no-eligible-candidate");
+    assert.throws(
+      () => pick({ difficulty: 5, accounts: [accounts[0]], settings: { pick: { blocked: ["opus"] } } }),
+      (e) => e.code === "no-eligible-candidate" && /^No account here can run it .*pick --difficulty <1-5> --explain/.test(e.hint),
+    );
     // A review falls back to the thread's own review rather than a blocked model.
     const review = pick({ role: "review", accounts: [accounts[0]], settings: { pick: { blocked: ["opus"] } } });
     assert.equal(review.selfReview, true);

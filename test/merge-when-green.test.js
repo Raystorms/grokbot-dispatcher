@@ -293,6 +293,9 @@ describe("merge-when-green", () => {
 
       const other = await refusal(() => mergeWhenGreen({ values: { bot: "GuideBot", pr: "7", repo: REPO }, flags: {}, lists: {} }, "merge-when-green", w.deps));
       assert.equal(other.code, "merge-already-pending");
+      assert.equal(other.hint, "That merge belongs to another bot: leave it to that bot, or ask the user.");
+      const otherCancel = await refusal(() => mergeWhenGreen({ values: { bot: "GuideBot", pr: "7", repo: REPO }, flags: { cancel: true }, lists: {} }, "merge-when-green", w.deps));
+      assert.deepEqual([otherCancel.code, otherCancel.hint], ["merge-already-pending", other.hint]);
 
       const cancelled = await mergeWhenGreen({ values: { bot: BOT, pr: "7" }, flags: { cancel: true }, lists: {} }, "merge-when-green", w.deps);
       assert.equal(cancelled.cancelled, true);
@@ -400,7 +403,9 @@ describe("merge-when-green", () => {
   it("refuses a closed or draft PR", async () => {
     const w = world({ ci: { pr: pr({ isDraft: true }) } });
     await w.in(async () => {
-      assert.equal((await refusal(() => w.queue())).code, "pr-not-open");
+      const draft = await refusal(() => w.queue());
+      assert.equal(draft.code, "pr-not-open");
+      assert.equal(draft.hint, "`pr-status --pr <n> --bot <id> --repo-path <path>` shows its state; a draft, closed or merged PR is the user's call.");
     });
   });
 
