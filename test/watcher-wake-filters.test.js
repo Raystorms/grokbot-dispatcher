@@ -5,7 +5,6 @@
 // turned off, giving the old behaviour, and every held, dropped or nudged wake is logged.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { endedMidStep } from "../lib/wake/result.js";
 import { staleReason } from "../lib/watcher/core/stale.js";
@@ -13,33 +12,17 @@ import { withHints } from "../lib/wake/hints.js";
 import { NUDGE_MESSAGE } from "../lib/wake/policy.js";
 import { PAUSE_MESSAGE } from "../lib/usage/pause/policy.js";
 import { THREAD_ID } from "./fixtures.js";
+import { coreHarness, isoAt, shellThread, SUBAGENT } from "./helpers/core-harness.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 
 const T0 = "2026-10-23T09:00:00.000Z";
-const at = (sec) => new Date(Date.parse(T0) + sec * 1000).toISOString();
+const at = isoAt(T0, 1000);
 const run = (n, id = THREAD_ID) => `run:${id}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
 
-const shell = (o = {}) => ({
-  id: THREAD_ID,
-  projectId: "proj_1",
-  title: "T",
-  status: "completed",
-  latestRunId: run(1),
-  activeRunId: null,
-  latestRunRequestedAt: at(0),
-  latestRunStartedAt: at(0),
-  latestRunCompletedAt: at(60),
-  pendingRuntimeRequest: null,
-  pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = shellThread({ id: THREAD_ID, latestRunId: run(1), latestRunRequestedAt: at(0), latestRunStartedAt: at(0), latestRunCompletedAt: at(60), pendingBackgroundTasks: [] });
 const running = (n, startSec, o = {}) => shell({ status: "running", latestRunId: run(n, o.id), activeRunId: run(n, o.id), latestRunStartedAt: at(startSec), latestRunCompletedAt: null, ...o });
 const completed = (n, startSec, endSec, o = {}) => shell({ latestRunId: run(n, o.id), latestRunStartedAt: at(startSec), latestRunCompletedAt: at(endSec), ...o });
 const queued = (n, o = {}) => shell({ status: "queued", latestRunId: run(n, o.id), latestRunStartedAt: null, latestRunCompletedAt: null, ...o });
@@ -55,65 +38,37 @@ const turn = (n, { early = false, id = THREAD_ID } = {}) => [
  * Core with fakes on a fake clock (the `act` policy unless `wake` says otherwise). `items`: the turn items the result
  * read sees; `sends`: what the core sent into threads (nudges); `mergeWake`: a stand-in for merge-watch's bridge.
  */
-function setup({ wake = {}, tracked: trackedIn, mergeWake, sendFails = false, stallMs, dryRun = false } = {}) {
-  const clock = { now: Date.parse(T0) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
+function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryRun = false } = {}) {
   const sends = [];
   const sentIds = [];
   const env = { items: [] };
-  const state = { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
-  const tracked = trackedIn ?? [{ bot: "CoreBot", threadId: THREAD_ID }];
   let ids = 0;
-  const core = createWatcherCore({
-    pendingWork,
-    state,
-    persist: () => {},
-    readTracked: () => tracked,
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, wake: { CoreBot: wake } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+  const h = coreHarness({
+    now: Date.parse(T0),
+    tracked: tracked ?? [{ bot: "CoreBot", threadId: THREAD_ID }],
+    config: { wake: { CoreBot: wake } },
+    extra: {
+      pendingWork,
+      ...(stallMs ? { stallMs } : {}),
+      fetchResultProjection: async () => ({ runs: env.runs ?? [], visibleTurnItems: env.items, messages: env.messages, turnItems: env.turnItems }),
+      messageIds: () => ({ commandId: `cmd_${++ids}`, messageId: `msg_${ids}` }),
+      recordSent: (bot, threadId, messageId, kind) => sentIds.push({ bot, threadId, messageId, kind }),
+      readSent: () => ({
+        messages: new Map(sentIds.map(({ messageId, bot }) => [messageId, bot])),
+        messageKinds: new Map(sentIds.map(({ messageId, kind }) => [messageId, kind])),
+      }),
+      sendMessage: async (threadId, message) => {
+        if (sendFails) throw new Error("T3 is unreachable");
+        sends.push({ threadId, ...message });
+        return true;
+      },
+      ...(mergeWake ? { mergeWake } : {}),
+      dryRun,
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    ...(stallMs ? { stallMs } : {}),
-    fetchResultProjection: async () => ({ runs: env.runs ?? [], visibleTurnItems: env.items, messages: env.messages, turnItems: env.turnItems }),
-    messageIds: () => ({ commandId: `cmd_${++ids}`, messageId: `msg_${ids}` }),
-    recordSent: (bot, threadId, messageId, kind) => sentIds.push({ bot, threadId, messageId, kind }),
-    readSent: () => ({
-      messages: new Map(sentIds.map(({ messageId, bot }) => [messageId, bot])),
-      messageKinds: new Map(sentIds.map(({ messageId, kind }) => [messageId, kind])),
-    }),
-    sendMessage: async (threadId, message) => {
-      if (sendFails) throw new Error("T3 is unreachable");
-      sends.push({ threadId, ...message });
-      return true;
-    },
-    ...(mergeWake ? { mergeWake } : {}),
-    dryRun,
   });
-  let seq = 1;
-  const show = async (sec, ...threads) => {
-    clock.now = Date.parse(at(sec));
-    if (threads.length) core.applyStreamValues(threads.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
-  const start = async (...threads) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads });
-    await core.evaluate();
-    await flush();
-  };
-  return { core, posts, logs, env, state, sends, sentIds, tracked, show, start };
+  const show = (sec, ...threads) => h.showAt(Date.parse(at(sec)), ...threads);
+  const start = (...threads) => h.snapshot(threads);
+  return { ...h, env, sends, sentIds, show, start };
 }
 
 describe("wake filters: settle again after background work (settleAfterWork)", () => {

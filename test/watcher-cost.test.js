@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore, JOB_SCAN_TTL_MS, RESULT_PROJECTION_TTL_MS } from "../lib/watcher/core/index.js";
+import { JOB_SCAN_TTL_MS, RESULT_PROJECTION_TTL_MS } from "../lib/watcher/core/index.js";
+import { coreHarness, flush, OK, shellThread } from "./helpers/core-harness.js";
 
 const MIN = 60_000;
 const SEC = 1000;
@@ -9,25 +10,8 @@ const DONE_MS = Date.parse(T_DONE);
 const at = (ms) => new Date(DONE_MS + ms).toISOString();
 const WT = (id) => `/Users/me/.t3/worktrees/${id}`;
 
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `T ${id}`,
-  status: "completed",
-  latestRunId: `run_${id}`,
-  activeRunId: null,
-  latestRunStartedAt: at(-5 * MIN),
-  latestRunCompletedAt: T_DONE,
-  pendingRuntimeRequest: null,
-  branch: `corebot/${id}`,
-  worktreePath: WT(id),
-  pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = (id, o = {}) =>
+  shellThread({ id, title: `T ${id}`, latestRunId: `run_${id}`, latestRunStartedAt: at(-5 * MIN), latestRunCompletedAt: T_DONE, branch: `corebot/${id}`, worktreePath: WT(id), pendingBackgroundTasks: [] })(o);
 
 const projection = (id) => ({
   runs: [],
@@ -36,59 +20,41 @@ const projection = (id) => ({
 });
 
 /** Core on a fake clock; counts projection reads and process scans. */
-function setup({ tracked = ["a"], respond, fetchResultProjection, listProcesses, stallMs, state: given } = {}) {
-  const clock = { now: DONE_MS + 10 * SEC };
+function setup({ tracked = ["a"], respond, fetchResultProjection, listProcesses, stallMs, state } = {}) {
   const count = { projections: 0, scans: 0 };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const state = given ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
-  const core = createWatcherCore({
-    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
+  const h = coreHarness({
+    now: DONE_MS + 10 * SEC,
     state,
-    persist: () => {},
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return respond ? respond(posts.length) : { ok: true, status: 200, attempts: 1 };
+    createdAt: "2026-10-21T07:00:00.000Z",
+    tracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakePolicy: "all",
+    post: async (_e, payload, self) => {
+      self.posts.push(payload);
+      return respond ? respond(self.posts.length) : OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection:
-      fetchResultProjection ??
-      (async (id) => {
-        count.projections++;
-        return projection(id);
-      }),
-    headCommit: async () => null,
-    ...(listProcesses
-      ? {
-          listProcesses: async () => {
-            count.scans++;
-            return listProcesses();
-          },
-        }
-      : {}),
-    ...(stallMs !== undefined ? { stallMs } : {}),
+    extra: {
+      fetchResultProjection:
+        fetchResultProjection ??
+        (async (id) => {
+          count.projections++;
+          return projection(id);
+        }),
+      headCommit: async () => null,
+      ...(listProcesses
+        ? {
+            listProcesses: async () => {
+              count.scans++;
+              return listProcesses();
+            },
+          }
+        : {}),
+      ...(stallMs !== undefined ? { stallMs } : {}),
+    },
   });
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    for (;;) {
-      timers.sort((x, y) => x.due - y.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-    await flush();
-  };
-  return { core, posts, logs, clock, count, state, tick, tracked };
+  const tick = (ms) => h.advance(ms);
+  return { ...h, count, tick, tracked };
 }
 
 /** A delivery that fails once, so the same wake is built again on the next pass. */

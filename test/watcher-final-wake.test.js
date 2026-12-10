@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { previousSeenAt, readLastWatcher, stopWatcher } from "../lib/watcher/supervisor.js";
-import { MIN, at, RUN, flush, shell, setup, withoutJobs } from "./job-hold-helpers.js";
+import { MIN, at, RUN, shell, setup, withoutJobs } from "./job-hold-helpers.js";
+import { flush } from "./helpers/core-harness.js";
 
 describe("stall coverage: any finished turn without a wake", () => {
   it("a turn held by something unforeseen gets one late stalled wake", async () => {

@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyNewUserMessages } from "../lib/takeover.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
-import { createWatcherCore, USER_RECHECK_MS } from "../lib/watcher/core/index.js";
+import { USER_RECHECK_MS } from "../lib/watcher/core/index.js";
+import { coreHarness, OK } from "./helpers/core-harness.js";
 import { STEPPED_IN_MESSAGE_MAX, steppedInMessage } from "../lib/watcher/core/step-in.js";
 
 const T0 = "2026-10-21T07:00:00.000Z";
@@ -87,35 +88,36 @@ async function settle(core) {
 }
 
 function setup({ state, dir, projection, sent = noSent, fetchGate, hasSentLog, now, respond, wake = { wakePolicy: "all" }, tracked = [{ bot: "CoreBot", threadId: "a" }] } = {}) {
-  const posts = [];
-  const logs = [];
   const takeoverFile = path.join(dir ?? mkdtempSync(path.join(tmpdir(), "gd-takeover-")), "takeover.json");
   const holder = { projection, fetchGate };
-  const core = createWatcherCore({
-    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: wake,
-    state: state ?? { createdAt: T0, threads: {} },
-    baseline: false,
-    persist: () => {},
-    readTracked: () => tracked,
-    readConfig: () => ({ bots: { CoreBot: ENTRY }, userName: "Alex" }),
-    post: async (entry, payload) => {
-      posts.push(payload);
-      return respond ? respond(payload, posts.length) : { ok: true, status: 200, attempts: 1 };
+  const h = coreHarness({
+    state,
+    createdAt: T0,
+    tracked,
+    bots: { CoreBot: ENTRY },
+    config: { userName: "Alex" },
+    later: false,
+    post: async (_entry, payload, self) => {
+      self.posts.push(payload);
+      return respond ? respond(payload, self.posts.length) : OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    // A fixed clock unless the test brings one: the fixtures' dates must not age into idle reminders.
-    now: now ?? (() => Date.parse("2026-10-21T09:00:00.000Z")),
-    fetchProjection: async () => {
-      if (holder.fetchGate) await holder.fetchGate;
-      return holder.projection;
+    extra: {
+      // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+      wakeDefaults: wake,
+      baseline: false,
+      // A fixed clock unless the test brings one: the fixtures' dates must not age into idle reminders.
+      now: now ?? (() => Date.parse("2026-10-21T09:00:00.000Z")),
+      fetchProjection: async () => {
+        if (holder.fetchGate) await holder.fetchGate;
+        return holder.projection;
+      },
+      readSent: () => sent,
+      ...(hasSentLog ? { hasSentLog } : {}),
+      readTakeovers: () => readTakeovers({ takeoverFile }),
+      updateTakeover: (threadId, fn) => updateTakeover(threadId, fn, { takeoverFile }),
     },
-    readSent: () => sent,
-    ...(hasSentLog ? { hasSentLog } : {}),
-    readTakeovers: () => readTakeovers({ takeoverFile }),
-    updateTakeover: (threadId, fn) => updateTakeover(threadId, fn, { takeoverFile }),
   });
-  return { core, posts, logs, holder, takeoverFile };
+  return { core: h.core, posts: h.posts, logs: h.logs, holder, takeoverFile };
 }
 
 const LAUNCH = userMsg("launch", "2026-10-21T08:00:00.000Z");

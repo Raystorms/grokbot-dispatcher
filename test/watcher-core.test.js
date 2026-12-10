@@ -11,6 +11,7 @@ import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { formatLogLine, LOG_KEEP, makeLogger } from "../lib/watcher/logger.js";
 import { isReplaceableBy, makeStatusWriter, readPidFile } from "../lib/watcher/supervisor.js";
 import { THREAD_ID } from "./fixtures.js";
+import { coreHarness, OK } from "./helpers/core-harness.js";
 import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 
@@ -34,32 +35,32 @@ function thread(id, overrides = {}) {
 
 /** Core with recording fakes. `post` resolves through `respond` (default: 200). */
 function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, respond, now, ...rest } = {}) {
-  const posts = [];
-  const logs = [];
   /** What each state-file write held. */
   const writes = [];
-  const st = state ?? { createdAt: T0, threads: {} };
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    state,
+    createdAt: T0,
+    tracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    bots: dryRun ? {} : { CoreBot: ENTRY },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    baseline,
-    persist: () => writes.push(structuredClone(st)),
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
-    readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
-    post: async (entry, payload) => {
-      posts.push(payload);
-      return respond ? respond(posts.length) : { ok: true, status: 200, attempts: 1 };
+    wakePolicy: "all",
+    later: false,
+    persist: (st) => writes.push(structuredClone(st)),
+    post: async (_entry, payload, self) => {
+      self.posts.push(payload);
+      return respond ? respond(self.posts.length) : OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    canSend,
-    dryRun,
-    // A fixed clock just after the fixtures' completions (inside the stall window).
-    now: now ?? (() => Date.parse(AFTER) + 60_000),
-    ...rest,
+    extra: {
+      pendingWork,
+      baseline,
+      canSend,
+      dryRun,
+      // A fixed clock just after the fixtures' completions (inside the stall window).
+      now: now ?? (() => Date.parse(AFTER) + 60_000),
+      ...rest,
+    },
   });
-  return { core, posts, logs, writes };
+  return { core: h.core, posts: h.posts, logs: h.logs, writes };
 }
 
 describe("watcher core: first run and catch-up", () => {

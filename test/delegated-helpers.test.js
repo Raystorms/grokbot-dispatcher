@@ -3,7 +3,6 @@
 // the parent's `approve` / `answer` answer them on the helper's thread (lib/backend/t3/helper-requests.js).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { deriveNotifyState } from "../lib/wake/derive.js";
 import { helperBlock, helperRequestOf, helpersWaiting, shownRequestId } from "../lib/wake/helpers.js";
@@ -13,13 +12,11 @@ import { answerThreadQuestion, respondToApproval } from "../lib/backend/t3/threa
 import { buildReadView } from "../lib/backend/t3/thread-read.js";
 import { reviewWithFor } from "../lib/usage/review.js";
 import { THREAD_ID } from "./fixtures.js";
+import { coreHarness } from "./helpers/core-harness.js";
 
 const T0 = "2026-11-30T11:00:00.000Z";
 const at = (sec) => new Date(Date.parse(T0) + sec * 1000).toISOString();
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
 /** The parent: full access, its turn ended with a delegated task still out (so its own wake is held). */
 const parent = (o = {}) => ({
@@ -108,44 +105,26 @@ describe("deriveNotifyState with a helper waiting", () => {
 
 /** The watcher core with the parent tracked; `projections` by thread id answer its projection reads. */
 function setup() {
-  const posts = [];
-  const logs = [];
-  const clock = { now: Date.parse(T0) };
   const projections = new Map();
-  const core = createWatcherCore({
-    pendingWork,
-    state: { createdAt: "2026-11-30T06:00:00.000Z", threads: {} },
+  const h = coreHarness({
+    now: Date.parse(T0),
+    createdAt: "2026-11-30T06:00:00.000Z",
+    tracked: [{ bot: "CoreBot", threadId: THREAD_ID }],
     persist: () => true,
-    persistCoalesceMs: 60_000,
-    readTracked: () => [{ bot: "CoreBot", threadId: THREAD_ID }],
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+    extra: {
+      pendingWork,
+      persistCoalesceMs: 60_000,
+      later: () => {},
+      fetchProjection: async (threadId) => projections.get(threadId) ?? { runtimeRequests: [], turnItems: [] },
+      readSent: () => ({ messages: new Map(), requests: new Map() }),
+      lastReadAt: () => null,
+      readTakeovers: () => ({ threads: {} }),
+      updateTakeover: () => null,
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: () => {},
-    fetchProjection: async (threadId) => projections.get(threadId) ?? { runtimeRequests: [], turnItems: [] },
-    readSent: () => ({ messages: new Map(), requests: new Map() }),
-    lastReadAt: () => null,
-    readTakeovers: () => ({ threads: {} }),
-    updateTakeover: () => null,
   });
-  let seq = 1;
-  const show = async (sec, ...threads) => {
-    clock.now = Date.parse(at(sec));
-    if (threads.length) core.applyStreamValues(threads.map((thread) => ({ kind: "thread.updated", sequence: ++seq, thread })));
-    for (let i = 0; i < 3; i++) {
-      await core.evaluate();
-      await flush();
-    }
-  };
-  const start = async (...threads) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads });
-    await core.evaluate();
-  };
-  return { posts, logs, projections, show, start };
+  const show = (sec, ...threads) => h.showAt(Date.parse(at(sec)), ...threads);
+  const start = (...threads) => h.snapshot(threads, { flushAfter: false });
+  return { posts: h.posts, logs: h.logs, projections, show, start };
 }
 
 const helperProjection = (status = "pending") => ({
