@@ -9,6 +9,7 @@ import { THREAD_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 import { commitFile, gitIn, makeRepos, refusal } from "./repo-helpers.js";
 import { checkoutHolders, runSync } from "../lib/repo/sync.js";
+import { runProcess } from "../lib/repo/run.js";
 import { worktreeHolders } from "../lib/backend/t3/worktree-busy.js";
 import { t3ServerState } from "../lib/backend/t3/health.js";
 import { recordSession } from "../lib/state/session-registry.js";
@@ -52,6 +53,33 @@ describe("sync", () => {
     assert.equal(gitIn(r.app, "rev-parse", "HEAD"), ahead);
     assert.equal(readFileSync(path.join(r.app, "scratch.txt"), "utf8"), "keep me\n");
     assert.equal((await runSync({ repoPath: r.app }, free)).action, "up-to-date");
+  });
+
+  it("given the checkout it was just told, answers as it does without it and asks git less", async () => {
+    const answer = (known) => async () => {
+      const r = makeRepos();
+      commitFile(r.wt, "landed.txt", "x\n");
+      gitIn(r.wt, "push", "-q", "origin", "HEAD:main");
+      const asked = [];
+      const run = (cmd, args, o) => (asked.push(args.join(" ")), runProcess(cmd, args, o));
+      const sync = () => runSync({ repoPath: r.app, branch: "main", ...(known ? { known: { checkout: r.app } } : {}) }, { run, ...free });
+      const moved = await sync();
+      asked.length = 0;
+      const still = await sync();
+      return { moved, still, asked, head: gitIn(r.app, "rev-parse", "HEAD") };
+    };
+    const without = await answer(false)();
+    const given = await answer(true)();
+    const cut = (o) => [o.action, o.branch, o.from === o.to];
+    assert.deepEqual(cut(given.moved), ["fast-forwarded", "main", false]);
+    assert.deepEqual(cut(given.moved), cut(without.moved));
+    assert.deepEqual(cut(given.still), ["up-to-date", "main", true]);
+    assert.deepEqual(cut(given.still), cut(without.still));
+    assert.equal(given.moved.to, given.head, "the fast-forward's `to` is the new HEAD");
+    assert.equal(given.still.from, given.head);
+    // Fetch, the branch, origin's branch, status and HEAD (once: it is `from`, `local` and `to`).
+    assert.equal(given.asked.length, 5, given.asked.join("\n"));
+    assert.equal(without.asked.length, 6, "without it, it also asks for the checkout");
   });
 
   it("refuses over uncommitted changes, and moves nothing", async () => {
