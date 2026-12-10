@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runWorktreeCommand } from "../lib/worktree/prepare.js";
-import { executeWorktreePlan, listMergedBranches } from "../lib/worktree/git-runner.js";
+import { executeWorktreePlan, gatherWorktreeState, listMergedBranches } from "../lib/worktree/git-runner.js";
 import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { withHome } from "./cli-env.js";
 
@@ -581,6 +581,39 @@ describe("listMergedBranches (real git)", () => {
     assert.ok(merged.includes("feature/done"), merged.join(","));
     assert.ok(merged.includes("main"));
     assert.equal(merged.some((n) => /^[*+ ]/.test(n)), false);
+  });
+});
+
+describe("gatherWorktreeState (real git)", () => {
+  it("asks which branches are merged once for all the worktrees, and checks an ancestor only for a branch not in that list", () => {
+    const ctx = setupRepo();
+    const paths = [1, 2, 3, 4].map((n) => path.join(ctx.root, `wt-${n}`));
+    git(ctx.repo, "worktree", "add", "-q", "-b", "bot/merged", paths[0], "origin/main");
+    git(ctx.repo, "worktree", "add", "-q", "-b", "bot/own-work", paths[1], "origin/main");
+    writeFileSync(path.join(paths[1], "own.txt"), "work\n");
+    git(paths[1], "add", ".");
+    git(paths[1], "commit", "-qm", "own work");
+    git(ctx.repo, "worktree", "add", "-q", "-b", "bot/also-merged", paths[2], "origin/main");
+    git(ctx.repo, "worktree", "add", "-q", "--detach", paths[3], "origin/main");
+    const worktrees = [
+      { path: paths[0], branch: "bot/merged" },
+      { path: paths[1], branch: "bot/own-work" },
+      { path: paths[2], branch: "refs/heads/bot/also-merged" },
+      { path: paths[3], branch: null },
+    ];
+    const asked = [];
+    // No gh here: a branch with commits of its own is looked up as a squash merge, and finds none.
+    const spawnSync = (cmd, args, opts) => (asked.push([cmd, ...args].join(" ")), cmd === "gh" ? { status: 1, stdout: "", stderr: "" } : execFileSyncResult(cmd, args, opts));
+    const state = gatherWorktreeState(ctx.repo, worktrees, { spawnSync });
+    assert.equal(asked.filter((a) => a.startsWith("git branch --merged")).length, 1, asked.join("\n"));
+    assert.deepEqual(asked.filter((a) => a.includes("merge-base --is-ancestor")), ["git merge-base --is-ancestor bot/own-work origin/main"]);
+    assert.deepEqual(paths.map((p) => state.branchAncestorMerged[p]), [true, false, true, false]);
+    for (const p of paths) {
+      assert.ok(state.mergedBranches[p].includes("bot/merged") && state.mergedBranches[p].includes("main"), p);
+      assert.equal(state.mergedBranches[p].includes("bot/own-work"), false, p);
+    }
+    state.mergedBranches[paths[0]].push("changed");
+    assert.equal(state.mergedBranches[paths[1]].includes("changed"), false, "each worktree has its own list");
   });
 });
 

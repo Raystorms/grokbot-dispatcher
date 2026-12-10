@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -117,6 +117,26 @@ describe("notify config", () => {
     assert.equal(removeBotNotifyConfig("COREBOT", deps), true);
     assert.deepEqual(readNotifyConfig(deps).bots, {});
     assert.deepEqual(describeBotConfig("x", null), { bot: "x", configured: false });
+  });
+
+  it("reads what is on disk now: a changed, emptied or removed file shows at the next read, and a caller's changes stay its own", () => {
+    const deps = tmpDeps();
+    assert.deepEqual(readNotifyConfig(deps).bots, {}, "no file");
+    setBotNotifyConfig("CoreBot", { url: "https://hooks.example/1", key: "k1" }, deps);
+    const first = readNotifyConfig(deps);
+    assert.equal(first.bots.CoreBot.key, "k1");
+    first.bots.CoreBot.key = "changed by the caller";
+    first.bots.KitBot = { url: "https://x.example", key: "k" };
+    assert.deepEqual(Object.keys(readNotifyConfig(deps).bots), ["CoreBot"]);
+    assert.equal(readNotifyConfig(deps).bots.CoreBot.key, "k1");
+    setBotNotifyConfig("CoreBot", { url: "https://hooks.example/1", key: "k2" }, deps);
+    assert.equal(readNotifyConfig(deps).bots.CoreBot.key, "k2");
+    writeFileSync(deps.configFile, "not json");
+    assert.deepEqual(readNotifyConfig(deps).bots, {}, "damaged: read as empty");
+    writeFileSync(deps.configFile, JSON.stringify({ bots: { KitBot: { url: "https://hooks.example/2", key: "k3" } }, userName: "Alex" }));
+    assert.deepEqual([Object.keys(readNotifyConfig(deps).bots), readNotifyConfig(deps).userName], [["KitBot"], "Alex"]);
+    rmSync(deps.configFile);
+    assert.deepEqual(readNotifyConfig(deps).bots, {}, "removed");
   });
 
   it("parses watch/notify flags", () => {
