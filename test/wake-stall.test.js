@@ -6,7 +6,8 @@ import { isCoveredBy } from "../lib/watcher/core/planning.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { wakeReason } from "../lib/wake/statuses.js";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
-import { T_DONE, at, MIN, SUBAGENT, SUBAGENT_2, RUN, flush, shell, projection, setup } from "./wake-helpers.js";
+import { T_DONE, at, MIN, SUBAGENT, SUBAGENT_2, RUN, shell, projection, setup } from "./wake-helpers.js";
+import { flush } from "./helpers/core-harness.js";
 
 /** deriveNotifyState with the thread's pending work as the T3 backend reports it. */
 const deriveNotifyState = (t, nowMs, options = {}) => deriveBare(t, nowMs, { pendingWork: pendingWork(t), ...options });

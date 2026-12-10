@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { buildNotifyPayload } from "../lib/wake/payload.js";
 import { deriveNotifyState } from "../lib/wake/derive.js";
 import { setLimitAutoResume } from "../lib/backend/t3/limits.js";
@@ -10,6 +9,7 @@ import { awaitingFromProjection, awaitingFromShell, endsWithQuestion } from "../
 import { landingOf, observeLanding } from "../lib/backend/t3/send-landing.js";
 import { classifyNewUserMessages } from "../lib/takeover.js";
 import { buildReadView, limitStop, messageAuthor } from "../lib/backend/t3/thread-read.js";
+import { coreHarness } from "./helpers/core-harness.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const AFTER = "2026-10-27T08:00:00.000Z";
@@ -32,24 +32,17 @@ const limited = (extra = {}) =>
   shell({ status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: RESET, lastError: "You've hit your session limit · resets 1pm", ...extra });
 
 function setup(extra = {}) {
-  const posts = [];
-  const core = createWatcherCore({
+  // No clock timers and no log here: the core's own `later` and a silent `log`.
+  const h = coreHarness({
+    now: Date.parse(AFTER) + 60_000,
+    createdAt: T0,
+    bots: { CoreBot: ENTRY },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state: { createdAt: T0, threads: {} },
-    baseline: false,
-    persist: () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: ENTRY } }),
-    post: async (entry, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
-    },
-    log: () => {},
-    now: () => Date.parse(AFTER) + 60_000,
-    ...extra,
+    wakePolicy: "all",
+    later: false,
+    extra: { baseline: false, log: () => {}, ...extra },
   });
-  return { core, posts };
+  return { core: h.core, posts: h.posts };
 }
 
 describe("usage-limit stops", () => {

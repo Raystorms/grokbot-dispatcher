@@ -4,7 +4,8 @@ import { isDevServerCmd, isLauncherCmd } from "../lib/worktree/jobs/dev-servers.
 import { jobHoldRelease } from "../lib/watcher/core/holds-jobs-release.js";
 import { nextHint } from "../lib/wake/hints.js";
 import { isDevServerJob, jobRecord, summarizeJobs } from "../lib/worktree/jobs/index.js";
-import { MIN, DONE_MS, at, WT, flush, proc, processTable, shell, setup } from "./job-hold-helpers.js";
+import { MIN, DONE_MS, at, WT, proc, processTable, shell, setup } from "./job-hold-helpers.js";
+import { flush } from "./helpers/core-harness.js";
 
 const NODE = '"C:\\Program Files\\nodejs\\node.exe"';
 const NPM_BIN = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin";
