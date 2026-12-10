@@ -2,36 +2,18 @@
 // display name is kept once and only shown (thread titles, threads/sessions output), and a rename is `--bot-name`.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { botDisplayName, botWorktreeTag, isBotId, parseBotId, readBots, setBotName, validateBotName } from "../lib/state/bots.js";
 import { applyBotFlags } from "../lib/cli/bot-flags.js";
 import { botTitle, titleNameFor } from "../lib/thread-title.js";
 import { findBotConfig, readNotifyConfig } from "../lib/state/notify-config.js";
 import { recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { listBotWorktrees } from "../lib/worktree/paths.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { runCli, withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { BOT_ID, BOT_TAG, OTHER_BOT_ID } from "./fixtures.js";
 import { botThreads, upsertThread } from "../lib/state/thread-store.js";
-
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
-
-function tempHome() {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-bots-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-}
-
-function cli(home, args) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      resolve({ code: error ? error.code : 0, json: JSON.parse(stdout.trim().split("\n").pop()) });
-    });
-  });
-}
 
 describe("agent IDs", () => {
   it("--bot takes a UUID in any case and keeps it lower-case; anything else is bot-id-invalid with how to migrate", () => {
@@ -43,7 +25,7 @@ describe("agent IDs", () => {
   });
 
   it("applyBotFlags checks --bot in place and keeps --bot-name; --bot-name alone is refused", async () => {
-    await withHome(tempHome(), () => {
+    await withHome(tempHome("gd-bots-"), () => {
       const parsed = { values: { bot: BOT_ID.toUpperCase(), "bot-name": "CoreBot" } };
       assert.deepEqual(applyBotFlags(parsed), { name: "CoreBot", previous: null, changed: true });
       assert.equal(parsed.values.bot, BOT_ID);
@@ -57,7 +39,7 @@ describe("agent IDs", () => {
 
 describe("display names", () => {
   it("are kept once per bot; a rename is the same call with the new name, and an unchanged one writes nothing", async () => {
-    await withHome(tempHome(), () => {
+    await withHome(tempHome("gd-bots-"), () => {
       assert.equal(botDisplayName(BOT_ID), null);
       assert.deepEqual(setBotName(BOT_ID, " CoreBot "), { name: "CoreBot", previous: null, changed: true });
       assert.deepEqual(setBotName(BOT_ID.toUpperCase(), "CoreBot"), { name: "CoreBot", previous: "CoreBot", changed: false });
@@ -84,7 +66,7 @@ describe("display names", () => {
   });
 
   it("worktrees are named after the first 8 characters of the ID unless the bot kept a tag (its old name)", async () => {
-    await withHome(tempHome(), () => {
+    await withHome(tempHome("gd-bots-"), () => {
       assert.equal(botWorktreeTag(BOT_ID), BOT_TAG);
       const lines = [{ path: "/dev/app" }, { path: `/dev/app-wt-${BOT_TAG}-1` }, { path: "/dev/app-wt-CoreBot-2" }];
       assert.deepEqual(listBotWorktrees(lines, "/dev/app", botWorktreeTag(BOT_ID)).map((w) => w.index), [1]);
@@ -97,7 +79,7 @@ describe("display names", () => {
 
 describe("lookup by ID", () => {
   it("the bot's files, webhook entry and sent messages are all found by its ID", async () => {
-    const home = tempHome();
+    const home = tempHome("gd-bots-");
     const dir = path.join(home, ".grokbot-dispatcher");
     writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots: { [BOT_ID]: { url: "https://hooks.example.com/a", key: "k", header: "Authorization" } } }));
     await withHome(home, () => {
@@ -116,17 +98,17 @@ describe("lookup by ID", () => {
 
 describe("the CLI with --bot <id> and --bot-name", () => {
   it("any command keeps --bot-name; a second one renames the bot; threads --bot shows the name", async () => {
-    const home = tempHome();
+    const home = tempHome("gd-bots-");
     const dir = path.join(home, ".grokbot-dispatcher");
     writeFileSync(path.join(dir, "notify.json"), JSON.stringify({ bots: { [BOT_ID]: { url: "https://hooks.example.com/secret-path", key: "k-secret-value", header: "Authorization" } } }));
-    const first = await cli(home, ["notify", "list", "--bot", BOT_ID.toUpperCase(), "--bot-name", "CoreBot"]);
+    const first = await runCli(["notify", "list", "--bot", BOT_ID.toUpperCase(), "--bot-name", "CoreBot"], { home });
     assert.equal(first.json.ok, true);
     assert.deepEqual(first.json.bots.map((b) => [b.bot, b.name]), [[BOT_ID, "CoreBot"]]);
     assert.doesNotMatch(JSON.stringify(first.json), /secret-path|k-secret-value/);
-    const renamed = await cli(home, ["bot", "list", "--bot", BOT_ID, "--bot-name", "GuideBot"]);
+    const renamed = await runCli(["bot", "list", "--bot", BOT_ID, "--bot-name", "GuideBot"], { home });
     assert.deepEqual(renamed.json.bots, [{ id: BOT_ID, name: "GuideBot", webhook: true, threads: 0 }]);
     assert.deepEqual(renamed.json.legacy, []);
-    const bad = await cli(home, ["bot", "list", "--bot", BOT_ID, "--bot-name", "Guide · Bot"]);
+    const bad = await runCli(["bot", "list", "--bot", BOT_ID, "--bot-name", "Guide · Bot"], { home });
     assert.equal(bad.json.code, "bot-name-invalid");
     await withHome(home, () => assert.equal(botDisplayName(BOT_ID), "GuideBot"));
   });

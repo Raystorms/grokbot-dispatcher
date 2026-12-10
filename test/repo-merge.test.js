@@ -1,12 +1,10 @@
 // `merge --bot <id> --pr <n>`: gate, merge at the gated head, settle the PR's thread, sync; never from inside a thread.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { BOT_ID, OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { cliEnv, runCliSync, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { fakeGh, gitIn, makeRepos, prFields, quick } from "./repo-helpers.js";
 import { resolveMergeMethod } from "../lib/repo/merge-method.js";
@@ -19,7 +17,6 @@ import { ARCHIVED_NOTE, getThread, setKeepOpen, settleThreads, upsertThread } fr
 
 guardChildProcesses();
 
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const BOT = "CoreBot";
 const refusal = async (fn) => {
   try {
@@ -347,7 +344,7 @@ describe("merge never runs inside a dispatched thread", () => {
   it("the CLI says so with its code, and changes nothing", () => {
     const r = makeRepos();
     const env = cliEnv(r.home, { GROKBOT_DISPATCHER_THREAD: "claude", PATH: process.env.PATH });
-    const res = spawnSync(process.execPath, [BIN, "merge", "--bot", BOT_ID, "--pr", "7", "--repo-path", r.app], { cwd: r.root, env, encoding: "utf8" });
+    const res = runCliSync(["merge", "--bot", BOT_ID, "--pr", "7", "--repo-path", r.app], { cwd: r.root, env, timeoutMs: 0 });
     const out = JSON.parse(res.stdout);
     assert.equal(res.status, 1);
     assert.deepEqual([out.ok, out.code], [false, "merge-in-thread"]);
@@ -356,7 +353,7 @@ describe("merge never runs inside a dispatched thread", () => {
   it("the CLI checks its arguments", () => {
     const r = makeRepos();
     const env = cliEnv(r.home);
-    const bad = (args) => JSON.parse(spawnSync(process.execPath, [BIN, ...args], { cwd: r.root, env, encoding: "utf8" }).stdout).error;
+    const bad = (args) => JSON.parse(runCliSync(args, { cwd: r.root, env, timeoutMs: 0 }).stdout).error;
     assert.match(bad(["gate"]), /gate requires --pr <number>/);
     assert.match(bad(["merge", "--bot", BOT_ID, "--pr", "7", "--method", "octopus"]), /--method is one of merge, squash, rebase/);
     assert.match(bad(["sync"]), /sync requires --repo-path/);

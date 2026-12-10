@@ -3,13 +3,11 @@
 // had as separate copies.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { BOT_ID, CLAUDE_SESSION_UUID, codexUuid } from "./fixtures.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { cliEnv, runCli, withHome } from "./cli-env.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
 import { codexBackend } from "../lib/backend/codex/backend.js";
 import { threadIdFor } from "../lib/backend/claude/sessions.js";
@@ -19,16 +17,7 @@ import { mayRun } from "../lib/backend/claude/helpers.js";
 import { isoFromSec } from "../lib/backend/codex/helpers.js";
 import { isPidAlive } from "../lib/process-util.js";
 
-const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const CODEX_THREAD = `codex-${codexUuid(1)}`;
-
-function runCli(args, env) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      resolve({ code: error ? error.code : 0, stdout });
-    });
-  });
-}
 
 /** A temp home holding one claude and one codex session. */
 function homeWithSessions() {
@@ -56,7 +45,7 @@ describe("a command a backend can't do", () => {
     try {
       for (const { backend, thread, command, error } of REFUSALS) {
         const env = cliEnv(home, { GROKBOT_DISPATCHER_BACKEND: backend });
-        const out = await runCli([command, "--bot", BOT_ID, "--bot-name", "CoreBot", "--thread", thread, "--name", "x"], env);
+        const out = await runCli([command, "--bot", BOT_ID, "--bot-name", "CoreBot", "--thread", thread, "--name", "x"], { env });
         assert.equal(out.code, 1, `${backend} ${command}`);
         assert.equal(out.stdout, `${JSON.stringify({ ok: false, error, code: "unsupported-capability" })}
 `, `${backend} ${command}`);

@@ -3,7 +3,6 @@
 // CLI drives a fake `claude` binary (test/helpers/fake-claude.mjs) as it drives the real one.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,7 +10,7 @@ import { Readable } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOT_ID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { cliEnv, runCli, withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { openWorker } from "../lib/backend/index.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
@@ -33,7 +32,6 @@ guardChildProcesses();
 
 const FIX = fileURLToPath(new URL("./fixtures/claude-2.1.312/", import.meta.url));
 const FAKE = fileURLToPath(new URL("./helpers/fake-claude.mjs", import.meta.url));
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const BOT = BOT_ID;
 const THREAD = threadIdFor(CLAUDE_SESSION_UUID);
 const SHORT = CLAUDE_SESSION_UUID.slice(0, 8);
@@ -196,10 +194,7 @@ describe("which session a hook's event is for", () => {
       const env = cliEnv(home, { ...sessionSettings({ home: path.join(home, ".grokbot-dispatcher") }).env, CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: OTHER_CLAUDE_SESSION_UUID });
       const args = sessionSettings().hooks.Stop[0].hooks[0].args.slice(1);
       const input = JSON.stringify({ session_id: CLAUDE_SESSION_UUID, hook_event_name: "Stop", last_assistant_message: "Done in the first session." });
-      const out = await new Promise((resolve) => {
-        const child = execFile(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout) => resolve({ code: error ? error.code : 0, json: JSON.parse(stdout.trim()) }));
-        child.stdin.end(input);
-      });
+      const out = await runCli(args, { env, input });
       assert.equal(out.code, 0);
       assert.equal(out.json.sessionId, CLAUDE_SESSION_UUID);
       ingestHookEvents("claude");
@@ -208,21 +203,6 @@ describe("which session a hook's event is for", () => {
     });
   });
 });
-
-/** Run the CLI (no watcher) with the fake claude binary; `extra` env on top. */
-function runCli(args, env) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      let json = null;
-      try {
-        json = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-      } catch {
-        json = null;
-      }
-      resolve({ code: error ? error.code : 0, json });
-    });
-  });
-}
 
 describe("the CLI on the claude backend", { skip: process.platform === "win32" ? "the fake claude binary is a POSIX script" : false }, () => {
   it("launch, read, send, stop and approve go through the claude binary, without the inherited CLAUDE* variables", async () => {
@@ -248,12 +228,12 @@ describe("the CLI on the claude backend", { skip: process.platform === "win32" ?
     });
     const calls = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
-    const launched = await runCli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "haiku", "--title", "Fix tests", "--prompt", "Fix the failing test", "--local", "--project", project, "--group", "ship"], env);
+    const launched = await runCli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "haiku", "--title", "Fix tests", "--prompt", "Fix the failing test", "--local", "--project", project, "--group", "ship"], { env });
     assert.equal(launched.json?.ok, true, JSON.stringify(launched.json));
     assert.equal(launched.json.threadId, THREAD);
     // Its wake group is kept with the thread: taking it out says which group it left.
     assert.equal(launched.json.group, "ship");
-    const ungrouped = await runCli(["group", "--bot", BOT, "--thread", SHORT, "--off"], env);
+    const ungrouped = await runCli(["group", "--bot", BOT, "--thread", SHORT, "--off"], { env });
     assert.deepEqual([ungrouped.json?.ok, ungrouped.json?.left], [true, "ship"], JSON.stringify(ungrouped.json));
     assert.deepEqual(launched.json.session, { sessionId: CLAUDE_SESSION_UUID, id: SHORT, name: "CoreBot-fix-tests", open: `claude attach ${SHORT}`, list: "claude agents" });
     const bg = calls().find((c) => c.args[0] === "--bg");
@@ -265,7 +245,7 @@ describe("the CLI on the claude backend", { skip: process.platform === "win32" ?
     const dir = path.join(config, "projects", projectDirName(project));
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, `${CLAUDE_SESSION_UUID}.jsonl`), readFileSync(path.join(FIX, "transcript.jsonl"), "utf8").replaceAll("session-0001", CLAUDE_SESSION_UUID));
-    const read = await runCli(["read", SHORT, "--bot", BOT, "--last", "1"], env);
+    const read = await runCli(["read", SHORT, "--bot", BOT, "--last", "1"], { env });
     assert.equal(read.json?.ok, true, JSON.stringify(read.json));
     assert.deepEqual(read.json.items.map((i) => i.text), ["BRANCH-B"]);
     assert.equal(read.json.session.open, `claude attach ${SHORT}`);
@@ -275,30 +255,30 @@ describe("the CLI on the claude backend", { skip: process.platform === "win32" ?
     Object.assign(s.agents[0], { status: "idle", state: "done" });
     writeFileSync(state, JSON.stringify(s));
     const before = calls().length;
-    const sent = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR", "--key", "open-pr-1"], env);
+    const sent = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR", "--key", "open-pr-1"], { env });
     assert.equal(sent.json?.ok, true, JSON.stringify(sent.json));
     assert.deepEqual([sent.json.landed, sent.json.restarted], ["started", true]);
     // A retry with the same key (its reply lost) gets that output back and sends nothing; other text under it is refused.
     const sentCalls = calls().length;
-    const again = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR", "--key", "open-pr-1"], env);
+    const again = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Now open a PR", "--key", "open-pr-1"], { env });
     assert.deepEqual([again.json?.ok, again.json?.replayed, again.json?.messageId], [true, true, sent.json.messageId], JSON.stringify(again.json));
     assert.equal(calls().length, sentCalls, "nothing reached Claude Code");
-    const reused = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Something else", "--key", "open-pr-1"], env);
+    const reused = await runCli(["send", "--bot", BOT, "--thread", SHORT, "--prompt", "Something else", "--key", "open-pr-1"], { env });
     assert.deepEqual([reused.json?.ok, reused.json?.code], [false, "command-key-reused"], JSON.stringify(reused.json));
     const used = calls().slice(before).filter((c) => c.args[0] !== "agents").map((c) => c.args);
     assert.deepEqual(used, [["stop", SHORT], ["--resume", CLAUDE_SESSION_UUID, "--bg", "--", "Now open a PR"]]);
 
-    const stopped = await runCli(["stop", "--bot", BOT, "--thread", THREAD], env);
+    const stopped = await runCli(["stop", "--bot", BOT, "--thread", THREAD], { env });
     assert.deepEqual([stopped.json?.ok, stopped.json?.stopped], [true, true]);
-    const approve = await runCli(["approve", "--bot", BOT, "--thread", THREAD, "--decision", "accept"], env);
+    const approve = await runCli(["approve", "--bot", BOT, "--thread", THREAD, "--decision", "accept"], { env });
     assert.equal(approve.json?.code, "unsupported-capability");
-    const threads = await runCli(["threads", "--bot", BOT], env);
+    const threads = await runCli(["threads", "--bot", BOT], { env });
     assert.deepEqual(threads.json.threads.map((t) => [t.threadId, t.backend]), [[THREAD, "claude"]]);
   });
 
   it("T3's launch takes no --remote-control, and fails before T3 is asked anything", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-claude-t3-"));
-    const out = await runCli(["launch", "--bot", BOT, "--project", "app", "--instance", "codex", "--model", "m", "--title", "t", "--prompt", "p", "--remote-control"], cliEnv(home));
+    const out = await runCli(["launch", "--bot", BOT, "--project", "app", "--instance", "codex", "--model", "m", "--title", "t", "--prompt", "p", "--remote-control"], { home });
     assert.equal(out.json?.ok, false);
     assert.match(out.json.error, /--remote-control is not an option of the "t3" backend/);
   });

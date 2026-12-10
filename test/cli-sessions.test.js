@@ -4,11 +4,8 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { CAPABILITIES, openWorker, registerBackend } from "../lib/backend/index.js";
 import { hookInboxDir, notifyConfigPath } from "../lib/paths.js";
 import { writeJsonAtomic } from "../lib/json-store.js";
@@ -22,14 +19,14 @@ import { assertBotMaySendInto } from "../lib/state/thread-access.js";
 import { run as runSend } from "../lib/cli/commands/send.js";
 import { run as runCompact } from "../lib/cli/commands/compact.js";
 import { run as runTakeover } from "../lib/cli/commands/takeover.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { cliEnv, runCliSync, withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { fakeTimers } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
 import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const BACKEND = "fakecli";
 const BOT = "CoreBot";
 const THREAD = "fakecli-th_1";
@@ -111,12 +108,6 @@ async function webhook() {
   return { posts, server, url: `http://127.0.0.1:${server.address().port}/wake` };
 }
 
-function newHome() {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-cli-sessions-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-}
-
 /** A bot that launched one CLI session (thread log, sent log with its launch prompt, registry), wakes to `url`. */
 function launchSession(url) {
   writeJsonAtomic(notifyConfigPath(), { bots: { [BOT]: { url, key: "Bearer test-key" } }, wake: { [BOT]: { wakePolicy: "all" } } });
@@ -173,7 +164,7 @@ async function until(cond, what) {
 
 describe("session registry", () => {
   it("records each session with backend, ids, name, worktree, branch, start and state", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, name: "CoreBot-fix", worktree: "/Users/me/wt/fix", branch: "fix/a", startedAt: T0 });
       recordSession({ bot: "KitBot", backend: "otherc", sessionId: "sess_2", state: "idle", startedAt: "2026-10-29T08:00:00.000Z" });
       assert.deepEqual(sessionSummary(findSession(THREAD)), {
@@ -186,7 +177,7 @@ describe("session registry", () => {
   });
 
   it("refuses a thread id or session id already taken, and ids that could be paths", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION });
       assert.throws(() => recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: "sess_9" }), /already/);
       assert.throws(() => recordSession({ bot: BOT, backend: BACKEND, threadId: "fakecli-th_2", sessionId: SESSION }), /already thread/);
@@ -201,7 +192,7 @@ describe("session registry", () => {
   });
 
   it("keeps a stopped session however long ago it stopped (no session retires on a timer)", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "stopped" });
       updateSessions(() => {}, { now: () => Date.now() + 31 * 24 * 3600_000 });
       updateSessions(() => {}, { now: () => Date.now() + 400 * 24 * 3600_000 });
@@ -212,7 +203,7 @@ describe("session registry", () => {
 
 describe("hook event files", () => {
   it("never hold the prompt; the message and approval detail are redacted and cut", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       writeHookEvent({ backend: BACKEND, event: "prompt-submitted", sessionId: SESSION, prompt: "deploy with password=hunter2hunter2" });
       writeHookEvent({ backend: BACKEND, event: "turn-ended", sessionId: SESSION, message: `done, api_key=sk-${"x".repeat(40)} ${"y".repeat(9000)}` });
       writeHookEvent({ backend: BACKEND, event: "approval-requested", sessionId: SESSION, approval: { kind: "command", detail: `curl -H 'Authorization: ${["Bearer", "abcdefghijklmnopqrstuvwxyz0123456789"].join(" ")}' https://example.com` } });
@@ -231,7 +222,7 @@ describe("hook event files", () => {
   });
 
   it("an inbox that is full takes no more", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       const dir = hookInboxDir(BACKEND);
       mkdirSync(dir, { recursive: true });
       for (let i = 0; i < HOOK_INBOX_MAX_FILES; i++) writeFileSync(path.join(dir, `${String(1e12 + i).padStart(13, "0")}-${"0".repeat(20)}-${"0".repeat(8)}.json`), "{}");
@@ -240,7 +231,7 @@ describe("hook event files", () => {
   });
 
   it("broken, oversized, unknown and path-like events are dropped safely; a good one after them still applies", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       const dir = hookInboxDir(BACKEND);
       mkdirSync(dir, { recursive: true });
@@ -279,7 +270,7 @@ describe("hook event files", () => {
   });
 
   it("an event for a session not recorded yet waits a while, then is dropped", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       const t = Date.now();
       writeHookEvent({ backend: BACKEND, event: "prompt-submitted", sessionId: SESSION, prompt: LAUNCH_PROMPT }, { now: () => t });
       assert.deepEqual(ingestHookEvents(BACKEND, { now: () => t + 1000 }), { applied: 0, dropped: 0 });
@@ -293,7 +284,7 @@ describe("hook event files", () => {
   });
 
   it("a turn's end can say it was interrupted or failed; an approval answered elsewhere is no longer pending", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       cli.prompt(LAUNCH_PROMPT);
       cli.approval("rm -rf build");
@@ -323,7 +314,7 @@ describe("hook event files", () => {
   });
 
   it("events released after a failed apply come back for the next drain", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       writeHookEvent({ backend: BACKEND, event: "session-ended", sessionId: SESSION });
       const first = claimHookEvents(BACKEND);
       assert.deepEqual(first.events.map((e) => e.event), ["session-ended"]);
@@ -336,7 +327,7 @@ describe("hook event files", () => {
   });
 
   it("a claim a dead watcher left is taken again in its place, and counts once", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       // A watcher claimed the prompt and died before writing the registry; the turn's end came after.
       cli.prompt(LAUNCH_PROMPT);
@@ -351,7 +342,7 @@ describe("hook event files", () => {
   });
 
   it("a whole drain applied and not deleted (a crash) counts once when it is taken again", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       const dir = hookInboxDir(BACKEND);
       for (let i = 0; i < HOOK_DRAIN_MAX; i++) cli.prompt(`step ${i}`);
@@ -367,7 +358,7 @@ describe("hook event files", () => {
   });
 
   it("folders named like events never hold up the events behind them", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       const dir = hookInboxDir(BACKEND);
       mkdirSync(dir, { recursive: true });
@@ -379,9 +370,9 @@ describe("hook event files", () => {
   });
 
   it("the hook command writes the event from the hook's own JSON, never printing or keeping the prompt", () => {
-    const home = newHome();
+    const home = tempHome("gd-cli-sessions-");
     const env = cliEnv(home);
-    const hook = (args, input) => spawnSync(process.execPath, [BIN, "hook", "--backend", BACKEND, ...args], { env, input, encoding: "utf8", timeout: 20_000 });
+    const hook = (args, input) => runCliSync(["hook", "--backend", BACKEND, ...args], { env, input, timeoutMs: 20_000 });
     const ok = hook(["--event", "prompt-submitted"], JSON.stringify({ session_id: SESSION, prompt: "use token=abc123abc123abc123", hook_event_name: "UserPromptSubmit" }));
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     const out = JSON.parse(ok.stdout);
@@ -422,7 +413,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("each hook event gives the wake a T3 thread gives: approval, the turn's end with its message, a stop mid-turn", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
       await poll();
@@ -467,7 +458,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("a prompt the bot didn't send is the user stepping in: paused silently; while the user has it the bot sends nothing; handback sends nothing", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
       await poll();
@@ -516,7 +507,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("a turn that ended unseen behind the next one still wakes the bot", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
       cli.prompt(LAUNCH_PROMPT, "2026-10-29T07:00:01.000Z");
@@ -536,7 +527,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("the user's turns while they have the session all land before a handback, so none comes out after it", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
       cli.prompt(LAUNCH_PROMPT);
@@ -561,7 +552,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("a repeat after many other prompts still gets its own id", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       recordSentMessage(BOT, THREAD, nextSentPromptId(BOT, THREAD, "continue"));
       cli.prompt("continue");
@@ -578,7 +569,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("several turns ending between two looks each wake the bot", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
       cli.prompt(LAUNCH_PROMPT, "2026-10-29T07:00:01.000Z");
@@ -604,7 +595,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("the user typing words the bot sent before is still stepping in", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       launchSession(hook.url);
       const { poll } = openLane(fake.backend);
       await poll();
@@ -638,7 +629,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("the stream sends each changed session as it changes", async () => {
-    await withHome(newHome(), async () => {
+    await withHome(tempHome("gd-cli-sessions-"), async () => {
       recordSession({ bot: BOT, backend: BACKEND, threadId: THREAD, sessionId: SESSION, state: "idle" });
       const timers = fakeTimers();
       const got = [];
@@ -659,7 +650,7 @@ describe("a CLI session in the watcher", () => {
   });
 
   it("a T3 thread is refused once taken over, not while only paused by the user's typing", async () => {
-    await withHome(newHome(), () => {
+    await withHome(tempHome("gd-cli-sessions-"), () => {
       updateTakeover("th_t3", () => ({ bot: BOT, state: "paused", at: T0 }));
       assert.doesNotThrow(() => assertBotMaySendInto("th_t3"));
       updateTakeover("th_t3", () => ({ bot: BOT, state: "taken-over", at: T0 }));

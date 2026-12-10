@@ -2,17 +2,15 @@
 // key; macOS: a LaunchAgent. Per user, removable, no admin rights.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { cliEnv } from "./cli-env.js";
+import { BIN, cliEnv, runCliSync } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 import { AGENT_LABEL, launchAgentPath, loginStartStatus, parseRegQuery, RUN_KEY, RUN_VALUE, RUN_VALUE_MAX, setLoginStart, windowsCommand, windowsScript, windowsScriptPath } from "../lib/watcher/login-start.js";
 import { DATA_DIR_ENV } from "../lib/paths.js";
 
-const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
-const tempHome = () => realpathSync(mkdtempSync(path.join(tmpdir(), "gd-login-")));
+const tempHome = () => tempDir("gd-login-", { real: true });
 
 /** `reg.exe` as far as these commands go, over an in-memory Run key: what it prints and how it exits. */
 function fakeReg() {
@@ -126,7 +124,7 @@ describe("login start: macOS (a LaunchAgent)", () => {
     const home = tempHome();
     const env = cliEnv(home);
     const cli = (...args) => {
-      const r = spawnSync(process.execPath, [BIN, ...args], { env, encoding: "utf8" });
+      const r = runCliSync(args, { env, timeoutMs: 0 });
       return { code: r.status, out: JSON.parse(r.stdout) };
     };
     const on = cli("watch", "--login", "on");

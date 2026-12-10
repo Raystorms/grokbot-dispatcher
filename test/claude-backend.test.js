@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLAUDE_COPY_UUID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
 import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
 import { launchSession, promptLanding, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
@@ -35,8 +36,7 @@ const T0 = "2026-10-29T09:00:00.000Z";
 
 /** A temp home with a worktree folder and, under ~/.claude, the recorded transcript as this session's. */
 function newHome({ transcript = true } = {}) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-claude-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+  const home = tempHome("gd-claude-");
   const worktree = path.join(home, "work", "app-wt-CoreBot-1");
   mkdirSync(worktree, { recursive: true });
   if (transcript) {

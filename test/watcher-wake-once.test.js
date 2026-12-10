@@ -3,10 +3,8 @@
 // gets the reminder.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { withHome } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 import { deriveNotifyState, IDLE_UNSETTLED_MS } from "../lib/wake/derive.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { MAX_DELIVERY_ROUNDS } from "../lib/watcher/core/constants.js";
@@ -62,7 +60,7 @@ function watcher(backend, clock, { post, worktreeSignals, readSent } = {}) {
   return { core: h.core, posts: h.posts, tick, show, stop };
 }
 
-const home = () => realpathSync(mkdtempSync(path.join(tmpdir(), "gd-wake-once-")));
+const home = () => tempDir("gd-wake-once-", { real: true });
 
 describe("one wake per finished turn", () => {
   for (const backend of ["t3", "claude", "codex"]) {

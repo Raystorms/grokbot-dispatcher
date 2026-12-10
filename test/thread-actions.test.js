@@ -4,7 +4,7 @@
 // (the store's `settled-takeovers` migration).
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CAPABILITIES, openWorker, registerBackend } from "../lib/backend/index.js";
@@ -26,14 +26,11 @@ import { takeoverStatePath } from "../lib/paths.js";
 import { BOT_ID, OTHER_BOT_ID, codexUuid } from "./fixtures.js";
 import { archiveAwareHandlers, startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 
 const NAME = "organizer";
 const T0 = "2026-10-20T08:00:00.000Z";
-const newHome = () => {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-thread-actions-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-};
+const newHome = () => tempHome("gd-thread-actions-");
 
 /** What T3 answers for a thread it has archived: the real error the T3 client builds from the rejection. */
 const archivedRejection = (m, id, what = "is archived") =>

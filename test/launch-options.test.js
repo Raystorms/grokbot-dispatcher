@@ -1,31 +1,20 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { t3Backend } from "../lib/backend/t3/backend.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { readSentLog } from "../lib/state/sent-log.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { runCli, withHome } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 import { setBotName } from "../lib/state/bots.js";
 import { botThreads } from "../lib/state/thread-store.js";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
-
-/** Run the CLI in an empty home (no T3, no watcher); stdout's one JSON object and the exit code. */
-function cli(args) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-launch-opts-"));
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      rmSync(home, { recursive: true, force: true });
-      resolve({ code: error ? error.code : 0, json: JSON.parse(stdout) });
-    });
-  });
-}
+/** Run the CLI in an empty home (no T3, no watcher): the exit code and stdout's one JSON object. */
+const cli = (args) => runCli(args, { home: tempDir("gd-launch-opts-") });
 
 describe("launch options: what the backend needs", () => {
   it("t3 needs a project and a provider instance", () => {

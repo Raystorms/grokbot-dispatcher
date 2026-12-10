@@ -22,10 +22,10 @@ import {
 import { readPromptForCommand } from "../lib/cli/flag-values.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { BOT_ID } from "./fixtures.js";
-import { cliEnv } from "./cli-env.js";
+import { cliEnv, runCliSync } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BIN = path.join(ROOT, "bin", "grokbot-dispatcher.mjs");
 const PROMPT = 'Fix the "login" bug.\r\nThen run the tests: 100% must pass.\r\nReport back.';
 
 /** A Windows command line for `args`, quoted as PowerShell and .NET quote one for a program. */
@@ -70,10 +70,9 @@ function throughCmd(args) {
   return { argv: splitWindows(firstLine), env: { [SHIM_ENV]: "cmd", [CMDLINE_ENV]: cmdline } };
 }
 
-function cli(args, { input, env = {} } = {}) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-prompt-"));
-  const r = spawnSync(process.execPath, [BIN, ...args], { env: { ...cliEnv(home), ...env }, input, encoding: "utf8", timeout: 30_000 });
-  return { code: r.status, json: JSON.parse(r.stdout), stderr: r.stderr };
+function cli(args, { input, env } = {}) {
+  const r = runCliSync(args, { home: tempDir("gd-prompt-"), env, input });
+  return { code: r.code, json: r.json, stderr: r.stderr };
 }
 
 describe("a multi-line prompt through grokbot-dispatcher.cmd", () => {

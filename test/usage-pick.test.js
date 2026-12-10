@@ -1,12 +1,10 @@
 // Over 400 lines: covers pace math, difficulty tiers 1-5, review role, session floors, load tie-breaking, settings overrides, CLI `pick`, `launch --model auto`, `next` and `batch`.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PICK_DIFFICULTIES,
   DEFAULT_PICK_FLOORS,
@@ -26,10 +24,9 @@ import { run as pickCmd } from "../lib/cli/commands/pick.js";
 import { run as batch } from "../lib/cli/commands/batch.js";
 import { setBotName } from "../lib/state/bots.js";
 import { botThreads } from "../lib/state/thread-store.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { runCli, withHome } from "./cli-env.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
@@ -58,14 +55,6 @@ function account(instanceId, windows, extra = {}) {
     windows,
     minRemainingPercent: windows.length ? Math.min(...windows.map((w) => w.remainingPercent)) : null,
   };
-}
-
-function runCli(args, env) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      resolve({ code: error ? error.code : 0, json: JSON.parse(stdout), stdout, stderr });
-    });
-  });
 }
 
 describe("usage pick: weekly pace math", () => {
@@ -582,7 +571,7 @@ describe("usage pick: CLI pick, launch --model auto, next and batch", () => {
       usageLimits: { windows: [{ id: "gemini-5h", kind: "session", usedPercent: 25, resetsAt: reset2h }, { id: "gemini-weekly", kind: "weekly", usedPercent: 34, resetsAt: reset3d }] },
     }));
     try {
-      const out = await runCli(["pick", "--role", "review"], cliEnv(home));
+      const out = await runCli(["pick", "--role", "review"], { home });
       assert.equal(out.code, 0, out.stderr);
       assert.equal(out.json.ok, true);
       assert.equal(out.json.instance, "antigravity");
@@ -593,17 +582,17 @@ describe("usage pick: CLI pick, launch --model auto, next and batch", () => {
       assert.doesNotMatch(out.stdout, /example\.com/);
       assert.doesNotMatch(out.stdout, new RegExp(fakeToken.slice(0, 10)));
 
-      const d3 = await runCli(["pick", "--difficulty", "3"], cliEnv(home));
+      const d3 = await runCli(["pick", "--difficulty", "3"], { home });
       assert.equal(d3.code, 0, d3.stderr);
       assert.equal(d3.json.difficulty, 3);
       assert.equal(d3.json.instance, "antigravity");
       assert.equal(d3.json.effort, "medium");
 
       // Rejects --role opus (coding launches use --difficulty 1-5) and rejects both together.
-      const badRole = await runCli(["pick", "--role", "opus"], cliEnv(home));
+      const badRole = await runCli(["pick", "--role", "opus"], { home });
       assert.notEqual(badRole.code, 0);
       assert.match(badRole.json.error, /--difficulty 1-5/);
-      const both = await runCli(["pick", "--difficulty", "5", "--role", "review"], cliEnv(home));
+      const both = await runCli(["pick", "--difficulty", "5", "--role", "review"], { home });
       assert.notEqual(both.code, 0);
     } finally {
       server.close();

@@ -1,8 +1,7 @@
 // Over 400 lines: regression tests for fixes found in review, one suite per area (locks, parse refusals, redaction, the watcher); each is small and standalone.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { breakStaleLock, withFileLock } from "../lib/json-store.js";
 import { setBotNotifyConfig } from "../lib/state/notify-config.js";
@@ -13,8 +12,9 @@ import { settledSection, upsertThread } from "../lib/state/thread-store.js";
 import { settledWriter } from "../lib/watcher/lane.js";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { coreHarness, flush, OK, shellThread } from "./helpers/core-harness.js";
+import { tempDir } from "./helpers/temp.js";
 
-const tmp = () => mkdtempSync(path.join(tmpdir(), "gd-review-"));
+const tmp = () => tempDir("gd-review-");
 
 describe("lock file", () => {
   it("a breaker that judged an old lock stale never removes the fresh lock taken since", () => {

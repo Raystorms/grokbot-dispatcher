@@ -9,8 +9,8 @@ import { readSetupUiRecord } from "../lib/state/setup-ui-store.js";
 import { readNotifyConfig } from "../lib/state/notify-config.js";
 import { isPidAlive } from "../lib/process-util.js";
 import { BOT_ID } from "./fixtures.js";
-import { cliEnv } from "./cli-env.js";
-import { BIN, WEBHOOK_URL, makeKey, fakeClock, cookiesFrom, firstLine, waitFor, runCli } from "./setup-ui-helpers.js";
+import { BIN, cliEnv } from "./cli-env.js";
+import { WEBHOOK_URL, makeKey, fakeClock, cookiesFrom, firstLine, waitFor, runCli } from "./setup-ui-helpers.js";
 
 describe("setup ui record and lock", () => {
   let dir;

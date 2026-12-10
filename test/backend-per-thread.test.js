@@ -19,6 +19,7 @@ import { run as runSettle } from "../lib/cli/commands/settle.js";
 import { run as runRename } from "../lib/cli/commands/rename.js";
 import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { BOT_ID, OTHER_THREAD_UUID, THREAD_ID, THREAD_UUID } from "./fixtures.js";
 import { setBotName } from "../lib/state/bots.js";
 import { botThreads, trackedThreads, upsertThread } from "../lib/state/thread-store.js";
@@ -29,9 +30,8 @@ const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
 
 /** A home with the bot files given (`{ bot: [records] }`) and, when `t3Port` is set, a T3 key and runtime file. */
 function makeHome(logs = {}, { t3Port } = {}) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-per-thread-"));
+  const home = tempHome("gd-per-thread-");
   const data = path.join(home, ".grokbot-dispatcher");
-  mkdirSync(data, { recursive: true });
   for (const [bot, threads] of Object.entries(logs)) for (const rec of threads) upsertThread({ ...rec, bot }, { dir: data });
   if (t3Port) {
     mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
