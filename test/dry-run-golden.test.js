@@ -8,13 +8,11 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
-import { setBotName } from "../lib/state/bots.js";
-import { withHome } from "./cli-env.js";
+import { withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 import { freshFx, gitRepo, goldenBackend, normalize, printed } from "./golden-helpers.js";
 
@@ -201,28 +199,22 @@ const GOLDEN = {
 };
 
 async function runScenario(name) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-dry-golden-"));
+  const home = tempDir("gd-dry-golden-");
   const scenario = typeof SCENARIOS[name] === "function" ? SCENARIOS[name](home) : SCENARIOS[name];
-  const unregister = registerBackend(fake);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = fake.name;
-      mkdirSync(path.join(home, "repo"));
-      writeFileSync(path.join(home, "notes.txt"), "notes\n");
-      if (scenario.named !== false) setBotName(BOT_ID, "CoreBot");
-      scenario.setup?.();
-      const out = [];
-      for (const step of scenario.steps) {
-        fx = { ...freshFx(home), ...(step.fx ?? {}) };
-        const parsed = { values: step.values, flags: step.flags ?? {}, lists: step.lists ?? {} };
-        out.push(normalize(await printed(() => launch(parsed, "launch", step.deps ?? {})), home));
-      }
-      return out;
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  const setup = () => {
+    mkdirSync(path.join(home, "repo"));
+    writeFileSync(path.join(home, "notes.txt"), "notes\n");
+    scenario.setup?.();
+  };
+  return withFakeBackend(fake, { home, botName: scenario.named === false ? null : "CoreBot", setup }, async () => {
+    const out = [];
+    for (const step of scenario.steps) {
+      fx = { ...freshFx(home), ...(step.fx ?? {}) };
+      const parsed = { values: step.values, flags: step.flags ?? {}, lists: step.lists ?? {} };
+      out.push(normalize(await printed(() => launch(parsed, "launch", step.deps ?? {})), home));
+    }
+    return out;
+  });
 }
 
 describe("launch --dry-run golden JSON", () => {
