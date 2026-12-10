@@ -1,15 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { DISABLED_FOR_PROJECT, DISABLED_IN_T3, NOT_IN_T3, disabledReason, readDisabledInstances } from "../lib/backend/t3/instance-access.js";
-import { BACKEND_ENV, openWorker, registerBackend } from "../lib/backend/index.js";
+import { openWorker } from "../lib/backend/index.js";
 import { pickReviewer, resolveAutoPick } from "../lib/usage/pick.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as pickCmd } from "../lib/cli/commands/pick.js";
-import { setBotName } from "../lib/state/bots.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -174,56 +171,39 @@ describe("a pick skips instances the backend won't start a thread on", () => {
 });
 
 /** A backend that runs on ACCOUNTS and turns instances off as CONFIG says, recording each ask. */
-function fakeBackend(asked) {
-  return {
+function offpickBackend(asked) {
+  return fakeBackend({
     name: "offpick",
-    connect: async () => ({}),
     turns: {
       launchOptions: () => ({ required: ["project", "instance"] }),
       launch: async (_session, spec) => ({ threadId: "th_1", resumed: false, attachments: [], projectId: spec.project, projectTitle: "App", workspaceStrategy: { type: "root" }, branch: null, messageId: "msg_1" }),
-      send: async () => ({}),
-      landing: async () => ({}),
-      wait: async () => ({}),
     },
-    models: {
-      validate: (_session, args) => ({ modelSelection: { instanceId: args.instanceId, model: args.model, effort: args.effort }, warnings: [] }),
-      instanceOf: async () => null,
-      set: async () => ({}),
-    },
+    models: { validate: (_session, args) => ({ modelSelection: { instanceId: args.instanceId, model: args.model, effort: args.effort }, warnings: [] }) },
     usage: { read: readUsage, wakeReader: () => ({ forWake: async () => ({}) }) },
     instances: instancesGroup(asked),
-    threads: { list: async () => [], get: async () => null, snapshot: async () => ({}), resolveId: async (_s, id) => id, owns: () => false },
-  };
+    threads: { get: async () => null, owns: () => false },
+  });
 }
 
 describe("launch --model auto and pick on a backend that turns instances off", () => {
   it("launch picks the next candidate in a project where the best is off, and the best where it is on", async () => {
     const asked = [];
-    const home = mkdtempSync(path.join(tmpdir(), "gd-pick-off-"));
-    const unregister = registerBackend(fakeBackend(asked));
-    try {
-      await withHome(home, async () => {
-        process.env[BACKEND_ENV] = "offpick";
-        setBotName(BOT_ID, "CoreBot");
-        const run = (project, key) =>
-          launch({ values: { bot: BOT_ID, project, model: "auto", difficulty: "4", title: `Ship ${key}`, prompt: "Do it.", key }, flags: {}, lists: {} }, "launch", { now: () => NOW });
-        const off = await run("App", "k-off-1");
-        assert.equal(off.ok, true);
-        assert.equal(off.instance, "claudeAgent");
-        assert.equal(off.pick.runnerUp, null, "the instance turned off there is no runner-up either");
-        const on = await run(OTHER_PROJECT, "k-off-2");
-        assert.equal(on.instance, "claudeAgent_work");
-        assert.deepEqual(asked.map((a) => a.project), ["App", OTHER_PROJECT]);
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+    await withFakeBackend(offpickBackend(asked), { home: tempDir("gd-pick-off-") }, async () => {
+      const run = (project, key) =>
+        launch({ values: { bot: BOT_ID, project, model: "auto", difficulty: "4", title: `Ship ${key}`, prompt: "Do it.", key }, flags: {}, lists: {} }, "launch", { now: () => NOW });
+      const off = await run("App", "k-off-1");
+      assert.equal(off.ok, true);
+      assert.equal(off.instance, "claudeAgent");
+      assert.equal(off.pick.runnerUp, null, "the instance turned off there is no runner-up either");
+      const on = await run(OTHER_PROJECT, "k-off-2");
+      assert.equal(on.instance, "claudeAgent_work");
+      assert.deepEqual(asked.map((a) => a.project), ["App", OTHER_PROJECT]);
+    });
   });
 
   it("pick takes --project, else the project of the T3 thread running it, for difficulty and review picks", async () => {
     const asked = [];
-    const worker = openWorker({ backend: fakeBackend(asked) });
+    const worker = openWorker({ backend: offpickBackend(asked) });
     const pick = (values, env = {}) => pickCmd({ values, flags: { compact: true } }, "pick", { worker, env, now: () => NOW, readWorkingThreads: readLoad });
     assert.equal((await pick({ difficulty: "4", project: PROJECT_UUID })).instance, "claudeAgent");
     assert.equal((await pick({ difficulty: "4", project: OTHER_PROJECT })).instance, "claudeAgent_work");

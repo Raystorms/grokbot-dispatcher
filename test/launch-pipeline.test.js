@@ -1,14 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { launchContext, runStages } from "../lib/cli/launch/pipeline.js";
 import { finish, problem, stopOf } from "../lib/cli/launch/result.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
-import { setBotName } from "../lib/state/bots.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 /** Stages that note each call in `ran`, the second returning `second(ctx)`. */
@@ -74,39 +70,20 @@ describe("launch pipeline (lib/cli/launch/pipeline.js)", () => {
 
   it("runs STAGES by default: a launch whose flags are refused stops at the flags stage", async () => {
     const calls = [];
-    const fake = {
+    const fake = fakeBackend({
       name: "pipeline",
-      connect: async () => ({}),
-      turns: {
-        launchOptions: () => ({ required: [] }),
-        launch: async () => calls.push("launch"),
-        send: async () => ({}),
-        landing: async () => ({}),
-        wait: async () => ({}),
-      },
-      models: {
-        validate: (_s, args) => (calls.push("validate"), { modelSelection: { model: args.model }, warnings: [] }),
-        instanceOf: async () => null,
-        set: async () => ({}),
-      },
-    };
+      threads: false,
+      turns: { launch: async () => calls.push("launch") },
+      models: { validate: (_s, args) => (calls.push("validate"), { modelSelection: { model: args.model }, warnings: [] }) },
+    });
     assert.equal(STAGES[0].name, "flags");
-    const home = mkdtempSync(path.join(tmpdir(), "gd-launch-pipeline-"));
-    const unregister = registerBackend(fake);
-    try {
-      const end = await withHome(home, () => {
-        process.env[BACKEND_ENV] = "pipeline";
-        setBotName(BOT_ID, "CoreBot");
-        const values = { bot: BOT_ID, model: "m1", title: "Fix", prompt: "Fix it.", colour: "red" };
-        return runStages(launchContext({ values, flags: {}, lists: {} }, { cleanup() {} }));
-      });
-      assert.equal(end.stage, "flags");
-      assert.match(end.error.message, /Unknown launch option "--colour"/);
-      assert.equal("key" in end.ctx, false, "the key stage never ran");
-      assert.deepEqual(calls, ["validate"], "no thread was made");
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+    const end = await withFakeBackend(fake, { home: tempDir("gd-launch-pipeline-") }, () => {
+      const values = { bot: BOT_ID, model: "m1", title: "Fix", prompt: "Fix it.", colour: "red" };
+      return runStages(launchContext({ values, flags: {}, lists: {} }, { cleanup() {} }));
+    });
+    assert.equal(end.stage, "flags");
+    assert.match(end.error.message, /Unknown launch option "--colour"/);
+    assert.equal("key" in end.ctx, false, "the key stage never ran");
+    assert.deepEqual(calls, ["validate"], "no thread was made");
   });
 });

@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { captureFailures } from "../lib/cli/output.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as projectCommand } from "../lib/cli/commands/project.js";
 import { projectDefaultInstance, projectDefaultInstances, readSettings, setProjectDefaultInstance } from "../lib/state/settings.js";
-import { setBotName } from "../lib/state/bots.js";
 import { botThreads, upsertThread } from "../lib/state/thread-store.js";
 import { runCli, withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
 import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 
@@ -23,10 +22,11 @@ const PROJECTS = [
 /** A T3-shaped backend: needs --project and --instance, lists PROJECTS, and records what it was asked. */
 function fakeT3(calls) {
   let n = 0;
-  return {
+  return fakeBackend({
     name: "fakeprojects",
     connect: async () => (calls.push(["connect"]), {}),
-    projects: { list: async () => (calls.push(["projects.list"]), PROJECTS), add: async () => ({}) },
+    threads: false,
+    projects: { list: async () => (calls.push(["projects.list"]), PROJECTS) },
     turns: {
       launchOptions: () => ({ required: ["project", "instance"] }),
       launch: async (_session, spec) => {
@@ -35,34 +35,16 @@ function fakeT3(calls) {
         const project = PROJECTS.find((p) => p.id === spec.project || p.title === spec.project) ?? PROJECTS[0];
         return { threadId: `th_${n}`, resumed: false, attachments: [], projectId: project.id, workspaceStrategy: null, branch: null, messageId: `msg_${n}` };
       },
-      send: async () => ({}),
-      landing: async () => ({}),
-      wait: async () => ({}),
     },
-    models: {
-      validate: (_session, args) => (calls.push(["validate", args]), { modelSelection: { model: args.model }, warnings: [] }),
-      instanceOf: async () => null,
-      set: async () => ({}),
-    },
-  };
+    models: { validate: (_session, args) => (calls.push(["validate", args]), { modelSelection: { model: args.model }, warnings: [] }) },
+  });
 }
 
 /** Run `fn(calls)` with the fake backend selected, in a fresh home with the bot named. */
-async function withFake(fn) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-default-instance-"));
+function withFake(fn) {
   const calls = [];
-  const unregister = registerBackend(fakeT3(calls));
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = "fakeprojects";
-      setBotName(BOT_ID, "CoreBot");
-      // `fail` throws (a CommandFailure) instead of exiting the test run.
-      return captureFailures(() => fn(calls));
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  // `fail` throws (a CommandFailure) instead of exiting the test run.
+  return withFakeBackend(fakeT3(calls), { home: tempDir("gd-default-instance-") }, () => captureFailures(() => fn(calls)));
 }
 
 const launchValues = (extra = {}) => ({ bot: BOT_ID, project: "proj_1", model: "m1", title: "Fix the build", prompt: "Fix it.", ...extra });
