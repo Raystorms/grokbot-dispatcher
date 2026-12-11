@@ -6,12 +6,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { failureFields } from "../lib/cli/failure.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
-import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
 import { normalizeNotifyConfig } from "../lib/state/notify-config.js";
 import { notifyConfigPath } from "../lib/paths.js";
 import {
@@ -23,7 +20,8 @@ import {
 } from "../lib/context-guard.js";
 import { contextOfProjection } from "../lib/backend/t3/context.js";
 import { transcriptContext } from "../lib/backend/claude/transcript.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 const NOW = Date.parse("2026-03-01T12:00:00.000Z");
@@ -221,18 +219,10 @@ describe("buildHandoffPrompt", () => {
 });
 
 /** A backend whose one thread's context the test sets, with a log of what reached it. */
-function fakeBackend(state) {
+function contextBackend(state) {
   const calls = [];
-  const backend = {
+  const backend = fakeBackend({
     name: "contexty",
-    connect: async () => ({}),
-    threads: {
-      list: async () => [],
-      get: async (_s, id) => ({ id, settled: false }),
-      snapshot: async () => ({}),
-      resolveId: async (_s, id) => id,
-      owns: (_s, id) => String(id).startsWith("th_"),
-    },
     context: {
       of: async (_s, threadId) => {
         calls.push(["context", threadId]);
@@ -242,38 +232,26 @@ function fakeBackend(state) {
       },
     },
     turns: {
-      launchOptions: () => ({ required: [] }),
-      launch: async () => ({}),
       send: async (_s, threadId, _text, opts) => {
         calls.push(["send", threadId]);
         opts.beforeDispatch?.("m_1");
         return { messageId: "m_1" };
       },
       landing: async () => ({ landed: "started" }),
-      wait: async () => ({}),
     },
-  };
+  });
   return { backend, calls };
 }
 
-async function inHome(context, fn, { config } = {}) {
-  const home = mkdtempSync(path.join(os.tmpdir(), "gd-context-"));
+function inHome(context, fn, { config } = {}) {
   const state = { context };
-  const fake = fakeBackend(state);
-  const unregister = registerBackend(fake.backend);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = "contexty";
-      setBotName(BOT_ID, "CoreBot");
-      if (config) writeFileSync(notifyConfigPath(), JSON.stringify(config));
-      upsertThread({ bot: BOT_ID, threadId: "th_1", backend: "contexty", title: "CoreBot · Fix", branch: "fix/login", prUrls: ["https://github.com/example/app/pull/7"], createdAt: new Date().toISOString() });
-      upsertThread({ bot: "GuideBot", threadId: "th_2", backend: "contexty", title: "GuideBot · Other", branch: "other", createdAt: new Date().toISOString() });
-      return await fn(fake, state);
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  const fake = contextBackend(state);
+  const threads = [
+    { threadId: "th_1", title: "CoreBot · Fix", branch: "fix/login", prUrls: ["https://github.com/example/app/pull/7"] },
+    { bot: "GuideBot", threadId: "th_2", title: "GuideBot · Other", branch: "other" },
+  ];
+  const setup = () => config && writeFileSync(notifyConfigPath(), JSON.stringify(config));
+  return withFakeBackend(fake.backend, { home: tempDir("gd-context-"), threads, setup }, () => fn(fake, state));
 }
 
 const cold = () => ({ provider: "claude", active: false, lastActivityAt: new Date(Date.now() - 2 * 3600_000).toISOString(), tokens: 260_000, tokensFrom: "reported", firstPrompt: "Fix the login bug", lastReply: "Pushed the fix." });

@@ -9,14 +9,11 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as next } from "../lib/cli/commands/next.js";
-import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
-import { withHome } from "./cli-env.js";
+import { withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { SPENT, freshFx, gitRepo, goldenBackend, normalize, printed } from "./golden-helpers.js";
 
@@ -199,35 +196,28 @@ const GOLDEN = {
 };
 
 async function runScenario(name) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-next-golden-"));
+  const home = tempDir("gd-next-golden-");
   const scenario = SCENARIOS[name];
-  const unregister = registerBackend(fake);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = fake.name;
-      mkdirSync(path.join(home, "repo"));
-      writeFileSync(path.join(home, "notes.txt"), "notes\n");
-      gitRepo(path.join(home, "wt"), "feature");
-      setBotName(BOT_ID, "CoreBot");
-      const record = typeof scenario.record === "function" ? scenario.record(home) : (scenario.record ?? {});
-      upsertThread(doneRecord(home, record));
-      const out = [];
-      for (const step of scenario.steps) {
-        const order = [];
-        // Each launch the backend is asked for, noted where it comes among the faked calls.
-        const launched = [];
-        launched.push = (spec) => (order.push(`launch${spec.dryRun ? " (dry)" : ""}`), Array.prototype.push.call(launched, spec));
-        fx = { ...freshFx(home), launched, ...(step.fx ?? {}) };
-        const parsed = { values: step.values, flags: step.flags ?? {}, lists: step.lists ?? {} };
-        const json = await printed(() => next(parsed, "next", { ...nextDeps(home, order, step.opts), ...(step.deps ?? {}) }));
-        out.push(normalize(json, home), `order: ${normalize(JSON.stringify(order), home)}`);
-      }
-      return out;
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  const setup = () => {
+    mkdirSync(path.join(home, "repo"));
+    writeFileSync(path.join(home, "notes.txt"), "notes\n");
+    gitRepo(path.join(home, "wt"), "feature");
+  };
+  const record = typeof scenario.record === "function" ? scenario.record(home) : (scenario.record ?? {});
+  return withFakeBackend(fake, { home, setup, threads: [doneRecord(home, record)] }, async () => {
+    const out = [];
+    for (const step of scenario.steps) {
+      const order = [];
+      // Each launch the backend is asked for, noted where it comes among the faked calls.
+      const launched = [];
+      launched.push = (spec) => (order.push(`launch${spec.dryRun ? " (dry)" : ""}`), Array.prototype.push.call(launched, spec));
+      fx = { ...freshFx(home), launched, ...(step.fx ?? {}) };
+      const parsed = { values: step.values, flags: step.flags ?? {}, lists: step.lists ?? {} };
+      const json = await printed(() => next(parsed, "next", { ...nextDeps(home, order, step.opts), ...(step.deps ?? {}) }));
+      out.push(normalize(json, home), `order: ${normalize(JSON.stringify(order), home)}`);
+    }
+    return out;
+  });
 }
 
 describe("next golden JSON", () => {

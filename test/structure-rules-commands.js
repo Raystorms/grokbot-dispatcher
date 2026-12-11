@@ -28,7 +28,7 @@ function entriesOf(lines) {
 }
 
 /** The entries of the --help "Commands:" section (up to its first blank line), each without its two-space indent. */
-export function helpEntries(helpText) {
+function helpEntries(helpText) {
   const lines = helpText.split("\n");
   const start = lines.indexOf("Commands:") + 1;
   if (start === 0) return [];

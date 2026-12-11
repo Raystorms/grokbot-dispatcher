@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { formatLogLine, LOG_KEEP, makeLogger } from "../lib/watcher/logger.js";
 import { isReplaceableBy, makeStatusWriter, readPidFile } from "../lib/watcher/supervisor.js";
 import { THREAD_ID } from "./fixtures.js";
+import { coreHarness, OK } from "./helpers/core-harness.js";
 import { notifyConfigPath, watcherLogPath, watcherPidPath, notifyStatePath } from "../lib/paths.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 
@@ -34,32 +35,32 @@ function thread(id, overrides = {}) {
 
 /** Core with recording fakes. `post` resolves through `respond` (default: 200). */
 function setup({ tracked = ["a"], baseline = false, state, dryRun, canSend, respond, now, ...rest } = {}) {
-  const posts = [];
-  const logs = [];
   /** What each state-file write held. */
   const writes = [];
-  const st = state ?? { createdAt: T0, threads: {} };
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    state,
+    createdAt: T0,
+    tracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    bots: dryRun ? {} : { CoreBot: ENTRY },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    baseline,
-    persist: () => writes.push(structuredClone(st)),
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
-    readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
-    post: async (entry, payload) => {
-      posts.push(payload);
-      return respond ? respond(posts.length) : { ok: true, status: 200, attempts: 1 };
+    wakePolicy: "all",
+    later: false,
+    persist: (st) => writes.push(structuredClone(st)),
+    post: async (_entry, payload, self) => {
+      self.posts.push(payload);
+      return respond ? respond(self.posts.length) : OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    canSend,
-    dryRun,
-    // A fixed clock just after the fixtures' completions (inside the stall window).
-    now: now ?? (() => Date.parse(AFTER) + 60_000),
-    ...rest,
+    extra: {
+      pendingWork,
+      baseline,
+      canSend,
+      dryRun,
+      // A fixed clock just after the fixtures' completions (inside the stall window).
+      now: now ?? (() => Date.parse(AFTER) + 60_000),
+      ...rest,
+    },
   });
-  return { core, posts, logs, writes };
+  return { core: h.core, posts: h.posts, logs: h.logs, writes };
 }
 
 describe("watcher core: first run and catch-up", () => {
@@ -625,6 +626,44 @@ describe("watcher process helpers", () => {
     assert.ok(!existsSync(`${file}.${LOG_KEEP + 1}`), "older ones dropped");
     const starts = files.map(firstN);
     for (let i = 1; i < starts.length; i++) assert.ok(starts[i] < starts[i - 1], `${path.basename(files[i])} is older than the one before`);
+  });
+});
+
+describe("watch.log (makeLogger)", () => {
+  const lines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+  it("makes its folder when the first line is written, and again if it is removed later", () => {
+    const dir = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "nested", "logs");
+    const file = path.join(dir, "watch.log");
+    const log = makeLogger(file);
+    log("one");
+    assert.deepEqual(lines(file).map((l) => l.event), ["one"]);
+    rmSync(path.dirname(dir), { recursive: true });
+    log("two");
+    assert.deepEqual(lines(file).map((l) => l.event), ["two"]);
+  });
+
+  it("starts by rotating a file that is already past its size, and keeps counting after that", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "watch.log");
+    writeFileSync(file, `${"x".repeat(400)}\n`);
+    const log = makeLogger(file, { maxBytes: 300 });
+    log("first");
+    assert.equal(readFileSync(`${file}.1`, "utf8").startsWith("xxx"), true, "the old file is watch.log.1");
+    assert.deepEqual(lines(file).map((l) => l.event), ["first"]);
+    for (let n = 0; n < 12; n++) log("more", { n });
+    assert.ok(existsSync(`${file}.2`), "it rotated again as lines went in");
+    assert.ok(readFileSync(file, "utf8").length <= 300 + 200, "the live file stays near its limit");
+  });
+
+  it("sees a file that was emptied or rotated by someone else: no rotation for a size it no longer has", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "gbd-log-")), "watch.log");
+    const log = makeLogger(file, { maxBytes: 300 });
+    log("a");
+    // Another process truncated it; this logger's count is now too high, and passing the limit asks the file again.
+    writeFileSync(file, "");
+    for (let n = 0; n < 4; n++) log("b", { n });
+    assert.equal(existsSync(`${file}.1`), false, "a rotation of an emptied file is not made");
+    assert.equal(lines(file).length, 4);
   });
 });
 

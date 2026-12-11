@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLAUDE_COPY_UUID, CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { agentActivity, parseAgents } from "../lib/backend/claude/agents.js";
 import { claudeEnv, isTrustRefusal, parseBackgrounded } from "../lib/backend/claude/cli.js";
 import { launchSession, promptLanding, sendPrompt, stopSession, validateModel, waitForTurn, sessionName } from "../lib/backend/claude/control.js";
@@ -17,7 +18,8 @@ import { buildSessionReadView } from "../lib/backend/claude/read-view.js";
 import { createClaudeStream, reconcileEvents, STATUS_POLL_MS } from "../lib/backend/claude/reconcile.js";
 import { HOOKS, sessionSettings } from "../lib/backend/claude/settings.js";
 import { applyHookEvent, sessionShellThread } from "../lib/sessions/session-feed.js";
-import { ownsThreadId, resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
+import { ownsThreadId } from "../lib/backend/claude/id.js";
+import { resolveBusyWorktrees, resolveThreadId, threadIdFor } from "../lib/backend/claude/sessions.js";
 import { projectDirName, readTranscript, transcriptPath, TRANSCRIPT_TAIL_MAX } from "../lib/backend/claude/transcript.js";
 import { claudeBackend } from "../lib/backend/claude/backend.js";
 import { openWorker } from "../lib/backend/index.js";
@@ -35,8 +37,7 @@ const T0 = "2026-10-29T09:00:00.000Z";
 
 /** A temp home with a worktree folder and, under ~/.claude, the recorded transcript as this session's. */
 function newHome({ transcript = true } = {}) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-claude-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
+  const home = tempHome("gd-claude-");
   const worktree = path.join(home, "work", "app-wt-CoreBot-1");
   mkdirSync(worktree, { recursive: true });
   if (transcript) {

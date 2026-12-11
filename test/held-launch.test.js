@@ -16,10 +16,9 @@ import {
 } from "../lib/watcher/held-launch-watch.js";
 import { writeFileSync } from "node:fs";
 import { HELD_LAUNCH_STATUS } from "../lib/wake/statuses.js";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
-import { setBotName } from "../lib/state/bots.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { parsePauseAt } from "../lib/usage/pause/policy.js";
 import { launchNoPause } from "../lib/cli/thread-pause.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
@@ -124,9 +123,8 @@ describe("pre-launch floor check and held launches", () => {
     const resetClaude = isoIn(2 * HOUR_MS);
     const resetAg = isoIn(1 * HOUR_MS);
     const halfWeek = isoIn(3.5 * DAY_MS);
-    const fake = {
+    const fake = fakeBackend({
       name: "holdtest",
-      connect: async () => ({}),
       turns: {
         launchOptions: () => ({ required: ["project", "instance"] }),
         launch: async (_session, spec) => {
@@ -142,17 +140,12 @@ describe("pre-launch floor check and held launches", () => {
             messageId: `msg_${launchedSpecs.length}`,
           };
         },
-        send: async () => ({}),
-        landing: async () => ({}),
-        wait: async () => ({}),
       },
       models: {
         validate: (_session, args) => ({
           modelSelection: { instanceId: args.instanceId, model: args.model, ...(args.effort ? { effort: args.effort } : {}) },
           warnings: [],
         }),
-        instanceOf: async () => null,
-        set: async () => ({}),
       },
       usage: {
         read: async () => ({
@@ -163,115 +156,94 @@ describe("pre-launch floor check and held launches", () => {
         }),
         wakeReader: () => ({ forWake: async () => ({}) }),
       },
-      threads: {
-        list: async () => [],
-        get: async () => null,
-        snapshot: async () => ({}),
-        resolveId: async (_s, id) => id,
-        owns: () => false,
-      },
-    };
+      threads: { get: async () => null, owns: () => false },
+    });
 
-    const home = mkdtempSync(path.join(tmpdir(), "gd-hold-launch-"));
-    const unregister = registerBackend(fake);
-    try {
-      await withHome(home, async () => {
-        process.env[BACKEND_ENV] = "holdtest";
-        setBotName(BOT_ID, "CoreBot");
+    await withFakeBackend(fake, { home: tempDir("gd-hold-launch-") }, async () => {
 
-        // 1. Auto-launch: both difficulty-5 candidates under 15% floor -> held (never silent).
-        const heldAuto = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Big task", prompt: "Do it.", key: "k-hold-1" }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(heldAuto.ok, true);
-        assert.equal(heldAuto.held, true);
-        assert.ok(heldAuto.holdId);
-        assert.equal(heldAuto.blockedBy.length, 2);
-        // Earliest reset is Antigravity (1h) + 60s margin.
-        assert.equal(heldAuto.expectedStartAt, isoIn(1 * HOUR_MS + 60_000));
-        assert.match(heldAuto.reason, /Held:/);
-        assert.equal(launchedSpecs.length, 0, "no turn started while held");
-        assert.ok(readHeldLaunches()[heldAuto.holdId]);
+      // 1. Auto-launch: both difficulty-5 candidates under 15% floor -> held (never silent).
+      const heldAuto = await launch(
+        { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Big task", prompt: "Do it.", key: "k-hold-1" }, flags: {}, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(heldAuto.ok, true);
+      assert.equal(heldAuto.held, true);
+      assert.ok(heldAuto.holdId);
+      assert.equal(heldAuto.blockedBy.length, 2);
+      // Earliest reset is Antigravity (1h) + 60s margin.
+      assert.equal(heldAuto.expectedStartAt, isoIn(1 * HOUR_MS + 60_000));
+      assert.match(heldAuto.reason, /Held:/);
+      assert.equal(launchedSpecs.length, 0, "no turn started while held");
+      assert.ok(readHeldLaunches()[heldAuto.holdId]);
 
-        // Retrying with same --key replays the held result without queueing a duplicate.
-        const replayedHeld = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Big task", prompt: "Do it.", key: "k-hold-1" }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(replayedHeld.replayed, true);
-        assert.equal(replayedHeld.held, true);
-        assert.equal(replayedHeld.holdId, heldAuto.holdId);
+      // Retrying with same --key replays the held result without queueing a duplicate.
+      const replayedHeld = await launch(
+        { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Big task", prompt: "Do it.", key: "k-hold-1" }, flags: {}, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(replayedHeld.replayed, true);
+      assert.equal(replayedHeld.held, true);
+      assert.equal(replayedHeld.holdId, heldAuto.holdId);
 
-        // 2. Auto-launch with --force starts immediately anyway.
-        const forcedAuto = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Urgent", prompt: "Do it." }, flags: { force: true }, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(forcedAuto.ok, true);
-        assert.equal(forcedAuto.held, undefined);
-        assert.equal(forcedAuto.pick.forced, true);
-        assert.equal(launchedSpecs.length, 1);
+      // 2. Auto-launch with --force starts immediately anyway.
+      const forcedAuto = await launch(
+        { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Urgent", prompt: "Do it." }, flags: { force: true }, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(forcedAuto.ok, true);
+      assert.equal(forcedAuto.held, undefined);
+      assert.equal(forcedAuto.pick.forced, true);
+      assert.equal(launchedSpecs.length, 1);
 
-        // 3. Explicit model launch under default 10% pause-at floor -> held.
-        const heldExplicit = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "opus", title: "Explicit", prompt: "Do it." }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(heldExplicit.ok, true);
-        assert.equal(heldExplicit.held, true);
-        assert.equal(heldExplicit.blockedBy[0].windowId, "five_hour");
-        assert.equal(heldExplicit.expectedStartAt, isoIn(2 * HOUR_MS + 60_000));
-        assert.equal(launchedSpecs.length, 1);
+      // 3. Explicit model launch under default 10% pause-at floor -> held.
+      const heldExplicit = await launch(
+        { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "opus", title: "Explicit", prompt: "Do it." }, flags: {}, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(heldExplicit.ok, true);
+      assert.equal(heldExplicit.held, true);
+      assert.equal(heldExplicit.blockedBy[0].windowId, "five_hour");
+      assert.equal(heldExplicit.expectedStartAt, isoIn(2 * HOUR_MS + 60_000));
+      assert.equal(launchedSpecs.length, 1);
 
-        // 4. Explicit model launch with --pause-at off bypasses floor check.
-        const noPause = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "opus", title: "NoPause", prompt: "Do it.", "pause-at": "off" }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(noPause.ok, true);
-        assert.equal(noPause.held, undefined);
-        assert.equal(launchedSpecs.length, 2);
+      // 4. Explicit model launch with --pause-at off bypasses floor check.
+      const noPause = await launch(
+        { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "opus", title: "NoPause", prompt: "Do it.", "pause-at": "off" }, flags: {}, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(noPause.ok, true);
+      assert.equal(noPause.held, undefined);
+      assert.equal(launchedSpecs.length, 2);
 
-        // 5. Explicit model launch with --force starts immediately anyway.
-        const forcedExplicit = await launch(
-          { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "opus", title: "ForceExplicit", prompt: "Do it." }, flags: { force: true }, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(forcedExplicit.ok, true);
-        assert.equal(forcedExplicit.held, undefined);
-        assert.equal(launchedSpecs.length, 3);
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+      // 5. Explicit model launch with --force starts immediately anyway.
+      const forcedExplicit = await launch(
+        { values: { bot: BOT_ID, project: PROJECT_UUID, instance: "claudeAgent", model: "opus", title: "ForceExplicit", prompt: "Do it." }, flags: { force: true }, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(forcedExplicit.ok, true);
+      assert.equal(forcedExplicit.held, undefined);
+      assert.equal(launchedSpecs.length, 3);
+    });
   });
 
   it("explicit launch floor check prefers validated modelSelection.instanceId over an ignored --instance flag", async () => {
-    const fake = {
+    const fake = fakeBackend({
       name: "codexfloor",
-      connect: async () => ({}),
+      threads: false,
       turns: {
-        launchOptions: () => ({ required: [] }),
         launch: async () => { throw new Error("should have held"); },
-        send: async () => ({}),
-        landing: async () => ({}),
-        wait: async () => ({}),
       },
       models: {
         validate: (_session, args) => ({
           modelSelection: { instanceId: "codex", model: args.model },
           warnings: ["ignored --instance"],
         }),
-        instanceOf: async () => null,
-        set: async () => ({}),
       },
       usage: {
         read: async () => ({
@@ -279,27 +251,18 @@ describe("pre-launch floor check and held launches", () => {
         }),
         wakeReader: () => ({ forWake: async () => ({}) }),
       },
-    };
-    const home = mkdtempSync(path.join(tmpdir(), "gd-codex-floor-"));
-    const unregister = registerBackend(fake);
-    try {
-      await withHome(home, async () => {
-        process.env[BACKEND_ENV] = "codexfloor";
-        setBotName(BOT_ID, "CoreBot");
-        const held = await launch(
-          { values: { bot: BOT_ID, instance: "unrelated", model: "gpt-6.2-sol", title: "Codex", prompt: "Do it." }, flags: {}, lists: {} },
-          "launch",
-          { now: () => NOW },
-        );
-        assert.equal(held.ok, true);
-        assert.equal(held.held, true);
-        assert.equal(held.instance, "codex");
-        assert.equal(held.blockedBy[0].windowId, "codex_pro:primary");
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+    });
+    await withFakeBackend(fake, { home: tempDir("gd-codex-floor-") }, async () => {
+      const held = await launch(
+        { values: { bot: BOT_ID, instance: "unrelated", model: "gpt-6.2-sol", title: "Codex", prompt: "Do it." }, flags: {}, lists: {} },
+        "launch",
+        { now: () => NOW },
+      );
+      assert.equal(held.ok, true);
+      assert.equal(held.held, true);
+      assert.equal(held.instance, "codex");
+      assert.equal(held.blockedBy[0].windowId, "codex_pro:primary");
+    });
   });
 
   it("watcher auto-starts a held launch when the window resets and sends a non-pooling informational wake (started and failed)", async () => {

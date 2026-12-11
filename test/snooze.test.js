@@ -15,11 +15,12 @@ import { run as runSnooze } from "../lib/cli/commands/snooze.js";
 import { run as runThreads } from "../lib/cli/commands/threads.js";
 import { liveFields } from "../lib/sessions/overview.js";
 import { getThread, settleThreads, upsertThread } from "../lib/state/thread-store.js";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { setLimitAutoResume } from "../lib/backend/t3/limits.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
+import { coreHarness, flush, OK } from "./helpers/core-harness.js";
 
 const T0 = "2026-11-01T07:00:00.000Z";
 const AFTER = "2026-11-01T08:00:00.000Z";
@@ -202,40 +203,33 @@ describe("snooze / unsnooze commands", () => {
 describe("watcher: a snoozed thread sends no wake", () => {
   const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
   const thread = (o = {}) => ({ id: "a", projectId: "proj_1", title: "T a", status: "completed", latestRunId: "run_1", latestRunCompletedAt: AFTER, pendingRuntimeRequest: null, ...o });
-  const flush = async () => {
-    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-  };
 
   function setup({ respond, armLimitResume } = {}) {
-    const clock = { now: NOW };
-    const posts = [];
-    const logs = [];
     const arms = [];
-    const state = { createdAt: T0, threads: {} };
-    const core = createWatcherCore({
-      pendingWork,
-      wakeDefaults: { wakePolicy: "all" },
-      state,
-      baseline: false,
-      persist: () => {},
-      readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-      readConfig: () => ({ bots: { CoreBot: ENTRY } }),
-      post: async (_e, payload) => {
-        posts.push(payload);
-        return respond ? respond(posts.length) : { ok: true, status: 200, attempts: 1 };
+    const h = coreHarness({
+      now: NOW,
+      createdAt: T0,
+      bots: { CoreBot: ENTRY },
+      wakePolicy: "all",
+      later: false,
+      post: async (_e, payload, self) => {
+        self.posts.push(payload);
+        return respond ? respond(self.posts.length) : OK();
       },
-      log: (event, fields) => logs.push({ event, ...fields }),
-      now: () => clock.now,
-      lastReadAt: () => null,
-      armLimitResume:
-        armLimitResume ??
-        (async (threadId) => {
-          arms.push(threadId);
-          return { runId: "run_1", resetAt: LATER, autoResume: true };
-        }),
-      readAutoResumeOptOuts: () => ({}),
+      extra: {
+        pendingWork,
+        baseline: false,
+        lastReadAt: () => null,
+        armLimitResume:
+          armLimitResume ??
+          (async (threadId) => {
+            arms.push(threadId);
+            return { runId: "run_1", resetAt: LATER, autoResume: true };
+          }),
+        readAutoResumeOptOuts: () => ({}),
+      },
     });
-    return { core, posts, logs, state, arms, clock };
+    return { core: h.core, posts: h.posts, logs: h.logs, state: h.state, arms, clock: h.clock };
   }
 
   it("holds its run ends (recorded as seen), replays none of them after unsnooze, and wakes for what comes after", async () => {

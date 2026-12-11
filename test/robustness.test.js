@@ -4,8 +4,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beginWait, endWait, readSentLog, seenKeysFromTurn, sentByThread } from "../lib/state/sent-log.js";
-import { TERMINAL_RUN_STATUSES } from "../lib/wake/statuses.js";
+import { TERMINAL_RUN_STATUSES } from "../lib/wake/run-status.js";
 import { ensureWatcherRunning, lazyStartDryRun } from "../lib/watcher/supervisor.js";
+import { failureFields } from "../lib/cli/failure.js";
 import { redactSecrets } from "../lib/redact.js";
 import { rpcFailureError } from "../lib/backend/t3/ws-rpc.js";
 import { getShellSnapshot } from "../lib/backend/t3/client.js";
@@ -104,6 +105,10 @@ describe("error text", () => {
       assert.equal(rejected(message).code, "thread-gone", message);
     }
     assert.equal(rejected("Thread th_1 is deleted.").message, "T3 rejected thread.settle: OrchestrationV2DispatchCommandError: Thread th_1 is deleted.", "the message is unchanged");
+    // The next step rides along as the error's hint (and so as the CLI's `hint`), only on the coded rejections.
+    assert.equal(rejected("Thread th_1 is deleted.").hint, "The thread no longer exists: `settle --bot <id> --thread <id>` stops tracking it; `launch` a new thread to continue.");
+    assert.equal(failureFields(rejected("Thread th_1 is deleted.")).hint, rejected("Thread th_1 is deleted.").hint);
+    assert.equal(rejected("Permission denied").hint, undefined);
     for (const message of ["Project p1 is deleted.", "Project p1 is archived.", "Thread th_1 is not archived.", "No running provider turn found for active run r2.", "Permission denied"]) {
       assert.equal(rejected(message).code, undefined, message);
     }
@@ -115,6 +120,8 @@ describe("error text", () => {
       assert.equal(rejected(message).code, "thread-archived", message);
     }
     assert.equal(rejected("Thread th_1 is archived.").message, "T3 rejected thread.settle: OrchestrationV2DispatchCommandError: Thread th_1 is archived.", "the message is unchanged");
+    assert.equal(rejected("Thread th_1 is archived.").hint, "The thread is archived: `unarchive --bot <id> --thread <id>` to use it again, or `settle` it to stop tracking it.");
+    assert.equal(failureFields(rejected("Thread th_1 is archived.")).hint, rejected("Thread th_1 is archived.").hint);
     assert.equal(rejected("Thread th_1 is deleted.").code, "thread-gone", "deleted stays deleted");
   });
 

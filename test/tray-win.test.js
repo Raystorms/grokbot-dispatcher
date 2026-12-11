@@ -3,6 +3,7 @@
 // and menu are checked by hand (see the PR).
 import { describe, it } from "node:test";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { alive, exited, goneWithin, killQuietly, lineFrom, writePidFile } from "./helpers/process.js";
 guardChildProcesses();
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -18,58 +19,8 @@ const TRAY_INDEX = path.join(HERE, "..", "lib", "tray", "index.js");
 const EXIT_WITHIN_MS = 3000;
 const spec = helperSpec("win32");
 
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-/** Kills a pid not yet seen gone; a ChildProcess is killed through Node, which skips one already reaped. */
-const killQuietly = (target) => {
-  try {
-    if (typeof target === "number") process.kill(target, "SIGKILL");
-    else target?.kill("SIGKILL");
-  } catch {
-    /* already gone */
-  }
-};
-const exited = (child) =>
-  child.exitCode != null || child.signalCode != null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
-
-/** Resolves with the first stdout line of `child` that matches `re`; rejects after 30 s. */
-function lineFrom(child, re) {
-  return new Promise((resolve, reject) => {
-    let buf = "";
-    let err = "";
-    const timer = setTimeout(() => reject(new Error(`no ${re} line; got: ${buf} stderr: ${err}`)), 30_000);
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk) => (err += chunk));
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      buf += chunk;
-      const hit = buf.split(/\r?\n/).find((l) => re.test(l));
-      if (hit) {
-        clearTimeout(timer);
-        resolve(hit);
-      }
-    });
-  });
-}
-
-/** Polls until `pid` is gone; returns the ms it took, or rejects after EXIT_WITHIN_MS. */
-async function goneWithin(pid) {
-  const start = Date.now();
-  while (alive(pid)) {
-    if (Date.now() - start > EXIT_WITHIN_MS) throw new Error(`helper ${pid} still running after ${EXIT_WITHIN_MS} ms`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  return Date.now() - start;
-}
-
-const writePidFile = (dir, pid) => writeFileSync(path.join(dir, "watch.pid.json"), `${JSON.stringify({ pid, trackedThreads: 2, lastError: null })}\n`);
-
+/** Its startup is slower: a PowerShell start, its stderr kept for the failure message, CRLF lines. */
+const LINE = { timeoutMs: 30_000, stderr: true, eol: /\r?\n/ };
 const startHelper = (dir, pid) => spawn(spec.command, [...spec.args, dir, String(pid), "0.0.0"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 
 it("tray-win.ps1 is ASCII only (Windows PowerShell 5.1 reads a script without a BOM as ANSI)", () => {
@@ -115,11 +66,11 @@ describe("Windows tray helper", { skip: process.platform !== "win32" && "Windows
     try {
       writePidFile(dir, watcher.pid);
       helper = startHelper(dir, watcher.pid);
-      assert.equal(await lineFrom(helper, /\S/), "ready");
+      assert.equal(await lineFrom(helper, /\S/, LINE), "ready");
       assert.ok(alive(helper.pid));
       watcher.kill("SIGKILL");
       await exited(watcher);
-      await goneWithin(helper.pid);
+      await goneWithin(helper.pid, EXIT_WITHIN_MS);
       await exited(helper);
       assert.equal(helper.exitCode, 0);
     } finally {
@@ -138,9 +89,9 @@ describe("Windows tray helper", { skip: process.platform !== "win32" && "Windows
         writePidFile(dir, watcher.pid);
         const helper = startHelper(dir, watcher.pid);
         helpers.push(helper);
-        assert.equal(await lineFrom(helper, /\S/), "ready");
+        assert.equal(await lineFrom(helper, /\S/, LINE), "ready");
         change();
-        await goneWithin(helper.pid);
+        await goneWithin(helper.pid, EXIT_WITHIN_MS);
         await exited(helper);
         assert.equal(helper.exitCode, 0);
         assert.ok(alive(watcher.pid));
@@ -174,13 +125,13 @@ describe("Windows tray helper", { skip: process.platform !== "win32" && "Windows
     const watcher = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
     let trayPid;
     try {
-      const ready = JSON.parse(await lineFrom(watcher, /"tray-ready"|"tray-exit"/));
+      const ready = JSON.parse(await lineFrom(watcher, /"tray-ready"|"tray-exit"/, LINE));
       assert.equal(ready.event, "tray-ready", JSON.stringify(ready));
       trayPid = ready.trayPid;
       assert.ok(Number.isInteger(trayPid) && alive(trayPid));
       watcher.kill("SIGKILL");
       await exited(watcher);
-      await goneWithin(trayPid);
+      await goneWithin(trayPid, EXIT_WITHIN_MS);
       trayPid = null;
     } finally {
       killQuietly(trayPid);

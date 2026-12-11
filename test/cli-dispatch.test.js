@@ -1,38 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { commandHelp } from "../lib/cli/help.js";
+import { commandHelp, commandHelpFor } from "../lib/cli/help.js";
+import { ownCommandHelp } from "../lib/cli/help-entry.js";
 import { COMMAND_MODULES, COMMANDS, WATCHER_COMMANDS } from "../lib/cli/commands/index.js";
 import { NOT_IN_BATCH } from "../lib/cli/commands/batch.js";
 import { captureFailures } from "../lib/cli/output.js";
-import { cliEnv } from "./cli-env.js";
+import { BIN, runCli } from "./cli-env.js";
+import { tempDir } from "./helpers/temp.js";
 import { loadsIn, withoutComments } from "./import-scan.js";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
-
-/** Run the CLI in an empty home (no T3, no watcher); stdout's one JSON object and the exit code. */
-function cli(args) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-dispatch-"));
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      resolve({ code: error ? error.code : 0, json: JSON.parse(stdout), stderr });
-    });
-  });
-}
-
-/** Run the CLI in an empty home; its plain stdout and exit code. */
-function cliText(args) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-dispatch-"));
-  return new Promise((resolve) => {
-    execFile(process.execPath, [BIN, ...args], { env: cliEnv(home), encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      resolve({ code: error ? error.code : 0, stdout });
-    });
-  });
-}
+/** Run the CLI in an empty home (no T3, no watcher): the exit code, stdout (plain), `json` (its one JSON object) and stderr. */
+const cli = (args) => runCli(args, { home: tempDir("gd-dispatch-") });
 
 /** Each command, run without its required options, fails with its own usage message (it was dispatched). */
 const USAGE_ERRORS = {
@@ -144,13 +124,19 @@ describe("CLI dispatch", () => {
       // batch.js is not in the loop above (NOT_IN_BATCH) but a batch process always loads it, and run-command.js with it.
       loadedWith("lib/cli/commands/batch.js", loaded);
       assert.ok(loaded.has("lib/backend/index.js") && loaded.has("lib/cli/run-command.js"));
-      // What preloadCommands loads itself, each by a path written out: the command modules, the thread store and the
-      // supervisor. Those two bring their own imports, which are held to the same rule.
-      const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js"]);
+      // What preloadCommands loads itself, each by a path written out: the command modules, the thread store, every
+      // backend (lib/backend/builtins.js loads each on first use; loadBackends, all of them) and the supervisor. Those
+      // bring their own imports, which are held to the same rule.
+      const PRELOADED = new Set(["lib/cli/commands/index.js", "lib/cli/run-command.js", "lib/backend/builtins.js"]);
       const own = loadsIn(readFileSync(path.join(ROOT, "lib/cli/run-command.js"), "utf8"), "lib/cli/run-command.js");
-      for (const rel of ["lib/state/thread-store-migrate.js", "lib/watcher/supervisor.js"]) {
+      for (const rel of ["lib/state/thread-store-migrate.js", "lib/backend/index.js", "lib/watcher/supervisor.js"]) {
         assert.ok(own.includes(rel), rel);
         loadedWith(rel, loaded);
+      }
+      const backends = loadsIn(readFileSync(path.join(ROOT, "lib/backend/builtins.js"), "utf8"), "lib/backend/builtins.js");
+      for (const name of ["t3", "claude", "codex"]) {
+        assert.ok(backends.includes(`lib/backend/${name}/backend.js`), name);
+        loadedWith(`lib/backend/${name}/backend.js`, loaded);
       }
       const late = [...loaded].flatMap((rel) => {
         const src = readFileSync(path.join(ROOT, rel), "utf8");
@@ -213,18 +199,38 @@ describe("CLI dispatch", () => {
 
   it("help <command> and --help <command> print that command's help alone, as plain text", async () => {
     for (const args of [["help", "send"], ["--help", "send"], ["send", "--help"]]) {
-      const r = await cliText(args);
+      const r = await cli(args);
       assert.equal(r.code, 0, args.join(" "));
       assert.match(r.stdout, /^send --bot <id> --thread <id>/, args.join(" "));
       assert.match(r.stdout, /no unsettle first/);
       assert.doesNotMatch(r.stdout, /launch --bot|^\{/m, "only that command, not JSON");
     }
-    const several = await cliText(["help", "notify"]);
+    const several = await cli(["help", "notify"]);
     assert.match(several.stdout, /^notify set /);
     assert.match(several.stdout, /\nnotify wake /);
     const unknown = await cli(["help", "bogus"]);
     assert.equal(unknown.code, 1);
     assert.match(unknown.json.error, /No help for "bogus"/);
+  });
+
+  it("help <command> loads only that command's module, and reads the same as its part of the whole help", async () => {
+    for (const name of Object.keys(COMMAND_MODULES)) {
+      const loaded = [];
+      const modules = Object.fromEntries(Object.entries(COMMAND_MODULES).map(([n, load]) => [n, () => (loaded.push(n), load())]));
+      assert.equal(await ownCommandHelp(name, modules), commandHelpFor(name), name);
+      assert.deepEqual(loaded, [name]);
+    }
+    // Not a command, or a module that can't answer: null, and the whole help is read instead (bin/).
+    assert.equal(await ownCommandHelp("bogus"), null);
+    assert.equal(await ownCommandHelp("constructor"), null);
+    assert.equal(await ownCommandHelp("send", { send: () => Promise.reject(new Error("boom")) }), null);
+    assert.equal(await ownCommandHelp("send", { send: async () => ({ run() {} }) }), null);
+    // The CLI's own path: help-entry.js and help.js (which loads every command) are loaded only for help, the second
+    // only when the first can't answer.
+    const bin = readFileSync(BIN, "utf8");
+    assert.ok(loadsIn(bin, "bin/grokbot-dispatcher.mjs").includes("lib/cli/help-entry.js"));
+    assert.deepEqual(loadsIn(bin, "bin/grokbot-dispatcher.mjs", { dynamic: false }).filter((rel) => rel.startsWith("lib/cli/help")), []);
+    assert.deepEqual(loadsIn(readFileSync(path.join(path.dirname(BIN), "..", "lib/cli/help-entry.js"), "utf8"), "lib/cli/help-entry.js"), ["lib/cli/commands/index.js"]);
   });
 
   it("no arguments prints the help", async () => {

@@ -2,10 +2,9 @@
 // command that resolves it, unless --despite-request; a thread with nothing open is sent into as before.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { failureFields } from "../lib/cli/failure.js";
 import { KNOWN_ERROR_CODES } from "../lib/cli/output.js";
@@ -18,71 +17,46 @@ import { requestEvents } from "../lib/backend/codex/feed.js";
 import { applyHookEvent, ingestHookEvents } from "../lib/sessions/session-feed.js";
 import { writeHookEvent } from "../lib/sessions/hook-events.js";
 import { recordSession, updateSessions } from "../lib/state/session-registry.js";
-import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
 import { withHome } from "./cli-env.js";
 import { BOT_ID, codexUuid } from "./fixtures.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 
 const QUESTION = { type: "question", requestId: "req_q" };
 const APPROVAL = { type: "approval", requestId: "req_a", kind: "command", decisions: ["accept", "decline"] };
 const DEFAULT_DECISIONS = ["accept", "acceptForSession", "decline", "cancel"];
 
 /** A backend whose thread's open requests the test sets (`state.open`), logging what reached it. `requests: false` leaves the group out. */
-function fakeBackend(state, { requests = true } = {}) {
+function askBackend(state, { requests = true } = {}) {
   const calls = [];
-  const backend = {
+  const backend = fakeBackend({
     name: requests ? "askable" : "askless",
-    connect: async () => ({}),
-    threads: {
-      list: async () => [],
-      get: async (_s, id) => ({ id, settled: false }),
-      snapshot: async () => ({}),
-      resolveId: async (_s, id) => id,
-      owns: (_s, id) => String(id).startsWith("th_"),
-    },
     turns: {
-      launchOptions: () => ({ required: [] }),
-      launch: async () => ({}),
       send: async (_s, threadId, _text, opts) => {
         calls.push(["send", threadId]);
         opts.beforeDispatch?.("m_1");
         return { messageId: "m_1", followUpMode: "steer" };
       },
       landing: async () => ({ landed: "steered" }),
-      wait: async () => ({}),
     },
-  };
-  if (requests) {
-    backend.requests = {
-      answer: async () => ({}),
-      approve: async () => ({}),
-      pending: async (_s, threadId) => {
-        calls.push(["pending", threadId]);
-        if (state.pendingError) throw new Error("unreachable");
-        if (state.pendingHangs) return new Promise(() => {});
-        return state.open;
+    ...(requests && {
+      requests: {
+        pending: async (_s, threadId) => {
+          calls.push(["pending", threadId]);
+          if (state.pendingError) throw new Error("unreachable");
+          if (state.pendingHangs) return new Promise(() => {});
+          return state.open;
+        },
       },
-    };
-  }
+    }),
+  });
   return { backend, calls };
 }
 
-async function inHome(open, fn, opts = {}) {
-  const home = mkdtempSync(path.join(os.tmpdir(), "gd-open-request-"));
+function inHome(open, fn, opts = {}) {
   const state = { open };
-  const fake = fakeBackend(state, opts);
-  const unregister = registerBackend(fake.backend);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = fake.backend.name;
-      setBotName(BOT_ID, "CoreBot");
-      upsertThread({ bot: BOT_ID, threadId: "th_1", backend: fake.backend.name, title: "CoreBot · Fix", createdAt: new Date().toISOString() });
-      return await fn(fake, state);
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  const fake = askBackend(state, opts);
+  return withFakeBackend(fake.backend, { home: tempDir("gd-open-request-"), threads: [{ threadId: "th_1", title: "CoreBot · Fix" }] }, () => fn(fake, state));
 }
 
 const sendTo = (flags = {}, values = {}, deps = {}) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Yes, go ahead", ...values }, flags, lists: {} }, "send", deps);

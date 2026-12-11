@@ -1,25 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { commandHelp } from "../lib/cli/help.js";
 import { COMMANDS } from "../lib/cli/commands/index.js";
+import { ROOT, walk } from "./docs-helpers.js";
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SKIP_DIRS = new Set(["node_modules", ".git"]);
-
-function walk(dir, keep, out = []) {
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue;
-    const full = path.join(dir, name);
-    if (statSync(full).isDirectory()) walk(full, keep, out);
-    else if (keep(name)) out.push(full);
-  }
-  return out;
-}
-
-const read = (file) => readFileSync(file, "utf8");
+// LF text: a Windows checkout (core.autocrlf) has CRLF, and the caps and regexes measure what the repo holds.
+const read = (file) => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 const rel = (file) => path.relative(ROOT, file).replaceAll("\\", "/");
 const MARKDOWN = walk(ROOT, (n) => n.endsWith(".md"));
 

@@ -20,7 +20,7 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 - **No import cycles**, static or dynamic. Shared code goes down a layer, not sideways.
 - **`lib/watcher/core/` is pure**: no `node:` imports, all I/O through `deps`. A new `ctx.<part>` edge is added to the test's map on purpose.
 - **Decide, then act.** Keep decisions (gates, phase changes, holds) in pure functions that return a result; the caller logs, records and sends.
-- **One copy.** Before writing a helper, look in `lib/text.js`, `lib/process-util.js`, `lib/json-store.js`, `lib/fs-paths.js`, `lib/usage/numbers.js` and `lib/backend/errors.js` (the backend errors). Logic shared by launch, next and held launches goes in `lib/usage/launch-gate.js`.
+- **One copy.** Before writing a helper, look in `lib/text.js`, `lib/process-util.js`, `lib/json-store.js`, `lib/fs-paths.js`, `lib/usage/numbers.js`, `lib/coded-error.js` (an error with a `code`, `hint` or `details`: never `new Error` + `.code =`) and `lib/backend/errors.js` (the backend errors). Logic shared by launch, next and held launches goes in `lib/usage/launch-gate.js`.
 - **Size.** A file stays under 400 lines; only the files already over it (the test's baseline) may be, and each says why in an `Over 400 lines: …` note at its top. A function stays under about 80 lines. The size baseline only goes down.
 - **Stores** live in `lib/state/`, one file each.
 - **Extending.** A new command, wake kind, usage provider, delivery gate or launch stage is a file plus a row in its registry (`COMMAND_MODULES`, `lib/usage/providers.js`, `lib/wake/kinds/`, `lib/watcher/core/gates/` and `lib/cli/launch/stages/` today), never a new branch inside an existing function. [docs/EXTENDING.md](docs/EXTENDING.md) says where each goes, with the layer table and what the structure test checks; a registry that is not in the tree yet is marked planned there, and its PR takes the mark off.
@@ -29,7 +29,7 @@ Conventions for this repo that aren't obvious from the code. The repo is public,
 
 - **Branches.** Branch from `origin/main` and merge the latest `origin/main` into your branch before opening the PR, and again if main moves before you finish. Never force-push or rewrite history.
 - **Testing.** CI is off for this repo, so run `npm test` and `node scripts/privacy-scan.mjs --base origin/main --head HEAD` yourself before calling a PR ready, and add tests that check real behaviour.
-- **Reviews.** Run `grokbot-dispatcher pick --role review` (no `--bot` needed) to choose which provider, model, effort and review method to use from current usage pacing.
+- **Reviews.** Run `grokbot-dispatcher pick --role review --compact` (no `--bot` needed) to choose which provider, model, effort and review method to use from current usage pacing.
 - **Commits.** No AI attribution in commits, PR text or code. Commit with the git identity the checkout already has and never change it.
 - **Safety.** Never print secrets or tokens. Stop a Node process by its pid, never by image name. Don't run Claude Remote Control tests that register real sessions.
 - **Long jobs.** If you start a long background job, stay in your turn and check on it until it finishes.

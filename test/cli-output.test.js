@@ -1,21 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { KNOWN_ERROR_CODES } from "../lib/cli/output.js";
 import { watchReport } from "../lib/watcher/supervisor.js";
-import { cliEnv } from "./cli-env.js";
-
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
+import { cliEnv, runCliSync } from "./cli-env.js";
 
 /** Run `watch <args>` against an isolated, empty watcher dir (no watcher is running there, none is started). */
 function watch(...args) {
   const home = mkdtempSync(path.join(tmpdir(), "gd-out-"));
   const env = cliEnv(home, { GROKBOT_DISPATCHER_WATCH_DIR: path.join(home, "w") });
-  const r = spawnSync(process.execPath, [BIN, "watch", ...args], { encoding: "utf8", env });
+  const r = runCliSync(["watch", ...args], { env, timeoutMs: 0 });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
 }

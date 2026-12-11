@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { planNotifications } from "../lib/watcher/core/planning.js";
 import { parseNotifyConfig } from "../lib/state/notify-config.js";
@@ -16,6 +16,7 @@ import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-sto
 import { defaultPoolSeconds, resolveWakePolicy } from "../lib/wake/policy.js";
 import { cliEnv } from "./cli-env.js";
 import { BOT_ID, THREAD_ID } from "./fixtures.js";
+import { coreHarness, flush, OK, shellThread, SUBAGENT } from "./helpers/core-harness.js";
 
 /** What a restarted watcher reads: `state` written to a state file and read back through the store. */
 function restartState(state) {
@@ -26,85 +27,54 @@ function restartState(state) {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const run = (n) => `run:${THREAD_ID}:ordinal:${n}`;
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "review", childThreadId: "thread:delegated-task:x" };
 const at = (iso, sec) => new Date(Date.parse(iso) + sec * 1000).toISOString();
 
-const shell = (o = {}) => ({
+const shell = shellThread({
   id: THREAD_ID,
-  projectId: "proj_1",
-  title: "T",
-  status: "completed",
   latestRunId: run(1),
-  activeRunId: null,
   latestRunRequestedAt: "2026-10-23T08:59:00.000Z",
   latestRunStartedAt: "2026-10-23T09:00:00.000Z",
   latestRunCompletedAt: "2026-10-23T09:01:00.000Z",
-  pendingRuntimeRequest: null,
   pendingBackgroundTasks: [],
-  ...o,
 });
 const running = (n, startedAt, o = {}) => shell({ status: "running", latestRunId: run(n), activeRunId: run(n), latestRunStartedAt: startedAt, latestRunCompletedAt: null, ...o });
 const completed = (n, startedAt, completedAt, o = {}) => shell({ latestRunId: run(n), latestRunStartedAt: startedAt, latestRunCompletedAt: completedAt, ...o });
 
 /** Core with fakes on a fake clock; the bot's wake settings come from notify.json (`wake`), else `wakeDefaults`. */
-function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state: saved } = {}) {
-  const clock = { now: Date.parse(now) };
-  const posts = [];
-  const logs = [];
-  const timers = [];
+function setup({ wake, wakeDefaults, now = "2026-10-23T09:00:00.000Z", state } = {}) {
   const env = { runs: [], turnItems: [], readAt: null, failPosts: 0 };
-  const state = saved ?? { createdAt: "2026-10-23T06:00:00.000Z", threads: {} };
   /** The state file as each write left it (gathered writes wait a minute: only the immediate ones land). */
   const writes = [];
-  const tracked = [{ bot: "CoreBot", threadId: THREAD_ID }];
-  const core = createWatcherCore({
-    pendingWork,
-    ...(wakeDefaults ? { wakeDefaults } : {}),
+  const h = coreHarness({
+    now: Date.parse(now),
     state,
-    persist: () => writes.push(JSON.parse(JSON.stringify(state))),
-    persistCoalesceMs: 60_000,
-    readTracked: () => tracked,
-    readConfig: () => ({ bots: { CoreBot: { url: "https://hooks.example/x", key: "k", header: "Authorization" } }, ...(wake ? { wake } : {}) }),
-    post: async (_e, payload) => {
+    tracked: [{ bot: "CoreBot", threadId: THREAD_ID }],
+    config: wake ? { wake } : undefined,
+    persist: (st) => writes.push(JSON.parse(JSON.stringify(st))),
+    post: async (_e, payload, self) => {
       if (env.failPosts > 0) {
         env.failPosts--;
         return { ok: false, status: 503, attempts: 1, error: "unavailable" };
       }
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+      self.posts.push(payload);
+      return OK();
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => ({ runs: env.runs, messages: [], turnItems: env.turnItems }),
-    fetchResultProjection: async () => ({ runs: env.runs, visibleTurnItems: [] }),
-    readSent: () => ({ messages: new Map(), requests: new Map() }),
-    lastReadAt: () => env.readAt,
-    readTakeovers: () => ({ threads: {} }),
-    updateTakeover: () => null,
+    extra: {
+      pendingWork,
+      ...(wakeDefaults ? { wakeDefaults } : {}),
+      persistCoalesceMs: 60_000,
+      fetchProjection: async () => ({ runs: env.runs, messages: [], turnItems: env.turnItems }),
+      fetchResultProjection: async () => ({ runs: env.runs, visibleTurnItems: [] }),
+      readSent: () => ({ messages: new Map(), requests: new Map() }),
+      lastReadAt: () => env.readAt,
+      readTakeovers: () => ({ threads: {} }),
+      updateTakeover: () => null,
+    },
   });
-  let seq = 1;
   /** The shell as T3 shows it at `iso`, then a pass (and any timers due). */
-  const show = async (iso, thread) => {
-    clock.now = Date.parse(iso);
-    core.applyStreamValues([{ kind: "thread.updated", sequence: ++seq, thread }]);
-    for (let i = 0; i < 3; i++) {
-      for (const t of timers.splice(0)) {
-        if (t.due <= clock.now) t.fn();
-        else timers.push(t);
-      }
-      await core.evaluate();
-      await flush();
-    }
-  };
-  const start = async (thread) => {
-    core.applyHttpSnapshot({ snapshotSequence: 1, threads: [thread] });
-    await core.evaluate();
-  };
-  return { core, posts, logs, env, state, clock, timers, writes, tracked, show, start, nextSeq: () => ++seq };
+  const show = (iso, thread) => h.showAt(Date.parse(iso), thread);
+  const start = (thread) => h.snapshot([thread], { flushAfter: false });
+  return { ...h, env, writes, show, start };
 }
 
 describe("wake policy: settings", () => {

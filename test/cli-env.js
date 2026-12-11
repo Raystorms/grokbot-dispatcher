@@ -1,4 +1,6 @@
+import { execFile, spawnSync } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ENV_PREFIX } from "../lib/env.js";
 
 /**
@@ -56,4 +58,45 @@ export async function withHome(home, fn) {
     for (const k of Object.keys(process.env)) if (ours(k)) delete process.env[k];
     Object.assign(process.env, saved);
   }
+}
+
+/** The CLI's entry script. */
+export const BIN = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
+
+/**
+ * The one JSON object a command printed: all of stdout, or null when stdout is anything else (empty, not JSON, or JSON
+ * with something more printed around it: a command prints exactly one object).
+ */
+function printedJson(stdout) {
+  try {
+    return JSON.parse(stdout.trim());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The environment a run gets: `env` as given, or with `home` that of cliEnv(home, env) (`env` the extra variables).
+ */
+const envFor = ({ env, home }) => (home === undefined ? env : cliEnv(home, env));
+
+/**
+ * Run the CLI as a child (async: a stand-in server in this process can answer it). `home`: run in that home (as
+ * cliEnv, `env` the extra variables on top); else `env` is the child's whole environment. `input`: written to stdin
+ * (else stdin is left open as it was); `timeoutMs` 0: no timeout. Resolves with the exit code (null: killed), the
+ * stdout, the stderr and `json`, the one JSON object printed (null: there was none).
+ */
+export function runCli(args, { env, home, input, cwd, timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [BIN, ...args], { env: envFor({ env, home }), cwd, encoding: "utf8", timeout: timeoutMs }, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code : 0, json: printedJson(stdout), stdout, stderr });
+    });
+    if (input !== undefined) child.stdin.end(input);
+  });
+}
+
+/** `runCli`, blocking: the spawnSync result (`status`, `stdout`, `stderr`, `error`…) with `code` (= `status`) and `json` added. */
+export function runCliSync(args, { env, home, input, cwd, timeoutMs = 30_000 } = {}) {
+  const r = spawnSync(process.execPath, [BIN, ...args], { env: envFor({ env, home }), cwd, input, encoding: "utf8", timeout: timeoutMs });
+  return Object.assign(r, { code: r.status, json: printedJson(r.stdout ?? "") });
 }

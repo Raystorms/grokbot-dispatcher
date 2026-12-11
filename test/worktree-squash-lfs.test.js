@@ -9,6 +9,7 @@ import { detectSquashMerge, executeWorktreePlan, findMergedPullRequestAtHead, is
 import { readWorktreeOptions, setWorktreeSkipLfs, skipLfsByPath } from "../lib/state/worktree-options.js";
 import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { consumeWorktreeClaim } from "../lib/state/worktree-claims.js";
+import { gitIn } from "./repo-helpers.js";
 
 /** Paths compared as git reports them (macOS temp dirs sit under the /var -> /private/var symlink). */
 const real = (p) => realpathSync.native(p);
@@ -141,37 +142,33 @@ describe("skip LFS", () => {
   });
 });
 
-function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-}
-
 /** origin (bare) + clone with a feature branch that gets squash-merged into main on origin. */
 function squashRepo() {
   const root = mkdtempSync(path.join(tmpdir(), "gd-squash-"));
   const origin = path.join(root, "origin.git");
   const work = path.join(root, "work");
-  git(root, "init", "--bare", "-b", "main", origin);
-  git(root, "clone", "-q", origin, work);
-  for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) git(work, "config", k, v);
+  gitIn(root, "init", "--bare", "-b", "main", origin);
+  gitIn(root, "clone", "-q", origin, work);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) gitIn(work, "config", k, v);
   writeFileSync(path.join(work, "a.txt"), "one\n");
-  git(work, "add", ".");
-  git(work, "commit", "-qm", "base");
-  git(work, "push", "-q", "origin", "main");
-  git(work, "switch", "-qc", "feature/x");
+  gitIn(work, "add", ".");
+  gitIn(work, "commit", "-qm", "base");
+  gitIn(work, "push", "-q", "origin", "main");
+  gitIn(work, "switch", "-qc", "feature/x");
   writeFileSync(path.join(work, "b.txt"), "feature\n");
-  git(work, "add", ".");
-  git(work, "commit", "-qm", "f1");
+  gitIn(work, "add", ".");
+  gitIn(work, "commit", "-qm", "f1");
   writeFileSync(path.join(work, "a.txt"), "one\ntwo\n");
-  git(work, "commit", "-qam", "f2");
-  git(work, "push", "-qu", "origin", "feature/x");
+  gitIn(work, "commit", "-qam", "f2");
+  gitIn(work, "push", "-qu", "origin", "feature/x");
   // Squash-merge on main elsewhere, then delete the remote branch.
-  git(work, "switch", "-q", "main");
-  git(work, "merge", "-q", "--squash", "feature/x");
-  git(work, "commit", "-qm", "Squashed feature (#1)");
-  git(work, "push", "-q", "origin", "main");
-  git(work, "push", "-q", "origin", "--delete", "feature/x");
-  git(work, "fetch", "-q", "--prune");
-  git(work, "switch", "-q", "feature/x");
+  gitIn(work, "switch", "-q", "main");
+  gitIn(work, "merge", "-q", "--squash", "feature/x");
+  gitIn(work, "commit", "-qm", "Squashed feature (#1)");
+  gitIn(work, "push", "-q", "origin", "main");
+  gitIn(work, "push", "-q", "origin", "--delete", "feature/x");
+  gitIn(work, "fetch", "-q", "--prune");
+  gitIn(work, "switch", "-q", "feature/x");
   return { work };
 }
 
@@ -205,16 +202,16 @@ describe("skip LFS with real git-lfs", { skip: !hasGitLfs() && "git-lfs not inst
     const root = mkdtempSync(path.join(tmpdir(), "gd-lfs-"));
     const origin = path.join(root, "origin.git");
     const work = path.join(root, "repo");
-    git(root, "init", "--bare", "-q", "-b", "main", origin);
-    git(root, "clone", "-q", origin, work);
-    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) git(work, "config", k, v);
-    git(work, "lfs", "install", "--local");
-    git(work, "lfs", "track", "*.bin");
+    gitIn(root, "init", "--bare", "-q", "-b", "main", origin);
+    gitIn(root, "clone", "-q", origin, work);
+    for (const [k, v] of [["user.name", "t"], ["user.email", "t@t"], ["commit.gpgsign", "false"]]) gitIn(work, "config", k, v);
+    gitIn(work, "lfs", "install", "--local");
+    gitIn(work, "lfs", "track", "*.bin");
     writeFileSync(path.join(work, "big.bin"), "REAL-LFS-CONTENT\n");
-    git(work, "add", ".");
-    git(work, "commit", "-qm", "lfs file");
-    git(work, "push", "-q", "origin", "main");
-    git(work, "remote", "set-head", "origin", "main");
+    gitIn(work, "add", ".");
+    gitIn(work, "commit", "-qm", "lfs file");
+    gitIn(work, "push", "-q", "origin", "main");
+    gitIn(work, "remote", "set-head", "origin", "main");
     const isPointer = (dir) => readFileSync(path.join(dir, "big.bin"), "utf8").startsWith("version https://git-lfs");
 
     await withTempHome(async () => {
@@ -254,8 +251,8 @@ describe("squash-merge detection (real git)", () => {
   it("a commit added after the merge is not merged", () => {
     const { work } = squashRepo();
     writeFileSync(path.join(work, "c.txt"), "later\n");
-    git(work, "add", ".");
-    git(work, "commit", "-qm", "after merge");
+    gitIn(work, "add", ".");
+    gitIn(work, "commit", "-qm", "after merge");
     assert.equal(isSquashMergedInto("feature/x", "origin/main", work), false);
     assert.equal(detectSquashMerge("feature/x", "origin/main", work, { findMergedPullRequest: () => null }), null);
   });
@@ -263,14 +260,14 @@ describe("squash-merge detection (real git)", () => {
   it("a whitespace-only commit after the merge is not merged", () => {
     const { work } = squashRepo();
     writeFileSync(path.join(work, "b.txt"), "feature \n");
-    git(work, "commit", "-qam", "trailing space after merge");
+    gitIn(work, "commit", "-qam", "trailing space after merge");
     assert.equal(isSquashMergedInto("feature/x", "origin/main", work), false);
     assert.equal(detectSquashMerge("feature/x", "origin/main", work, { findMergedPullRequest: () => null }), null);
   });
 
   it("a merged PR at the exact HEAD counts as merged", () => {
     const { work } = squashRepo();
-    const head = git(work, "rev-parse", "HEAD");
+    const head = gitIn(work, "rev-parse", "HEAD");
     const seen = [];
     const deps = {
       findMergedPullRequest: (branch, sha) => {
@@ -287,14 +284,14 @@ describe("squash-merge detection (real git)", () => {
 
   it("a merged PR whose head is ahead of the local HEAD counts as merged; one without the local HEAD does not", () => {
     const { work } = squashRepo();
-    const head = git(work, "rev-parse", "HEAD");
+    const head = gitIn(work, "rev-parse", "HEAD");
     // The PR got one more commit pushed from somewhere else before it merged.
-    git(work, "switch", "-q", "--detach");
+    gitIn(work, "switch", "-q", "--detach");
     writeFileSync(path.join(work, "d.txt"), "pushed from elsewhere\n");
-    git(work, "add", ".");
-    git(work, "commit", "-qm", "pushed from elsewhere");
-    const prHead = git(work, "rev-parse", "HEAD");
-    git(work, "switch", "-q", "feature/x");
+    gitIn(work, "add", ".");
+    gitIn(work, "commit", "-qm", "pushed from elsewhere");
+    const prHead = gitIn(work, "rev-parse", "HEAD");
+    gitIn(work, "switch", "-q", "feature/x");
     const withPrs = (prs) => ({ listMergedPullRequests: () => prs });
     assert.deepEqual(
       detectSquashMerge("feature/x", "origin/main", work, withPrs([{ number: 8, headRefOid: prHead, url: "u" }])),
@@ -304,20 +301,20 @@ describe("squash-merge detection (real git)", () => {
 
     // A local commit the PR never had: not merged.
     writeFileSync(path.join(work, "e.txt"), "local only\n");
-    git(work, "add", ".");
-    git(work, "commit", "-qm", "local only");
+    gitIn(work, "add", ".");
+    gitIn(work, "commit", "-qm", "local only");
     assert.equal(
-      findMergedPullRequestAtHead("feature/x", git(work, "rev-parse", "HEAD"), work, withPrs([{ number: 8, headRefOid: prHead, url: "u" }])),
+      findMergedPullRequestAtHead("feature/x", gitIn(work, "rev-parse", "HEAD"), work, withPrs([{ number: 8, headRefOid: prHead, url: "u" }])),
       null,
     );
   });
 
   it("the worktree command reuses a squash-merged bot worktree (not only --explain)", async () => {
     const { work } = squashRepo();
-    git(work, "remote", "set-head", "origin", "main");
-    git(work, "switch", "-q", "main");
+    gitIn(work, "remote", "set-head", "origin", "main");
+    gitIn(work, "switch", "-q", "main");
     const wt = path.join(path.dirname(work), "work-wt-grok-1");
-    git(work, "worktree", "add", "-q", wt, "feature/x");
+    gitIn(work, "worktree", "add", "-q", wt, "feature/x");
     const home = mkdtempSync(path.join(tmpdir(), "gd-home-"));
     const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
     process.env.HOME = home;
@@ -330,7 +327,7 @@ describe("squash-merge detection (real git)", () => {
       assert.equal(out.action, "reuse");
       assert.equal(real(out.path), real(wt));
       assert.deepEqual(out.reusedSquashMerged, { via: "upstream-deleted" });
-      assert.equal(git(wt, "branch", "--show-current"), "feature/next");
+      assert.equal(gitIn(wt, "branch", "--show-current"), "feature/next");
     } finally {
       for (const [k, v] of Object.entries(prev)) {
         if (v === undefined) delete process.env[k];
@@ -341,7 +338,7 @@ describe("squash-merge detection (real git)", () => {
 
   it("an upstream that still exists is not treated as deleted", () => {
     const { work } = squashRepo();
-    git(work, "push", "-qu", "origin", "feature/x");
+    gitIn(work, "push", "-qu", "origin", "feature/x");
     assert.equal(isUpstreamGone("feature/x", work), false);
     assert.equal(detectSquashMerge("feature/x", "origin/main", work, { findMergedPullRequest: () => null }), null);
   });

@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { applyHookEvent, sessionShellThread, SESSION_PROMPT_COUNTS_MAX } from "../lib/sessions/session-feed.js";
 import { findSession, markSessionArchived, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { listThreads, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { threadCounts } from "../lib/watcher/supervisor.js";
 import { withHome } from "./cli-env.js";
+import { coreHarness, shellThread } from "./helpers/core-harness.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -16,63 +16,40 @@ const T_DONE = "2026-10-21T08:00:00.000Z";
 const DONE_MS = Date.parse(T_DONE);
 const at = (ms) => new Date(DONE_MS + ms).toISOString();
 
-const shell = (id, o = {}) => ({
-  id,
-  projectId: "proj_1",
-  title: `T ${id}`,
-  status: "completed",
-  latestRunId: `run_${id}_1`,
-  activeRunId: null,
-  latestRunStartedAt: at(-5 * MIN),
-  latestRunCompletedAt: T_DONE,
-  pendingRuntimeRequest: null,
-  settledAt: null,
-  ...o,
-});
+const shell = (id, o = {}) => shellThread({ id, title: `T ${id}`, latestRunId: `run_${id}_1`, latestRunStartedAt: at(-5 * MIN), latestRunCompletedAt: T_DONE, settledAt: null })(o);
 
 /** A core on a fake clock with its Settled section in memory; `writes` counts the section's writes. */
-function setup({ tracked = ["a"], storeSettled = {}, reopened = {}, state: given, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
-  const clock = { now: DONE_MS + 10_000 };
-  const posts = [];
-  const logs = [];
-  const timers = [];
-  const state = given ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
+function setup({ tracked = ["a"], storeSettled = {}, reopened = {}, state, settled: givenSettled, onPersist = () => {}, onPersistSettled = () => {}, ownsState } = {}) {
   const settled = givenSettled ?? { threads: {} };
   const writes = { settled: 0 };
-  const core = createWatcherCore({
-    wakeDefaults: { wakePolicy: "all" },
+  const h = coreHarness({
+    now: DONE_MS + 10_000,
     state,
-    settled,
-    persistSettled: () => {
-      writes.settled++;
-      return onPersistSettled(settled);
+    createdAt: "2026-10-21T07:00:00.000Z",
+    tracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId, ...(storeSettled[threadId] ? { settled: true, settledAt: storeSettled[threadId] } : {}), ...(reopened[threadId] ? { reopenedAt: reopened[threadId] } : {}) })),
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
+    wakePolicy: "all",
+    persist: onPersist,
+    extra: {
+      settled,
+      persistSettled: () => {
+        writes.settled++;
+        return onPersistSettled(settled);
+      },
+      ...(ownsState ? { ownsState } : {}),
+      fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [], checkpoints: [] }),
+      headCommit: async () => null,
     },
-    persist: () => onPersist(state),
-    ...(ownsState ? { ownsState } : {}),
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId, ...(storeSettled[threadId] ? { settled: true, settledAt: storeSettled[threadId] } : {}), ...(reopened[threadId] ? { reopenedAt: reopened[threadId] } : {}) })),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
-    },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [], checkpoints: [] }),
-    headCommit: async () => null,
   });
-  const flush = async () => {
-    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-  };
   // Two evaluations: a wake's settle-window entry is cleared on the pass after it is recorded, and a thread moves
   // to the Settled section only once nothing is left for it.
   const pass = async () => {
-    await core.evaluate();
-    await flush();
-    await core.evaluate();
-    await flush();
+    await h.core.evaluate();
+    await h.flush();
+    await h.core.evaluate();
+    await h.flush();
   };
-  return { core, posts, logs, state, settled, writes, clock, pass };
+  return { ...h, settled, writes, pass };
 }
 
 describe("the Settled section", () => {

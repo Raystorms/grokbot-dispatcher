@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { decidedRunBefore } from "../lib/watcher/core/planning.js";
 import { unstartedEndAfter, newerRunRecorded, ordinalOf } from "../lib/watcher/core/runs.js";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { coreHarness } from "./helpers/core-harness.js";
 
 /**
  * Tests for the backend-injected run-ordering function.
@@ -138,22 +138,17 @@ describe("createWatcherCore with injected runOrdinal", () => {
   const at = (ms) => new Date(Date.parse("2026-10-21T08:00:00.000Z") + ms).toISOString();
 
   function setupWithFakeOrdinal(runOrdinal) {
-    const clock = { now: Date.parse(at(0)) };
-    const posts = [];
-    const state = { createdAt: T0, threads: {} };
-    const core = createWatcherCore({
-      state,
-      persist: () => {},
-      readTracked: () => [{ bot: "CoreBot", threadId: "th_1" }],
-      readConfig: () => ({ bots: { CoreBot: ENTRY } }),
-      post: async (_entry, payload) => { posts.push(payload); return { ok: true }; },
-      log: () => {},
-      now: () => clock.now,
-      baseline: false,
-      wakeDefaults: { wakePolicy: "all" },
-      runOrdinal,
+    const h = coreHarness({
+      now: Date.parse(at(0)),
+      createdAt: T0,
+      tracked: [{ bot: "CoreBot", threadId: "th_1" }],
+      bots: { CoreBot: ENTRY },
+      wakePolicy: "all",
+      later: false,
+      post: async (_entry, payload, self) => { self.posts.push(payload); return { ok: true }; },
+      extra: { log: () => {}, baseline: false, runOrdinal },
     });
-    return { core, clock, posts, state };
+    return { core: h.core, clock: h.clock, posts: h.posts, state: h.state };
   }
 
   it("accepts injected runOrdinal and sends a completed wake", async () => {

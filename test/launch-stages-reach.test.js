@@ -5,16 +5,15 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
+import { BACKEND_ENV } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as next } from "../lib/cli/commands/next.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
-import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
-import { withHome } from "./cli-env.js";
+import { withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 import { freshFx, goldenBackend } from "./golden-helpers.js";
 
@@ -38,21 +37,13 @@ function withProbe(seen) {
 
 const values = (extra = {}) => ({ bot: BOT_ID, project: "proj_1", instance: "claudeAgent", model: "opus", title: "Fix the build", prompt: "Fix it.", review: "off", ...extra });
 
-async function inHome(fn) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-stage-reach-"));
-  const unregister = registerBackend(fake);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = fake.name;
-      mkdirSync(path.join(home, "repo"));
-      setBotName(BOT_ID, "CoreBot");
-      fx = freshFx(home);
-      return await fn(home);
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+function inHome(fn) {
+  const home = tempDir("gd-stage-reach-");
+  const setup = () => {
+    mkdirSync(path.join(home, "repo"));
+    fx = freshFx(home);
+  };
+  return withFakeBackend(fake, { home, setup }, () => fn(home));
 }
 
 describe("a stage added only in a test runs in launch, its dry run and next", () => {

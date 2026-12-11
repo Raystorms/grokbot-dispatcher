@@ -25,12 +25,11 @@ import {
   readKey,
   recordLaunch,
 } from "../lib/state/command-keys.js";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { commandKeysPath } from "../lib/paths.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
-import { setBotName } from "../lib/state/bots.js";
 import { listThreads } from "../lib/state/thread-store.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 const T0 = Date.parse("2026-10-23T09:00:00.000Z");
@@ -197,20 +196,10 @@ function fakeT3() {
   const calls = [];
   const hooks = { onPrepare: null };
   let n = 0;
-  const backend = {
+  const backend = fakeBackend({
     name: "fake-t3",
-    connect: async () => ({}),
-    threads: {
-      list: async () => [],
-      get: async () => null,
-      snapshot: async () => ({}),
-      resolveId: async (_s, id) => id,
-      owns: () => false,
-    },
-    projects: {
-      list: async () => known.map((p) => ({ ...p })),
-      add: async () => ({}),
-    },
+    threads: { get: async () => null, owns: () => false },
+    projects: { list: async () => known.map((p) => ({ ...p })) },
     worktrees: {
       prepare: async (_s, opts) => {
         const wt = `/Users/me/Projects/app-wt-CoreBot-${++n}`;
@@ -220,7 +209,6 @@ function fakeT3() {
         if (hook) await hook();
         return { path: wt, branch: `feature/bot-${n}`, base: "origin/main", baseSha: "a".repeat(40), headSha: "a".repeat(40), fastForwarded: false };
       },
-      holders: async () => ({ holders: [], checked: true }),
     },
     turns: {
       launchOptions: () => ({ required: ["project"] }),
@@ -229,34 +217,17 @@ function fakeT3() {
         calls.push(["launch", threadId, spec.workspace.path]);
         return { threadId, resumed: false, attachments: [], projectId: "proj_1", workspaceStrategy: { type: "existing_worktree" }, branch: spec.workspace.branch, messageId: `msg_${threadId}` };
       },
-      send: async () => ({}),
       landing: async () => ({ landed: "started" }),
-      wait: async () => ({}),
     },
-    models: {
-      validate: (_s, args) => ({ modelSelection: { model: args.model }, warnings: [] }),
-      instanceOf: async () => null,
-      set: async () => ({}),
-    },
-  };
+    models: true,
+  });
   return { backend, known, calls, hooks, launches: () => calls.filter((c) => c[0] === "launch") };
 }
 
 describe("T3 backend failures around the recorded sequence (fake T3)", () => {
-  const inHome = async (fn) => {
-    const home = mkdtempSync(path.join(tmpdir(), "gd-adopt-cli-"));
+  const inHome = (fn) => {
     const t3 = fakeT3();
-    const unregister = registerBackend(t3.backend);
-    try {
-      return await withHome(home, async () => {
-        process.env[BACKEND_ENV] = "fake-t3";
-        setBotName(BOT_ID, "CoreBot");
-        return fn(t3);
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+    return withFakeBackend(t3.backend, { home: tempDir("gd-adopt-cli-") }, () => fn(t3));
   };
   // The flags of the recorded launch; the second retry added --repo-path.
   const first = { bot: BOT_ID, project: "App", model: "m1", title: "MCP efficiency review", prompt: "Review the MCP." };

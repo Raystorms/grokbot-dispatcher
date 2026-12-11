@@ -1,16 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { findShellThread, matchShortThreadId, resolveThreadId } from "../lib/backend/t3/thread-id.js";
-import { cliEnv } from "./cli-env.js";
+import { cliEnv, runCli } from "./cli-env.js";
 import { ARCHIVED_THREAD_UUID, OTHER_THREAD_ID, THREAD_ID, threadKey } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 
-const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const FULL = THREAD_ID;
 const OTHER = OTHER_THREAD_ID;
 const ARCHIVED = threadKey("p", ARCHIVED_THREAD_UUID);
@@ -50,20 +47,6 @@ describe("short thread ids", () => {
   });
 });
 
-function runCli(args, env) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout) => {
-      let json = null;
-      try {
-        json = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-      } catch {
-        json = null;
-      }
-      resolve({ code: error ? error.code : 0, json, stdout });
-    });
-  });
-}
-
 describe("review follow-up 7", () => {
   it("a thread found by a short id among the archived ones is found by its full id there too (notify test)", async () => {
     const shell = { threads: [{ id: FULL }], archivedThreads: [{ id: ARCHIVED, status: "completed" }] };
@@ -88,7 +71,7 @@ describe("commands taking --thread accept a short id (the CLI)", () => {
       ["interrupt", "--bot", "appbot", "--thread", "f00dcafe"],
       ["settle", "--bot", "appbot", "--thread", "f00dcafe"],
     ]) {
-      const out = await runCli(args, env);
+      const out = await runCli(args, { env });
       // No T3 to talk to here, so it fails later, but not on the short id.
       assert.equal(out.json?.ok, false, out.stdout);
       assert.doesNotMatch(out.json.error, /not one of this bot's threads|--any-thread|No thread matches/, `${args[0]}: ${out.json.error}`);

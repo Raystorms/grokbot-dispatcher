@@ -1,7 +1,6 @@
 // Over 400 lines: the backend contract, the t3 backend against a fake T3, and the static checks that keep T3 code behind the contract (import guards, old paths).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,23 +11,24 @@ import {
   backendName,
   BACKEND_ENV,
   CAPABILITIES,
+  findBackend,
   knownBackends,
+  loadBackends,
   openWorker,
   registerBackend,
   selectBackend,
-  supportedCapabilities,
 } from "../lib/backend/index.js";
 import { UnsupportedCapabilityError } from "../lib/backend/errors.js";
+import { BUILTIN_BACKENDS, lazyBackend } from "../lib/backend/builtins.js";
 import { DEFAULT_BACKEND } from "../lib/backend/default.js";
 import { t3Backend, threadSummary } from "../lib/backend/t3/backend.js";
 import { codeDirs } from "../lib/watcher/supervisor.js";
 import { readAutoResumeOptOuts } from "../lib/state/auto-resume-store.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { cliEnv, runCli, withHome } from "./cli-env.js";
 import { BOT_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { dynamicImportsIn, importsIn, loadsIn } from "./import-scan.js";
 
-const CLI = fileURLToPath(new URL("../bin/grokbot-dispatcher.mjs", import.meta.url));
 const TOKEN = `${"a".repeat(20)}.${"b".repeat(20)}`;
 
 /** A backend with only the groups given (every method of each), recording calls. */
@@ -77,7 +77,7 @@ describe("backend contract", () => {
   it("accepts a backend with no capability at all (everything unsupported)", () => {
     const bare = { name: "bare", connect: async () => ({}) };
     assert.equal(assertBackend(bare), bare);
-    assert.deepEqual(supportedCapabilities(bare), []);
+    assert.deepEqual(Object.keys(CAPABILITIES).filter((g) => bare[g] !== undefined), []);
   });
 
   it("a worker reads the session once, reuses it, and reads it again after reset or a failure", async () => {
@@ -135,7 +135,8 @@ describe("backend selection", () => {
     assert.equal(backendName({ env: {} }), "t3");
     assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: "  " } }), "t3");
     assert.equal(backendName({ env: { GROKBOT_DISPATCHER_BACKEND: " T3 " } }), "t3");
-    assert.equal(selectBackend({ env: {} }), t3Backend);
+    assert.equal(selectBackend({ env: {} }), findBackend("t3"));
+    assert.equal(selectBackend({ env: {} }).name, "t3");
     assert.equal(openWorker({ bot: "grok", env: {} }).backend, "t3");
     assert.deepEqual(knownBackends(), ["t3", "claude", "codex"]);
   });
@@ -160,11 +161,53 @@ describe("backend selection", () => {
   });
 });
 
+describe("the built-in backends' descriptors (lib/backend/builtins.js)", () => {
+  it("name each backend's groups and own ids as its code does, so the contract answers them before loading it", async () => {
+    const loaded = await loadBackends();
+    assert.deepEqual(loaded.map((b) => b.name), knownBackends());
+    assert.equal(loaded[0], t3Backend);
+    const ids = ["thread:project:p:" + BOT_ID, BOT_ID, `claude-${BOT_ID}`, `CLAUDE-${BOT_ID}`, `codex-${BOT_ID}`, `CODEX-${BOT_ID.toUpperCase()}`, "th_1", "", null, 7];
+    for (const [i, descriptor] of BUILTIN_BACKENDS.entries()) {
+      const real = loaded[i];
+      const lazy = findBackend(descriptor.name);
+      assert.equal(assertBackend(lazy), lazy);
+      assert.deepEqual(Object.keys(lazy).filter((key) => key !== "name" && key !== "connect"), Object.keys(CAPABILITIES).filter((g) => real[g] !== undefined), descriptor.name);
+      for (const id of ids) assert.equal(lazy.threads.owns(null, id), real.threads.owns(null, id), `${descriptor.name} owns ${id}`);
+    }
+    // Loaded (as the watcher has them before it starts), the methods taken at once answer at once, as the backend does.
+    const worker = openWorker({ backend: findBackend("t3") });
+    assert.equal(typeof worker.usage.wakeReader().forWake, "function");
+    assert.deepEqual(Object.keys(worker.events.messageIds()).sort(), ["commandId", "messageId"]);
+  });
+
+  it("load the backend once, on first use, and hold it to the contract and the descriptor", async () => {
+    const { backend: real } = fakeBackend("lazy", ["threads", "runs"]);
+    let loads = 0;
+    const descriptor = { name: "lazy", groups: ["threads", "runs"], owns: (id) => id === "lazy-1", load: async () => (loads++, real) };
+    const { backend, load } = lazyBackend(descriptor, CAPABILITIES, assertBackend);
+    const worker = openWorker({ bot: "grok", backend });
+    assert.equal(worker.supports("threads"), true);
+    assert.equal(worker.supports("events"), false);
+    assert.equal(worker.threads.owns("lazy-1"), true, "answered without loading");
+    assert.equal(loads, 0);
+    assert.throws(() => worker.runs.ordinal("r1"), /not loaded yet, and runs\.ordinal answers at once/);
+    assert.deepEqual(await worker.threads.list(), { group: "threads", m: "list" });
+    assert.deepEqual(await worker.runs.ordinal("r1"), { group: "runs", m: "ordinal" }, "straight through once loaded");
+    assert.equal(await load(), real);
+    assert.equal(loads, 1);
+    for (const [bad, why] of [[{ ...real, name: "other" }, /doesn't match its descriptor/], [{ ...real, runs: undefined }, /doesn't match its descriptor/], [{ ...real, runs: {} }, /supports runs only in part/]]) {
+      const broken = lazyBackend({ ...descriptor, load: async () => bad }, CAPABILITIES, assertBackend).backend;
+      await assert.rejects(openWorker({ backend: broken }).threads.list(), why);
+      await assert.rejects(openWorker({ backend: broken }).connect(), why);
+    }
+  });
+});
+
 describe("the default t3 backend", () => {
   it("supports every capability group, whole, except handoff (T3 holds nothing open for the user to take over)", () => {
     assert.equal(assertBackend(t3Backend), t3Backend);
     const groups = Object.keys(CAPABILITIES).filter((g) => g !== "handoff");
-    assert.deepEqual(supportedCapabilities(t3Backend), groups);
+    assert.deepEqual(Object.keys(CAPABILITIES).filter((g) => t3Backend[g] !== undefined), groups);
     const worker = openWorker({ env: {} });
     for (const group of groups) assert.equal(worker.supports(group), true, group);
     assert.equal(worker.supports("handoff"), false);
@@ -234,27 +277,13 @@ describe("an unsupported capability", () => {
   it("the CLI reports it with its code, like other known failures", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "gd-backend-"));
     const env = cliEnv(home, { GROKBOT_DISPATCHER_BACKEND: "nope" });
-    const out = await runCli(["projects"], env);
+    const out = await runCli(["projects"], { env });
     assert.equal(out.code, 1);
     assert.equal(out.json.ok, false);
     assert.equal(out.json.code, "unknown-backend");
     assert.match(out.json.error, /Unknown backend "nope" \(known: t3, claude, codex\)/);
   });
 });
-
-function runCli(args, env) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { env, encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => {
-      let json = null;
-      try {
-        json = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-      } catch {
-        json = null;
-      }
-      resolve({ code: error ? error.code : 0, json, stdout, stderr });
-    });
-  });
-}
 
 /** A fake T3 (HTTP only) and a home with a token for bot "grok"; `env` for the CLI, `withHome` for in-process calls. */
 async function fakeT3({ shell, threads = {} }) {
@@ -341,10 +370,10 @@ describe("the t3 backend through the contract (fake T3)", () => {
     const t3 = await fakeT3({ shell, threads: { [live.id]: detail } });
     const deps = { autoResumeFile: path.join(t3.home, ".grokbot-dispatcher", "auto-resume.json") };
     try {
-      const off = await runCli(["auto-resume", "--bot", BOT_ID, "--thread", live.id, "--off", "--any-thread"], t3.env);
+      const off = await runCli(["auto-resume", "--bot", BOT_ID, "--thread", live.id, "--off", "--any-thread"], { env: t3.env });
       assert.deepEqual(off.json, { ok: true, threadId: live.id, autoResume: false, optOut: true, limited: false }, off.stdout + off.stderr);
       assert.equal(readAutoResumeOptOuts(deps)[live.id].off, true);
-      const on = await runCli(["auto-resume", "--bot", BOT_ID, "--thread", live.id, "--any-thread"], t3.env);
+      const on = await runCli(["auto-resume", "--bot", BOT_ID, "--thread", live.id, "--any-thread"], { env: t3.env });
       assert.deepEqual(on.json, { ok: true, threadId: live.id, autoResume: true, optOut: false, limited: false }, on.stdout + on.stderr);
       assert.deepEqual(readAutoResumeOptOuts(deps), {});
     } finally {
@@ -359,11 +388,11 @@ describe("the t3 backend through the contract (fake T3)", () => {
       { dir: path.join(t3.home, ".grokbot-dispatcher"), now: () => Date.parse("2026-10-02T00:00:00Z") },
     );
     try {
-      const projects = await runCli(["projects"], t3.env);
+      const projects = await runCli(["projects"], { env: t3.env });
       assert.deepEqual(projects.json, { ok: true, projects: [{ id: "p", title: "game", workspaceRoot: "C:\\game" }] });
-      const threads = await runCli(["threads"], t3.env);
+      const threads = await runCli(["threads"], { env: t3.env });
       assert.deepEqual(threads.json, { ok: true, threads: [{ id: live.id, title: "grok · one", projectId: "p", status: "idle" }] });
-      const mine = await runCli(["threads", "--bot", BOT_ID], t3.env);
+      const mine = await runCli(["threads", "--bot", BOT_ID], { env: t3.env });
       assert.deepEqual(mine.json, {
         ok: true,
         bot: BOT_ID,
@@ -388,13 +417,13 @@ describe("the t3 backend through the contract (fake T3)", () => {
           },
         ],
       });
-      const read = await runCli(["read", "aaaa1111", "--bot", BOT_ID], t3.env);
+      const read = await runCli(["read", "aaaa1111", "--bot", BOT_ID], { env: t3.env });
       assert.equal(read.json.ok, true, read.stdout);
       assert.equal(read.json.threadId, live.id);
       assert.deepEqual(read.json.items.map((i) => i.text), ["hello", "done"]);
-      const again = await runCli(["read", live.id, "--bot", BOT_ID], t3.env);
+      const again = await runCli(["read", live.id, "--bot", BOT_ID], { env: t3.env });
       assert.equal(again.json.count, 0);
-      const usage = await runCli(["usage"], t3.env);
+      const usage = await runCli(["usage"], { env: t3.env });
       assert.equal(usage.json.ok, true);
       for (const out of [projects, threads, mine, read, again, usage]) assert.doesNotMatch(out.stdout, new RegExp(TOKEN.slice(0, 10)));
     } finally {
@@ -410,11 +439,11 @@ describe("the t3 backend through the contract (fake T3)", () => {
     writeFileSync(path.join(data, "grok.token"), readFileSync(shared, "utf8"));
     rmSync(shared);
     try {
-      const projects = await runCli(["projects"], t3.env);
+      const projects = await runCli(["projects"], { env: t3.env });
       assert.equal(projects.json?.ok, true, projects.stdout);
       assert.equal(readFileSync(shared, "utf8"), `${TOKEN}\n`);
       assert.equal(readFileSync(path.join(data, "grok.token"), "utf8"), `${TOKEN}\n`, "the old file is kept");
-      const auth = await runCli(["auth", "--bot", BOT_ID], t3.env);
+      const auth = await runCli(["auth", "--bot", BOT_ID], { env: t3.env });
       assert.deepEqual(auth.json, { ok: true, bot: BOT_ID, tokenPath: shared, created: false, skipped: true, expiresAt: null });
       for (const out of [projects, auth]) assert.doesNotMatch(out.stdout, new RegExp(TOKEN.slice(0, 10)));
     } finally {
@@ -492,12 +521,18 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     return files;
   };
 
-  it("the wake statuses are exported only from lib/wake/statuses.js (no re-exports elsewhere)", () => {
-    const names = [...read("lib/wake/statuses.js").matchAll(/^export\s+(?:const|function)\s+(\w+)/gm)].map((m) => m[1]);
-    for (const n of ["TERMINAL_RUN_STATUSES", "LIMIT_STATUS", "PAUSED_STATUS", "wakeReason", "isLimitStopped", "runLimitStop"]) {
-      assert.ok(names.includes(n), n);
-    }
-    for (const rel of libFiles().filter((f) => f !== "lib/wake/statuses.js")) {
+  it("the wake statuses and the run-status helpers are exported only from lib/wake/statuses.js and lib/wake/run-status.js (no re-exports elsewhere)", () => {
+    const homes = ["lib/wake/statuses.js", "lib/wake/run-status.js"];
+    const exportedNames = (rel) => [...read(rel).matchAll(/^export\s+(?:const|function)\s+(\w+)/gm)].map((m) => m[1]);
+    const statusNames = exportedNames("lib/wake/statuses.js");
+    const runNames = exportedNames("lib/wake/run-status.js");
+    for (const n of ["LIMIT_STATUS", "PAUSED_STATUS", "wakeReason"]) assert.ok(statusNames.includes(n), n);
+    for (const n of ["TERMINAL_RUN_STATUSES", "isLimitStopped", "runLimitStop"]) assert.ok(runNames.includes(n), n);
+    // A name lives in one of the two files, never both, and the leaf does not import the kinds.
+    for (const n of runNames) assert.ok(!statusNames.includes(n), n);
+    assert.ok(!/^import\s/m.test(read("lib/wake/run-status.js")), "lib/wake/run-status.js is a leaf: no imports");
+    const names = [...statusNames, ...runNames];
+    for (const rel of libFiles().filter((f) => !homes.includes(f))) {
       const src = read(rel);
       const exported = [
         ...[...src.matchAll(/^export\s+(?:async\s+)?(?:const|let|function)\s+(\w+)/gm)].map((m) => m[1]),
@@ -636,8 +671,8 @@ describe("commands and the watcher reach T3 only through the contract", () => {
     for (const dir of ["bin", "lib", "scripts"]) walk(dir);
     return files;
   };
-  /** Where the backends are registered: the one module outside lib/backend/t3/ that loads the t3 backend. */
-  const REGISTERS_BACKENDS = "lib/backend/index.js";
+  /** Where the built-in backends are described: the one module outside lib/backend/t3/ that loads the t3 backend. */
+  const REGISTERS_BACKENDS = "lib/backend/builtins.js";
 
   it("sees every way a module loads another", () => {
     const src = [

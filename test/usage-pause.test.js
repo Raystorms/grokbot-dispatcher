@@ -36,7 +36,7 @@ import { nextHint } from "../lib/wake/hints.js";
 import { createUsageReader } from "../lib/wake/usage.js";
 // The accounts as the t3 backend's wake reader builds them from T3's provider caches (raw usedPercent included).
 import { usageAccount } from "../lib/backend/t3/usage.js";
-import { parseNotifyConfig, readNotifyConfig, setBotPauseAt, setBotPauseThresholds } from "../lib/state/notify-config.js";
+import { parseNotifyConfig, readNotifyConfig, setBotPauseThresholds } from "../lib/state/notify-config.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { NOTICE_GRACE_MS } from "../lib/watcher/core/constants.js";
 import { createPauseController } from "../lib/watcher/core/pause/controller.js";
@@ -151,10 +151,10 @@ describe("low-usage pause: settings and usage", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gd-pause-cfg-"));
     try {
       const configFile = path.join(dir, "notify.json");
-      assert.equal(setBotPauseAt("CoreBot", null, { configFile }), null);
+      setBotPauseThresholds("CoreBot", { pauseAt: null }, { configFile });
       assert.equal(resolvePauseThresholds({ bot: "CoreBot", threadId: "a" }, { pauseAt: { CoreBot: null } }).session, null);
       // The weekly one is its own section; setting it leaves the 5-hour one as it was.
-      assert.equal(setBotPauseAt("corebot", 3, { configFile }, { weekly: true }), 3);
+      setBotPauseThresholds("corebot", { pauseAtWeekly: 3 }, { configFile });
       const read = readNotifyConfig({ configFile });
       assert.deepEqual([read.pauseAt, read.pauseAtWeekly], [{ CoreBot: null }, { corebot: 3 }]);
       assert.deepEqual(Object.values(resolvePauseThresholds({ bot: "CoreBot" }, read)).slice(0, 2), [null, 3]);

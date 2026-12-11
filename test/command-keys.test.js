@@ -20,12 +20,12 @@ import {
   parseCommandKey,
   readKey,
 } from "../lib/state/command-keys.js";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { setBotName } from "../lib/state/bots.js";
-import { getThread, upsertThread } from "../lib/state/thread-store.js";
-import { withHome } from "./cli-env.js";
+import { getThread } from "../lib/state/thread-store.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 const fresh = () => ({ file: path.join(mkdtempSync(path.join(tmpdir(), "gd-keys-")), "command-keys.json") });
@@ -139,21 +139,14 @@ function keyedBackend() {
     if (what === "send") e.outcomeUnknown = true;
     return e;
   };
-  const backend = {
+  const backend = fakeBackend({
     name: "keyed",
     connect: async () => {
       if (fail.connect) throw boom("connect");
       return {};
     },
-    threads: {
-      list: async () => [],
-      get: async () => null,
-      snapshot: async () => ({}),
-      resolveId: async (_session, id) => id,
-      owns: () => false,
-    },
+    threads: { get: async () => null, owns: () => false },
     turns: {
-      launchOptions: () => ({ required: [] }),
       launch: async (_session, spec) => {
         calls.push(["launch", spec.title]);
         return { threadId: "th_new", resumed: false, attachments: [], projectId: null, workspaceStrategy: null, branch: null, messageId: "msg_l" };
@@ -169,33 +162,16 @@ function keyedBackend() {
         if (fail.landing) throw boom("landing");
         return { landed: "started" };
       },
-      wait: async () => ({}),
     },
-    models: {
-      validate: (_session, args) => ({ modelSelection: { model: args.model }, warnings: [] }),
-      instanceOf: async () => null,
-      set: async () => ({}),
-    },
-  };
+    models: true,
+  });
   return { backend, fail, calls };
 }
 
 describe("command keys through send and launch", () => {
-  const inHome = async (fn) => {
-    const home = mkdtempSync(path.join(tmpdir(), "gd-keys-cli-"));
+  const inHome = (fn) => {
     const fake = keyedBackend();
-    const unregister = registerBackend(fake.backend);
-    try {
-      return await withHome(home, async () => {
-        process.env[BACKEND_ENV] = "keyed";
-        setBotName(BOT_ID, "CoreBot");
-        upsertThread({ bot: BOT_ID, threadId: "th_1", backend: "keyed", title: "CoreBot · Fix", createdAt: new Date().toISOString() });
-        return fn(fake);
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+    return withFakeBackend(fake.backend, { home: tempDir("gd-keys-cli-"), threads: [{ threadId: "th_1", title: "CoreBot · Fix" }] }, () => fn(fake));
   };
   const sendWith = (key) => send({ values: { bot: BOT_ID, thread: "th_1", prompt: "Run the tests", key }, flags: {}, lists: {} });
 

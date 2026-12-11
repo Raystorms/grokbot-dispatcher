@@ -12,7 +12,8 @@ import {
   RESULT_PR_MAX,
 } from "../lib/wake/result.js";
 import { cutText, RESULT_TEXT_MAX, RESULT_TEXT_MAX_BYTES } from "../lib/text.js";
-import { T_DONE, at, MIN, RUN, flush, shell, projection, setup, BS, timed } from "./wake-helpers.js";
+import { T_DONE, at, MIN, RUN, shell, projection, setup, BS, timed } from "./wake-helpers.js";
+import { flush } from "./helpers/core-harness.js";
 
 describe("watcher: result block in the wake", () => {
   it("a completed wake carries the run's last message, PR URLs, branch, commit and diff stats", async () => {

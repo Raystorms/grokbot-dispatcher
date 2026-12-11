@@ -10,16 +10,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { failureFields } from "../lib/cli/failure.js";
 import { CommandFailure, captureFailures } from "../lib/cli/output.js";
 import { redactedError } from "../lib/redact.js";
-import { setBotName } from "../lib/state/bots.js";
-import { withHome } from "./cli-env.js";
+import { withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 import { BOT_ID } from "./fixtures.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -304,29 +302,23 @@ const GOLDEN = {
 };
 
 async function runScenario(name) {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-launch-golden-"));
+  const home = tempDir("gd-launch-golden-");
   const scenario = typeof SCENARIOS[name] === "function" ? SCENARIOS[name](home) : SCENARIOS[name];
-  const unregister = registerBackend(fake);
-  try {
-    return await withHome(home, async () => {
-      process.env[BACKEND_ENV] = "golden";
-      mkdirSync(path.join(home, "repo"));
-      writeFileSync(path.join(home, "notes.txt"), "notes\n");
-      if (scenario.named !== false) setBotName(BOT_ID, "CoreBot");
-      scenario.setup?.();
-      const out = [];
-      for (const step of scenario.steps) {
-        resetFx();
-        Object.assign(fx, step.fx ?? {});
-        const json = await printed({ values: step.values, flags: step.flags ?? {}, lists: step.lists ?? {} }, step.deps ?? {});
-        out.push(normalize(json, home));
-      }
-      return out;
-    });
-  } finally {
-    unregister();
-    rmSync(home, { recursive: true, force: true });
-  }
+  const setup = () => {
+    mkdirSync(path.join(home, "repo"));
+    writeFileSync(path.join(home, "notes.txt"), "notes\n");
+    scenario.setup?.();
+  };
+  return withFakeBackend(fake, { home, botName: scenario.named === false ? null : "CoreBot", setup }, async () => {
+    const out = [];
+    for (const step of scenario.steps) {
+      resetFx();
+      Object.assign(fx, step.fx ?? {});
+      const json = await printed({ values: step.values, flags: step.flags ?? {}, lists: step.lists ?? {} }, step.deps ?? {});
+      out.push(normalize(json, home));
+    }
+    return out;
+  });
 }
 
 describe("launch golden JSON", () => {

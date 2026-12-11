@@ -1,8 +1,7 @@
 // Over 400 lines: regression tests for fixes found in review, one suite per area (locks, parse refusals, redaction, the watcher); each is small and standalone.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { breakStaleLock, withFileLock } from "../lib/json-store.js";
 import { setBotNotifyConfig } from "../lib/state/notify-config.js";
@@ -11,9 +10,11 @@ import { redactSecrets } from "../lib/redact.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { settledSection, upsertThread } from "../lib/state/thread-store.js";
 import { settledWriter } from "../lib/watcher/lane.js";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { coreHarness, flush, OK, shellThread } from "./helpers/core-harness.js";
+import { tempDir } from "./helpers/temp.js";
 
-const tmp = () => mkdtempSync(path.join(tmpdir(), "gd-review-"));
+const tmp = () => tempDir("gd-review-");
 
 describe("lock file", () => {
   it("a breaker that judged an old lock stale never removes the fresh lock taken since", () => {
@@ -68,10 +69,7 @@ describe("redaction", () => {
 });
 
 const at = (ms) => new Date(Date.parse("2026-10-21T08:00:00.000Z") + ms).toISOString();
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-const shell = (o = {}) => ({ id: "a", projectId: "p", title: "T", status: "completed", latestRunId: "r6", activeRunId: null, latestRunCompletedAt: at(0), pendingRuntimeRequest: null, ...o });
+const shell = shellThread({ id: "a", projectId: "p", latestRunId: "r6", latestRunCompletedAt: at(0) });
 
 /**
  * With `file`: the state is read from and written to that state file, and the Settled section kept in the thread
@@ -80,48 +78,42 @@ const shell = (o = {}) => ({ id: "a", projectId: "p", title: "T", status: "compl
 const storeOf = (file) => ({ dir: path.dirname(file) });
 
 function setup(saved, { file } = {}) {
-  const clock = { now: Date.parse(at(0)) };
-  const posts = [];
-  const timers = [];
   const env = { runs: [], readAt: null, hold: null, onPost: null };
   const state = file ? readNotifyState({ stateFile: file }).state : (saved ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} });
   if (file && !state.createdAt) state.createdAt = "2026-10-21T07:00:00.000Z";
   // The Settled section in the thread store next to the state file, as the lane keeps it.
   if (file) upsertThread({ bot: "CoreBot", threadId: "a", createdAt: at(0) }, storeOf(file));
   const settled = file ? settledSection("t3", storeOf(file)) : { threads: {} };
-  const core = createWatcherCore({
-    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
+  const h = coreHarness({
+    now: Date.parse(at(0)),
     state,
-    settled,
-    persistSettled: file ? settledWriter(settled, { backend: "t3", store: storeOf(file) }) : () => {},
-    persist: file ? () => writeNotifyState(state, { stateFile: file }) : () => {},
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakePolicy: "all",
+    persist: file ? (st) => writeNotifyState(st, { stateFile: file }) : undefined,
+    post: async (_e, payload, self) => {
+      self.posts.push(payload);
       env.onPost?.(payload);
       if (env.hold) await env.hold;
-      return { ok: true, status: 200, attempts: 1 };
+      return OK();
     },
-    log: () => {},
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => ({ runs: env.runs, messages: [] }),
-    readSent: () => ({ messages: new Map(), requests: new Map() }),
-    lastReadAt: () => env.readAt,
-    readTakeovers: () => ({ threads: {} }),
-    updateTakeover: () => null,
+    extra: {
+      settled,
+      persistSettled: file ? settledWriter(settled, { backend: "t3", store: storeOf(file) }) : () => {},
+      log: () => {},
+      fetchProjection: async () => ({ runs: env.runs, messages: [] }),
+      readSent: () => ({ messages: new Map(), requests: new Map() }),
+      lastReadAt: () => env.readAt,
+      readTakeovers: () => ({ threads: {} }),
+      updateTakeover: () => null,
+    },
   });
   const tick = async (ms) => {
-    clock.now += ms;
-    for (const t of timers.splice(0)) {
-      if (t.due <= clock.now) t.fn();
-      else timers.push(t);
-    }
-    await flush();
+    h.clock.now += ms;
+    h.fireDue();
+    await h.flush();
   };
-  return { core, posts, env, state, clock, tick };
+  return { core: h.core, posts: h.posts, env, state, clock: h.clock, tick };
 }
 
 describe("watcher review fixes", () => {

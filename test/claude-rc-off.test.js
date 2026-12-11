@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createScreen } from "../lib/backend/claude/term-screen.js";
@@ -31,6 +31,7 @@ import { storeSummary, upsertThread } from "../lib/state/thread-store.js";
 import { CLAUDE_SETTLED_RC_OFF_MIGRATION, queueSettledClaudeRemoteControlOff } from "../lib/state/thread-store-migrate.js";
 import { remoteControlSub } from "../lib/setup-ui/page-client.js";
 import { withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID } from "./fixtures.js";
 
 const BOT = "CoreBot";
@@ -39,11 +40,7 @@ const SHORT = CLAUDE_SESSION_UUID.slice(0, 8);
 const KEY = Object.freeze({ up: "\x1b[A", esc: "\x1b", enter: "\r", detach: "\x1a", backspace: "\x7f" });
 const FAST = Object.freeze({ attach: 1_500, connecting: 300, suggestion: 600, panel: 600, select: 300, confirm: 800, detach: 500 });
 
-const newHome = () => {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-rc-off-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-};
+const newHome = () => tempHome("gd-rc-off-");
 // Transcripts are looked for under the decoy home's .claude, never the developer's own config folder.
 delete process.env.CLAUDE_CONFIG_DIR;
 

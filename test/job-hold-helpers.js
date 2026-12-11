@@ -1,6 +1,6 @@
 // Shared fixtures for the background-job, final-wake and stall-coverage watcher tests.
-import { createWatcherCore } from "../lib/watcher/core/index.js";
 import { pendingWork } from "../lib/backend/t3/pending-work.js";
+import { coreHarness, shellThread } from "./helpers/core-harness.js";
 
 export const MIN = 60_000;
 export const T_DONE = "2026-10-21T08:00:00.000Z";
@@ -8,10 +8,6 @@ export const DONE_MS = Date.parse(T_DONE);
 export const at = (ms) => new Date(DONE_MS + ms).toISOString();
 export const RUN = "run:thread:a:ordinal:3";
 export const WT = "C:\\Users\\me\\.t3\\worktrees\\corebot-1";
-
-export const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
 /** A process row as listProcesses returns it; created relative to the turn's end. */
 export const proc = (pid, ppid, name, o = {}) => ({ pid, ppid, name, exe: "", cmd: name, cwd: "", createdMs: DONE_MS - 10 * MIN, cpuMs: 0, ...o });
@@ -52,23 +48,18 @@ export function processTable(o = {}) {
   ];
 }
 
-export const shell = (o = {}) => ({
+export const shell = shellThread({
   id: "a",
   projectId: "p",
-  title: "T",
-  status: "completed",
   latestRunId: RUN,
-  activeRunId: null,
   latestRunStartedAt: at(-15 * MIN),
   latestRunCompletedAt: T_DONE,
-  pendingRuntimeRequest: null,
   branch: "corebot/feature",
   worktreePath: WT,
   pendingBackgroundTasks: [],
-  ...o,
 });
 
-export const projection = () => ({
+const projection = () => ({
   runs: [],
   visibleTurnItems: [{ position: 1, item: { id: "m1", type: "assistant_message", runId: RUN, text: "Started the replay; it takes about an hour.", completedAt: T_DONE } }],
   checkpoints: [],
@@ -76,66 +67,44 @@ export const projection = () => ({
 
 /** Core on a fake clock with a fake process table; `later` timers run on `tick`. */
 export function setup({ state, procs = () => processTable(), stallMs, jobHoldMs, previousSeenAt: prevSeen, tracked = ["a"], baseline = false, readSent, deps = {} } = {}) {
-  const clock = { now: DONE_MS + 10_000 };
-  const posts = [];
-  const logs = [];
-  const timers = [];
   const exits = [];
-  const st = state ?? { createdAt: "2026-10-21T07:00:00.000Z", threads: {} };
   const env = { procs, scans: 0 };
-  const core = createWatcherCore({
-    pendingWork,
+  const h = coreHarness({
+    now: DONE_MS + 10_000,
+    state,
+    createdAt: "2026-10-21T07:00:00.000Z",
+    tracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
     // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
-    state: st,
-    baseline,
-    persist: () => {},
-    readTracked: () => tracked.map((threadId) => ({ bot: "CoreBot", threadId })),
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+    wakePolicy: "all",
+    extra: {
+      pendingWork,
+      baseline,
+      fetchResultProjection: async () => projection(),
+      headCommit: async () => null,
+      listProcesses: async () => {
+        env.scans++;
+        return env.procs();
+      },
+      watchJobExits: (recs, onEvent) => {
+        const w = { pids: recs.map((r) => r.pid), onEvent, stopped: false, stop: () => (w.stopped = true) };
+        exits.push(w);
+        return w;
+      },
+      excludePids: () => [40],
+      ...(readSent ? { readSent } : {}),
+      ...(stallMs !== undefined ? { stallMs } : {}),
+      ...(jobHoldMs !== undefined ? { jobHoldMs } : {}),
+      ...(prevSeen !== undefined ? { previousSeenAt: prevSeen } : {}),
+      ...deps,
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => projection(),
-    headCommit: async () => null,
-    listProcesses: async () => {
-      env.scans++;
-      return env.procs();
-    },
-    watchJobExits: (recs, onEvent) => {
-      const w = { pids: recs.map((r) => r.pid), onEvent, stopped: false, stop: () => (w.stopped = true) };
-      exits.push(w);
-      return w;
-    },
-    excludePids: () => [40],
-    ...(readSent ? { readSent } : {}),
-    ...(stallMs !== undefined ? { stallMs } : {}),
-    ...(jobHoldMs !== undefined ? { jobHoldMs } : {}),
-    ...(prevSeen !== undefined ? { previousSeenAt: prevSeen } : {}),
-    ...deps,
   });
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    // Step through due timers in order, as the process would.
-    for (;;) {
-      timers.sort((a, b) => a.due - b.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-    await flush();
-  };
-  return { core, posts, logs, timers, clock, tick, state: st, env, exits };
+  // Steps through due timers in order, as the process would.
+  const tick = (ms) => h.advance(ms);
+  return { core: h.core, posts: h.posts, logs: h.logs, timers: h.timers, clock: h.clock, tick, state: h.state, env, exits };
 }
 
 export const RUNNING_ROOTS = [22, 62, 70];
 /** The jobs and the shells wrapping them: all gone once the jobs end. */
-export const JOB_PIDS = [22, 23, 24, 25, 26, 62, 63, 70];
+const JOB_PIDS = [22, 23, 24, 25, 26, 62, 63, 70];
 export const withoutJobs = () => processTable().filter((p) => !JOB_PIDS.includes(p.pid));

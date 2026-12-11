@@ -4,8 +4,7 @@
 // (test/fixtures/codex-<version>/, test/codex-fixtures.js).
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openRpc } from "../lib/backend/codex/rpc.js";
@@ -13,7 +12,7 @@ import { assertSupportedPlatform, connectDaemon, parseDaemonStart, resumeCommand
 import { threadSandbox, turnSettings } from "../lib/backend/codex/sandbox.js";
 import { approveRequest, compactThread, launchThread, sendPrompt, stopSession, waitForTurn } from "../lib/backend/codex/session-ops.js";
 import { askKey, notificationEvents, report, requestEvents, resolvedEvents, turnsEvents } from "../lib/backend/codex/feed.js";
-import { createCodexStream, POLL_IDLE_MS, POLL_MS, SYNC_MS } from "../lib/backend/codex/live.js";
+import { createCodexStream, POLL_IDLE_MS, POLL_MS } from "../lib/backend/codex/live.js";
 import { usageAccounts, usageOutput } from "../lib/backend/codex/usage.js";
 import { buildCodexReadView } from "../lib/backend/codex/read.js";
 import { resolveThreadId, threadIdOf } from "../lib/backend/codex/ids.js";
@@ -26,56 +25,24 @@ import { writeJsonAtomic } from "../lib/json-store.js";
 import { readSentLog, recordSentMessage } from "../lib/state/sent-log.js";
 import { findSession, markSession, readSessionRegistry, recordSession, updateSessions } from "../lib/state/session-registry.js";
 import { promptDigest, writeHookEvent } from "../lib/sessions/hook-events.js";
-import { ingestHookEvents, sessionShellThread } from "../lib/sessions/session-feed.js";
+import { ingestHookEvents, SESSION_TICK_MS, sessionShellThread } from "../lib/sessions/session-feed.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { assertBotMaySendInto } from "../lib/state/thread-access.js";
 import { createLane } from "../lib/watcher/lane.js";
 import { withHome } from "./cli-env.js";
 import { codexUuid } from "./fixtures.js";
-import { CODEX_VERSION, codexFixture, recordedClock, responseOf, streamOf } from "./codex-fixtures.js";
+import { CODEX_VERSION, codexFixture, recordedClock, responseOf, streamOf, tick, until, withCodexHome } from "./codex-fixtures.js";
 import { startFakeDaemon } from "./helpers/fake-codex-daemon.js";
 import { fakeTimers, flush } from "./helpers/fake-timers.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
+import { removeAtEnd, tempHome } from "./helpers/temp.js";
+import { webhook } from "./helpers/webhook.js";
 import { trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 
 guardChildProcesses();
 
 const BOT = "CoreBot";
-const tick = () => new Promise((r) => setTimeout(r, 5));
-
-async function until(cond, what, step = tick) {
-  for (let i = 0; i < 400 && !(await cond()); i++) await step();
-  assert.ok(await cond(), what);
-}
-
-/** Temp homes made by this file, removed when it is done. */
-const homes = [];
-after(() => {
-  for (const home of homes) rmSync(home, { recursive: true, force: true });
-});
-
-function newHome() {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-codex-"));
-  homes.push(home);
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-}
-
-/** CODEX_HOME at the fake daemon, and no real `codex` to start (a test never reaches the user's daemon). */
-async function withCodexHome(daemon, fn) {
-  const saved = { home: process.env.CODEX_HOME, bin: process.env.GROKBOT_DISPATCHER_CODEX_BIN };
-  process.env.CODEX_HOME = daemon.home;
-  process.env.GROKBOT_DISPATCHER_CODEX_BIN = path.join(daemon.home, "no-codex-here");
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of [["CODEX_HOME", saved.home], ["GROKBOT_DISPATCHER_CODEX_BIN", saved.bin]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
+const newHome = () => tempHome("gd-codex-");
 describe(`the Codex daemon connection (fixtures from codex ${CODEX_VERSION})`, () => {
   let daemon;
   beforeEach(async () => {
@@ -361,22 +328,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
   let hook;
   let daemon;
   before(async () => {
-    const posts = [];
-    const server = createServer((req, res) => {
-      let body = "";
-      req.on("data", (c) => (body += c));
-      req.on("end", () => {
-        // A delivery cut short (the machine slow, the test over) is no wake.
-        try {
-          posts.push(JSON.parse(body));
-        } catch {
-          res.statusCode = 400;
-        }
-        res.end("{}");
-      });
-    });
-    await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    hook = { posts, server, url: `http://127.0.0.1:${server.address().port}/wake` };
+    hook = await webhook();
   });
   after(() => hook.server.close());
   beforeEach(async () => {
@@ -444,7 +396,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
           mapThread: (t) => ({ ...t, providerInstanceId: "codex" }),
         });
         const step1 = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await lane.core.evaluate();
           await flush();
           await tick();
@@ -543,7 +495,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: (values) => lane.core.applyStreamValues(values), mapThread: (t) => ({ ...t, providerInstanceId: "codex" }) });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await lane.core.evaluate();
           await flush();
           await tick();
@@ -582,11 +534,11 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         const stream = createCodexStream({ timers, onValues: () => {} });
         stream.start();
         await until(() => stream.connected, "connected", async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         });
         assert.deepEqual(daemon.callsOf("thread/resume").map((p) => p.threadId), [session], "the stopped session is not followed");
-        await timers.advance(SYNC_MS);
+        await timers.advance(SESSION_TICK_MS);
         ingestHookEvents("codex");
         const rec = findSession(threadIdOf(session));
         assert.equal(rec.activity.runStatus, "completed", "the newest listed turn ended");
@@ -607,7 +559,7 @@ describe("a Codex thread in the watcher (its lane fed by the daemon)", () => {
         const stream = createCodexStream({ timers, onValues: () => {}, readRegistry: () => (reads++, readSessionRegistry()) });
         stream.start();
         await until(() => stream.connected && daemon.callsOf("thread/resume").length === 1, "following the session", async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         });
         await tick();
@@ -634,7 +586,7 @@ describe("the Codex feed's catch-up", () => {
   };
   const connected = async (stream, timers) =>
     until(() => stream.connected, "subscribed", async () => {
-      await timers.advance(SYNC_MS);
+      await timers.advance(SESSION_TICK_MS);
       await tick();
     });
 
@@ -650,7 +602,7 @@ describe("the Codex feed's catch-up", () => {
         const stream = createCodexStream({ timers, onValues: () => {} });
         stream.start();
         await until(() => answer, "the catch-up asked", async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         });
         // The turn ends now, live, while the list (taken when it still ran) is on its way.
@@ -769,7 +721,7 @@ describe("Codex review fixes (round 2)", () => {
     });
     await withHome(newHome(), async () => {
       stream.start();
-      await timers.advance(SYNC_MS);
+      await timers.advance(SESSION_TICK_MS);
       await flush();
     });
     stream.stop();
@@ -795,8 +747,8 @@ describe("Codex review fixes (round 2)", () => {
     await withHome(newHome(), async () => {
       stream.start();
       // 30 s of sync ticks: 2 s, 4 s, 8 s, 16 s waits leave room for about 5 connects, not 30.
-      for (let i = 0; i < 30_000 / SYNC_MS; i++) {
-        await timers.advance(SYNC_MS);
+      for (let i = 0; i < 30_000 / SESSION_TICK_MS; i++) {
+        await timers.advance(SESSION_TICK_MS);
         await flush();
       }
     });
@@ -808,7 +760,7 @@ describe("Codex review fixes (round 2)", () => {
   it("a first turn whose answer was lost leaves the session followed; one the daemon refused stops it", async () => {
     const { wt, root } = (() => {
       const r = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
-      homes.push(r);
+      removeAtEnd(r);
       return { wt: r, root: r };
     })();
     assert.ok(root);
@@ -825,7 +777,7 @@ describe("Codex review fixes (round 2)", () => {
 
   it("a thread launched with a narrower --runtime keeps the sandbox and approvals on request, on its first turn and the next", async () => {
     const wt = realpathSync(mkdtempSync(path.join(tmpdir(), "gd-codex-wt-")));
-    homes.push(wt);
+    removeAtEnd(wt);
     const spec = { title: "t", modelSelection: { model: "gpt-6-luna" }, runtimeMode: "auto", workspace: { type: "worktree", path: wt, branch: "feat" }, prompt: "go" };
     await withHome(newHome(), async () => {
       const conn = fakeConn({
@@ -1055,12 +1007,12 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: () => {} });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         };
         stream.start();
         await until(() => stream.connected && daemon.callsOf("thread/read").length > 0, "looked at", step);
-        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        for (let i = 0; i < (2 * POLL_MS) / SESSION_TICK_MS; i++) await step();
         assert.deepEqual(daemon.callsOf("thread/resume"), [], "an idle session is not loaded");
         assert.ok(daemon.callsOf("thread/read").length >= 2, "it is looked at again");
 
@@ -1120,7 +1072,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: () => {} });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           ingestHookEvents("codex");
           await tick();
         };
@@ -1134,7 +1086,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         await until(() => daemon.callsOf("thread/unarchive").length === 1, "let go of after the turn", step);
         assert.equal(daemon.callsOf("thread/archive").length, 1);
         assert.equal(findSession(threadId).state, "idle");
-        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        for (let i = 0; i < (2 * POLL_MS) / SESSION_TICK_MS; i++) await step();
         assert.equal(daemon.callsOf("thread/archive").length, 1, "once");
         stream.stop();
 
@@ -1147,7 +1099,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const again = createCodexStream({ timers, onValues: () => {} });
         again.start();
         thread.status = { type: "idle", activeFlags: [] };
-        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        for (let i = 0; i < (2 * POLL_MS) / SESSION_TICK_MS; i++) await step();
         assert.equal(daemon.callsOf("thread/archive").length, 1, "the handed-back session was not let go of");
         assert.ok(daemon.callsOf("thread/resume").some((p) => p.threadId === other), "handed back: followed live again while its turn runs");
         assert.ok(!daemon.callsOf("thread/resume").some((p) => p.threadId === session));
@@ -1167,7 +1119,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: () => {} });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           ingestHookEvents("codex");
           await tick();
         };
@@ -1179,7 +1131,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         daemon.handlers["thread/turns/list"] = () => ({ data: [{ id: "turn-1", status: "completed", items: [], startedAt: 1_793_268_000, completedAt: 1_793_268_010 }] });
         await until(() => daemon.callsOf("thread/archive").length === 1, "archived after the turn", step);
         await until(() => !findSession(threadId).codex?.releaseAfterTurn, "the pending release is done with", step);
-        for (let i = 0; i < (2 * POLL_MS) / SYNC_MS; i++) await step();
+        for (let i = 0; i < (2 * POLL_MS) / SESSION_TICK_MS; i++) await step();
         assert.equal(daemon.callsOf("thread/archive").length, 1, "once");
         assert.equal(daemon.callsOf("thread/unarchive").length, 0, "a settled thread stays archived in the app");
         stream.stop();
@@ -1197,7 +1149,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: () => {} });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           ingestHookEvents("codex");
           await tick();
         };
@@ -1310,7 +1262,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: () => {} });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           ingestHookEvents("codex");
           await tick();
         };
@@ -1338,7 +1290,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const stream = createCodexStream({ timers, onValues: () => {} });
         stream.start();
         for (let i = 0; i < 4; i++) {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         }
         assert.ok(daemon.callsOf("thread/read").length > 0);
@@ -1368,7 +1320,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const stream = createCodexStream({ timers, onValues: () => {} });
         stream.start();
         await until(() => daemon.callsOf("thread/archive").some((p) => p.threadId === second), "the second let go of again", async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         });
         assert.ok(!daemon.callsOf("thread/resume").some((p) => p.threadId === first), "the first is not loaded");
@@ -1390,7 +1342,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const timers = fakeTimers();
         const stream = createCodexStream({ timers, onValues: () => {} });
         const step = async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           ingestHookEvents("codex");
           await tick();
         };
@@ -1419,11 +1371,11 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
         const stream = createCodexStream({ timers, onValues: () => {} });
         stream.start();
         await until(() => daemon.callsOf("thread/goal/get").length > 0, "the release under way", async () => {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         });
         for (let i = 0; i < 4; i++) {
-          await timers.advance(SYNC_MS);
+          await timers.advance(SESSION_TICK_MS);
           await tick();
         }
         assert.equal(daemon.callsOf("thread/archive").length, 0);
@@ -1582,7 +1534,7 @@ describe("Codex sessions and the ChatGPT app (the daemon holds a thread it has l
   /** Drive a stream through `seconds` of fake time, with a real tick every few seconds for the daemon's answers. */
   const run = async (timers, seconds) => {
     for (let i = 0; i < seconds; i++) {
-      await timers.advance(SYNC_MS);
+      await timers.advance(SESSION_TICK_MS);
       if (i % 5 === 0) await tick();
     }
   };

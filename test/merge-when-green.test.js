@@ -8,7 +8,7 @@ import path from "node:path";
 import { OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { withHome } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { gitIn, makeRepos } from "./repo-helpers.js";
+import { gitIn, makeRepos, refusal } from "./repo-helpers.js";
 import { check, fakeCi, HEAD, MERGE_COMMIT, NEW_HEAD, pr, REPO, UPDATED_HEAD } from "./gh-ci-helpers.js";
 import { run as mergeWhenGreen } from "../lib/cli/commands/merge-when-green.js";
 import { BLOCKED_GRACE_MS } from "../lib/repo/merge-advance.js";
@@ -21,14 +21,6 @@ guardChildProcesses();
 
 const BOT = "CoreBot";
 const MIN = 60_000;
-const refusal = async (fn) => {
-  try {
-    await fn();
-  } catch (e) {
-    return e;
-  }
-  assert.fail("expected a refusal");
-};
 
 /** A test world: a home with the thread store, the fake CI, a clock, and a watcher whose wakes are collected. */
 function world({ ci = {}, home, lanes, bot = { url: "https://example.com/hook" } } = {}) {
@@ -293,6 +285,9 @@ describe("merge-when-green", () => {
 
       const other = await refusal(() => mergeWhenGreen({ values: { bot: "GuideBot", pr: "7", repo: REPO }, flags: {}, lists: {} }, "merge-when-green", w.deps));
       assert.equal(other.code, "merge-already-pending");
+      assert.equal(other.hint, "That merge belongs to another bot: leave it to that bot, or ask the user.");
+      const otherCancel = await refusal(() => mergeWhenGreen({ values: { bot: "GuideBot", pr: "7", repo: REPO }, flags: { cancel: true }, lists: {} }, "merge-when-green", w.deps));
+      assert.deepEqual([otherCancel.code, otherCancel.hint], ["merge-already-pending", other.hint]);
 
       const cancelled = await mergeWhenGreen({ values: { bot: BOT, pr: "7" }, flags: { cancel: true }, lists: {} }, "merge-when-green", w.deps);
       assert.equal(cancelled.cancelled, true);
@@ -400,7 +395,9 @@ describe("merge-when-green", () => {
   it("refuses a closed or draft PR", async () => {
     const w = world({ ci: { pr: pr({ isDraft: true }) } });
     await w.in(async () => {
-      assert.equal((await refusal(() => w.queue())).code, "pr-not-open");
+      const draft = await refusal(() => w.queue());
+      assert.equal(draft.code, "pr-not-open");
+      assert.equal(draft.hint, "`pr-status --pr <n> --bot <id> --repo-path <path>` shows its state; a draft, closed or merged PR is the user's call.");
     });
   });
 

@@ -23,7 +23,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROVIDERS } from "../lib/usage/providers.js";
-import { KINDS, RESEND_KINDS } from "../lib/wake/kinds/index.js";
+import { KINDS } from "../lib/wake/kinds/index.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
 import { GATES } from "../lib/watcher/core/gates/index.js";
 import { COMMAND_MODULES } from "../lib/cli/commands/index.js";
@@ -94,8 +94,9 @@ const LAYERS = [
   // tray is the watcher's tray icon, a service like the connectors.
   ...["worktree", "repo", "sessions", "notifiers", "tray"].map((name) => ({ name, rank: 3, match: under(`lib/${name}/`), mayUse: ["backend contract"] })),
   { name: "backend", rank: 4, match: (rel) => /^lib\/backend\/[^/]+\//.test(rel) },
-  // The contract registers every backend, so it sits above them; status.js is its health read for doctor and setup.
-  { name: "backend contract", rank: 5, match: (rel) => rel === "lib/backend/index.js" || rel === "lib/backend/status.js" },
+  // The contract registers every backend, so it sits above them (builtins.js: each built-in one's descriptor, which
+  // loads it); status.js is its health read for doctor and setup.
+  { name: "backend contract", rank: 5, match: (rel) => ["lib/backend/index.js", "lib/backend/builtins.js", "lib/backend/status.js"].includes(rel) },
   { name: "watcher/core", rank: 6, match: under("lib/watcher/core/") },
   { name: "watcher", rank: 7, match: under("lib/watcher/") },
   { name: "cli", rank: 8, match: under("lib/cli/") },
@@ -139,27 +140,26 @@ const CYCLE_EXCEPTIONS = [
  * 400 lines.
  */
 const FILE_CEILINGS = {
-  "lib/backend/claude/control.js": 441,
-  "lib/backend/codex/live.js": 570,
-  "lib/backend/codex/session-ops.js": 544,
-  "lib/backend/index.js": 407,
-  "lib/backend/t3/backend.js": 466,
-  "lib/backend/t3/renew.js": 513,
-  "lib/cli/launch/check.js": 464,
+  "lib/backend/claude/control.js": 435,
+  "lib/backend/codex/live.js": 568,
+  "lib/backend/codex/session-ops.js": 526,
+  "lib/backend/t3/backend.js": 464,
+  "lib/backend/t3/renew.js": 511,
+  "lib/cli/launch/check.js": 452,
   "lib/setup-ui/actions.js": 452,
   "lib/setup-ui/page-client.js": 1283,
-  "lib/state/thread-store-migrate.js": 511,
-  "lib/state/thread-store.js": 728,
-  "lib/watcher/core/delivery.js": 610,
+  "lib/state/thread-store-migrate.js": 503,
+  "lib/state/thread-store.js": 726,
+  "lib/watcher/core/delivery.js": 609,
   "lib/watcher/core/finals.js": 418,
   "lib/watcher/core/groups.js": 556,
   "lib/watcher/core/holds-jobs.js": 450,
-  "lib/watcher/core/index.js": 451,
+  "lib/watcher/core/index.js": 448,
   "lib/watcher/core/snapshot.js": 434,
   "lib/watcher/lane.js": 457,
-  "lib/watcher/merge-watch.js": 512,
-  "lib/watcher/supervisor.js": 477,
-  "lib/worktree/git-runner.js": 616,
+  "lib/watcher/merge-watch.js": 511,
+  "lib/watcher/supervisor.js": 475,
+  "lib/worktree/git-runner.js": 613,
   "lib/worktree/plan.js": 490,
 };
 
@@ -294,7 +294,7 @@ describe("structure: the wake-kind registry", () => {
   });
 
   it("gives every kind its contract fields, a file of its own and a row in the reference wake table", () => {
-    assert.deepEqual(wakeKindProblems(KINDS, { rows, resendKinds: RESEND_KINDS, files: KIND_FILES }), []);
+    assert.deepEqual(wakeKindProblems(KINDS, { rows, resendKinds: ["input", "unread", "never"], files: KIND_FILES }), []);
   });
 });
 

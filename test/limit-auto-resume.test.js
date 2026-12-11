@@ -4,23 +4,19 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWatcherCore, RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
+import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
 import { readNotifyState } from "../lib/state/notify-state-store.js";
 import { setLimitAutoResume } from "../lib/backend/t3/limits.js";
 import { readAutoResumeOptOuts, setAutoResumeOptOut } from "../lib/state/auto-resume-store.js";
+import { coreHarness, flush, shellThread } from "./helpers/core-harness.js";
 
 const T0 = "2026-10-27T00:00:00.000Z";
 const AFTER = "2026-10-27T08:00:00.000Z";
 const RESET = "2026-10-27T13:00:00.000Z";
 const RESET2 = "2026-10-27T18:00:00.000Z";
 const ENTRY = { url: "https://hooks.example/x", key: "Bearer k", header: "Authorization" };
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
 
-function shell(overrides = {}) {
-  return { id: "a", projectId: "p", title: "T a", status: "completed", latestRunId: "run_1", activeRunId: null, latestRunCompletedAt: AFTER, pendingRuntimeRequest: null, ...overrides };
-}
+const shell = shellThread({ id: "a", projectId: "p", title: "T a", latestRunId: "run_1", latestRunCompletedAt: AFTER });
 const limited = (extra = {}) =>
   shell({ status: "failed", lastErrorClass: "usage_limit", usageLimitResetAt: RESET, lastError: "You've hit your session limit · resets 1pm", ...extra });
 
@@ -28,69 +24,61 @@ const limited = (extra = {}) =>
  * Core with an arming backend. `env.optOuts` is what auto-resume.json holds; `env.armFails` makes that
  * many arms fail; `env.armGate` holds an arm until resolved. `arms` lists every call.
  */
-function setup({ dryRun = false, takeovers = {}, armLimitResume, state: given, usageForWake, persist = () => {} } = {}) {
-  const clock = { now: Date.parse(AFTER) + 60_000 };
-  const posts = [];
-  const logs = [];
-  const timers = [];
+function setup({ dryRun = false, takeovers = {}, armLimitResume, state, usageForWake, persist = () => {} } = {}) {
   const arms = [];
   const env = { optOuts: {}, armFails: 0, disarmFails: 0, armGate: null, projGate: null, refuse: null, runs: [], projection: {} };
-  const state = given ?? { createdAt: T0, threads: {} };
-  const core = createWatcherCore({
-    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
-    wakeDefaults: { wakePolicy: "all" },
+  const h = coreHarness({
+    now: Date.parse(AFTER) + 60_000,
     state,
-    baseline: false,
-    persist: () => persist(state),
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: dryRun ? {} : { CoreBot: ENTRY } }),
-    post: async (_entry, payload) => {
-      posts.push(payload);
-      return { ok: true, status: 200, attempts: 1 };
+    createdAt: T0,
+    bots: dryRun ? {} : { CoreBot: ENTRY },
+    // Today's wake behaviour (every end at once, every unread wake re-sent); the `act` policy has its own tests.
+    wakePolicy: "all",
+    persist,
+    extra: {
+      baseline: false,
+      dryRun,
+      fetchProjection: async () => {
+        if (env.projGate) await env.projGate;
+        return { runs: env.runs, messages: [], ...env.projection };
+      },
+      readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map() }),
+      lastReadAt: () => null,
+      readTakeovers: () => ({ threads: takeovers }),
+      updateTakeover: () => null,
+      armLimitResume:
+        armLimitResume ??
+        (async (threadId, opts = {}) => {
+          arms.push({ threadId, off: Boolean(opts.off) });
+          env.lastOpts = opts;
+          // The last check before the change goes out: by default before the (gated) answer, i.e. already sent;
+          // with `checkLate`, once the gate opens (still being prepared while it was closed).
+          const cancelled = () => opts.stillWanted && !opts.stillWanted() && Object.assign(new Error("cancelled"), { code: "cancelled" });
+          if (!env.checkLate && cancelled()) throw cancelled();
+          if (env.armGate) await env.armGate;
+          if (env.checkLate && cancelled()) throw cancelled();
+          if (opts.off && env.disarmFails > 0) {
+            env.disarmFails--;
+            throw new Error("ws down");
+          }
+          if (env.refuse) throw Object.assign(new Error(env.refuse), { code: env.refuse });
+          if (env.armFails > 0) {
+            env.armFails--;
+            throw new Error("ws down");
+          }
+          return { runId: env.armRun ?? "run_1", resetAt: env.armReset ?? RESET, autoResume: !opts.off };
+        }),
+      readAutoResumeOptOuts: () => env.optOuts,
+      ...(usageForWake ? { usageForWake } : {}),
     },
-    log: (event, fields) => logs.push({ event, ...fields }),
-    dryRun,
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchProjection: async () => {
-      if (env.projGate) await env.projGate;
-      return { runs: env.runs, messages: [], ...env.projection };
-    },
-    readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map() }),
-    lastReadAt: () => null,
-    readTakeovers: () => ({ threads: takeovers }),
-    updateTakeover: () => null,
-    armLimitResume:
-      armLimitResume ??
-      (async (threadId, opts = {}) => {
-        arms.push({ threadId, off: Boolean(opts.off) });
-        env.lastOpts = opts;
-        // The last check before the change goes out: by default before the (gated) answer, i.e. already sent;
-        // with `checkLate`, once the gate opens (still being prepared while it was closed).
-        const cancelled = () => opts.stillWanted && !opts.stillWanted() && Object.assign(new Error("cancelled"), { code: "cancelled" });
-        if (!env.checkLate && cancelled()) throw cancelled();
-        if (env.armGate) await env.armGate;
-        if (env.checkLate && cancelled()) throw cancelled();
-        if (opts.off && env.disarmFails > 0) {
-          env.disarmFails--;
-          throw new Error("ws down");
-        }
-        if (env.refuse) throw Object.assign(new Error(env.refuse), { code: env.refuse });
-        if (env.armFails > 0) {
-          env.armFails--;
-          throw new Error("ws down");
-        }
-        return { runId: env.armRun ?? "run_1", resetAt: env.armReset ?? RESET, autoResume: !opts.off };
-      }),
-    readAutoResumeOptOuts: () => env.optOuts,
-    ...(usageForWake ? { usageForWake } : {}),
   });
+  // A timer not yet due is dropped here, as this file's tests have always had it.
   const tick = async (ms = 0) => {
-    clock.now += ms;
-    for (const t of timers.splice(0).filter((x) => x.due <= clock.now)) t.fn();
-    await flush();
+    h.clock.now += ms;
+    for (const t of h.timers.splice(0).filter((x) => x.due <= h.clock.now)) t.fn();
+    await h.flush();
   };
-  return { core, posts, logs, state, env, clock, tick, arms };
+  return { ...h, env, tick, arms };
 }
 
 describe("limit auto-resume, on by default", () => {

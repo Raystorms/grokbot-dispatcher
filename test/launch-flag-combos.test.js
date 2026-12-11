@@ -3,10 +3,7 @@
 // review loop a code-writing launch appends (launch --review).
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CAPABILITIES, registerBackend } from "../lib/backend/index.js";
 import { run as runLaunch } from "../lib/cli/commands/launch.js";
@@ -21,10 +18,10 @@ import { pickCandidate, pickReviewer } from "../lib/usage/pick.js";
 import { parseReviewFlag, reviewInstruction, reviewPickCommand, reviewWanted, withReviewLoop } from "../lib/usage/review.js";
 import { setBotName } from "../lib/state/bots.js";
 import { upsertThread } from "../lib/state/thread-store.js";
-import { cliEnv, withHome } from "./cli-env.js";
+import { runCliSync, withHome } from "./cli-env.js";
+import { tempHome } from "./helpers/temp.js";
 import { BOT_ID, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "grokbot-dispatcher.mjs");
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const inHours = (h) => new Date(NOW + h * 3_600_000).toISOString();
 
@@ -38,11 +35,7 @@ const codex = (extra) => account("codex", [win("primary", 90, inHours(2)), win("
 const antigravity = (extra) => account("antigravity", [win("gemini-5h", 90, inHours(2)), win("gemini-weekly", 95, inHours(80))], extra);
 
 /** A home with a data folder. */
-function makeHome() {
-  const home = mkdtempSync(path.join(tmpdir(), "gd-combos-"));
-  mkdirSync(path.join(home, ".grokbot-dispatcher"), { recursive: true });
-  return home;
-}
+const makeHome = () => tempHome("gd-combos-");
 
 /** A stand-in backend `fake` (ids `fake_…`) that records each call; `groups` answer them. */
 function fakeBackend(groups = {}) {
@@ -364,11 +357,7 @@ describe("pick from inside a thread", () => {
     // Codex is set up but signed out, Antigravity disabled: neither may be the reviewer.
     cache("codex", { auth: { status: "unauthenticated" }, usageLimits: { windows: [{ id: "primary", usedPercent: 1, resetsAt: later(2) }, { id: "secondary", usedPercent: 1, resetsAt: later(80) }] } });
     cache("antigravity", { enabled: false, usageLimits: { windows: [{ id: "gemini-5h", usedPercent: 1, resetsAt: later(2) }, { id: "gemini-weekly", usedPercent: 1, resetsAt: later(80) }] } });
-    const r = spawnSync(process.execPath, [BIN, "pick", "--role", "review", "--force", "--compact"], {
-      env: cliEnv(home, { T3CODE_THREAD_ID: "th_1", GROKBOT_DISPATCHER_THREAD: "th_1" }),
-      encoding: "utf8",
-      timeout: 30_000,
-    });
+    const r = runCliSync(["pick", "--role", "review", "--force", "--compact"], { home, env: { T3CODE_THREAD_ID: "th_1", GROKBOT_DISPATCHER_THREAD: "th_1" } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const out = JSON.parse(r.stdout);
     assert.deepEqual(Object.keys(out).sort(), ["instance", "model", "ok", "reason", "reviewMethod", "reviewWith", "role"]);

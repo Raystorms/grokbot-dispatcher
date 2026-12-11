@@ -7,16 +7,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, summarizeAttachments } from "../lib/attachment-files.js";
 import { MAX_REDIRECTS, displayUrl, downloadAttachment, isAttachmentUrl, isPrivateAddress, mimeOf, resolveAttachments, sweepStaleDownloads } from "../lib/attachment-download.js";
-import { BACKEND_ENV, registerBackend } from "../lib/backend/index.js";
 import { run as launch } from "../lib/cli/commands/launch.js";
 import { run as send } from "../lib/cli/commands/send.js";
 import { commandHelp } from "../lib/cli/help.js";
 import { attachmentTempDir } from "../lib/paths.js";
 import { attachmentsDigest } from "../lib/state/command-keys.js";
-import { setBotName } from "../lib/state/bots.js";
-import { upsertThread } from "../lib/state/thread-store.js";
 import { BOT_ID } from "./fixtures.js";
-import { withHome } from "./cli-env.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { tempDir } from "./helpers/temp.js";
 
 let root;
 before(() => {
@@ -265,12 +263,10 @@ function attachBackend() {
   const seen = [];
   const look = (spec) => spec.attachments.map((a) => ({ name: a.name, exists: existsSync(a.path), source: a.source, bytes: a.sizeBytes, dir: path.dirname(a.path) }));
   let failWith = null;
-  const backend = {
+  const backend = fakeBackend({
     name: "attachable",
-    connect: async () => ({}),
-    threads: { list: async () => [], get: async () => ({}), snapshot: async () => ({}), resolveId: async (_s, id) => id, owns: (_s, id) => String(id).startsWith("th_") },
+    threads: { get: async () => ({}) },
     turns: {
-      launchOptions: () => ({ required: [] }),
       launch: async (_s, spec) => {
         seen.push(["launch", look(spec)]);
         if (failWith) throw failWith;
@@ -283,10 +279,9 @@ function attachBackend() {
         return { messageId: "m_1", attachments: opts.attachments };
       },
       landing: async () => ({ landed: "started" }),
-      wait: async () => ({}),
     },
-    models: { validate: (_s, args) => ({ modelSelection: { model: args.model }, warnings: [] }), instanceOf: async () => null, set: async () => ({}) },
-  };
+    models: true,
+  });
   return { backend, seen, failWith: (e) => (failWith = e) };
 }
 
@@ -294,21 +289,10 @@ describe("send and launch with an address", () => {
   const realFetch = globalThis.fetch;
   afterEach(() => (globalThis.fetch = realFetch));
 
-  async function inHome(fn) {
-    const home = mkdtempSync(path.join(tmpdir(), "gd-attach-cmd-"));
+  function inHome(fn) {
+    const home = tempDir("gd-attach-cmd-");
     const fake = attachBackend();
-    const unregister = registerBackend(fake.backend);
-    try {
-      return await withHome(home, async () => {
-        process.env[BACKEND_ENV] = "attachable";
-        setBotName(BOT_ID, "CoreBot");
-        upsertThread({ bot: BOT_ID, threadId: "th_1", backend: "attachable", title: "CoreBot · Fix", createdAt: new Date().toISOString() });
-        return await fn(fake, home);
-      });
-    } finally {
-      unregister();
-      rmSync(home, { recursive: true, force: true });
-    }
+    return withFakeBackend(fake.backend, { home, threads: [{ threadId: "th_1", title: "CoreBot · Fix" }] }, () => fn(fake, home));
   }
   /** Public address, so no DNS is needed. */
   const URL1 = "https://203.0.113.7/shots/after.png?sig=tok3n";

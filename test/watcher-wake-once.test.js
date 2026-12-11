@@ -3,15 +3,13 @@
 // gets the reminder.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { withHome } from "./cli-env.js";
-import { createWatcherCore } from "../lib/watcher/core/index.js";
+import { tempDir } from "./helpers/temp.js";
 import { deriveNotifyState, IDLE_UNSETTLED_MS } from "../lib/wake/derive.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { MAX_DELIVERY_ROUNDS } from "../lib/watcher/core/constants.js";
 import { beginWait, endWait, sentByThread } from "../lib/state/sent-log.js";
+import { coreHarness, flush, OK, shellThread } from "./helpers/core-harness.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -22,24 +20,8 @@ const WT = "/Users/me/app-wt-CoreBot-1";
 /** Each backend's run ids, as its feed makes them. */
 const RUNS = { t3: "run:thread:a:ordinal:3", claude: "a:turn:2", codex: "a:turn:2" };
 
-const flush = async () => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-};
-
-const shell = (runId, o = {}) => ({
-  id: "a",
-  projectId: "p",
-  title: "T",
-  status: "completed",
-  latestRunId: runId,
-  activeRunId: null,
-  latestRunStartedAt: at(-15 * MIN),
-  latestRunCompletedAt: T_DONE,
-  pendingRuntimeRequest: null,
-  worktreePath: WT,
-  pendingBackgroundTasks: [],
-  ...o,
-});
+const shell = (runId, o = {}) =>
+  shellThread({ id: "a", projectId: "p", latestRunId: runId, latestRunStartedAt: at(-15 * MIN), latestRunCompletedAt: T_DONE, worktreePath: WT, pendingBackgroundTasks: [] })(o);
 
 /**
  * One watcher run of `backend`'s lane: its state read from the backend's own state file and written back to it (as
@@ -49,52 +31,36 @@ const shell = (runId, o = {}) => ({
 function watcher(backend, clock, { post, worktreeSignals, readSent } = {}) {
   const held = readNotifyState({ backend });
   held.state.createdAt ??= at(-HOUR);
-  const posts = [];
-  const timers = [];
-  const core = createWatcherCore({
+  const h = coreHarness({
+    clock,
     state: held.state,
-    baseline: false,
-    persist: () => writeNotifyState(held.state, { backend }),
-    readTracked: () => [{ bot: "CoreBot", threadId: "a" }],
-    readConfig: () => ({ bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } } }),
-    post: async (_e, payload) => {
-      posts.push(payload);
-      return post ? post(payload) : { ok: true, status: 200, attempts: 1 };
+    persist: (st) => writeNotifyState(st, { backend }),
+    bots: { CoreBot: { url: "https://x", key: "k", header: "Authorization" } },
+    post: async (_e, payload, self) => {
+      self.posts.push(payload);
+      return post ? post(payload) : OK();
     },
-    log: () => {},
-    now: () => clock.now,
-    later: (ms, fn) => timers.push({ due: clock.now + ms, fn }),
-    fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [], checkpoints: [] }),
-    headCommit: async () => null,
-    ...(readSent ? { readSent } : {}),
-    ...(worktreeSignals ? { worktreeSignals, worktreeStallMs: 10 * MIN } : {}),
+    extra: {
+      baseline: false,
+      log: () => {},
+      fetchResultProjection: async () => ({ runs: [], visibleTurnItems: [], checkpoints: [] }),
+      headCommit: async () => null,
+      ...(readSent ? { readSent } : {}),
+      ...(worktreeSignals ? { worktreeSignals, worktreeStallMs: 10 * MIN } : {}),
+    },
   });
-  const tick = async (ms) => {
-    const end = clock.now + ms;
-    for (;;) {
-      timers.sort((a, b) => a.due - b.due);
-      const next = timers[0];
-      if (!next || next.due > end) break;
-      timers.shift();
-      clock.now = Math.max(clock.now, next.due);
-      next.fn();
-      await flush();
-    }
-    clock.now = end;
-    await core.evaluate();
-    await flush();
-  };
+  const tick = (ms) => h.advance(ms, { evaluate: true });
   const show = async (thread) => {
-    core.applyHttpSnapshot({ threads: [thread] });
-    await core.evaluate();
-    await flush();
+    h.core.applyHttpSnapshot({ threads: [thread] });
+    await h.core.evaluate();
+    await h.flush();
   };
   /** The watcher stops: what it has pending goes to its state file. */
-  const stop = () => core.flushPersist();
-  return { core, posts, tick, show, stop };
+  const stop = () => h.core.flushPersist();
+  return { core: h.core, posts: h.posts, tick, show, stop };
 }
 
-const home = () => realpathSync(mkdtempSync(path.join(tmpdir(), "gd-wake-once-")));
+const home = () => tempDir("gd-wake-once-", { real: true });
 
 describe("one wake per finished turn", () => {
   for (const backend of ["t3", "claude", "codex"]) {
