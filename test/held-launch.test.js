@@ -152,6 +152,7 @@ describe("pre-launch floor check and held launches", () => {
           accounts: [
             account("claudeAgent", [win("five_hour", 5, resetClaude), win("seven_day", 80, halfWeek, { kind: "weekly" })]),
             account("antigravity", [win("gemini-5h", 8, resetAg), win("gemini-weekly", 70, halfWeek, { kind: "weekly" })]),
+            account("codex", [win("primary", 6, resetClaude), win("secondary", 90, halfWeek, { kind: "weekly" })]),
           ],
         }),
         wakeReader: () => ({ forWake: async () => ({}) }),
@@ -161,7 +162,7 @@ describe("pre-launch floor check and held launches", () => {
 
     await withFakeBackend(fake, { home: tempDir("gd-hold-launch-") }, async () => {
 
-      // 1. Auto-launch: both difficulty-5 candidates under 15% floor -> held (never silent).
+      // 1. Auto-launch: all three difficulty-5 candidates under 15% floor -> held (never silent).
       const heldAuto = await launch(
         { values: { bot: BOT_ID, project: PROJECT_UUID, model: "auto", difficulty: "5", title: "Big task", prompt: "Do it.", key: "k-hold-1" }, flags: {}, lists: {} },
         "launch",
@@ -170,7 +171,7 @@ describe("pre-launch floor check and held launches", () => {
       assert.equal(heldAuto.ok, true);
       assert.equal(heldAuto.held, true);
       assert.ok(heldAuto.holdId);
-      assert.equal(heldAuto.blockedBy.length, 2);
+      assert.equal(heldAuto.blockedBy.length, 3);
       // Earliest reset is Antigravity (1h) + 60s margin.
       assert.equal(heldAuto.expectedStartAt, isoIn(1 * HOUR_MS + 60_000));
       assert.match(heldAuto.reason, /Held:/);

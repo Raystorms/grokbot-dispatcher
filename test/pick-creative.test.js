@@ -52,6 +52,13 @@ describe("pick --role creative", () => {
     assert.deepEqual([picked.reviewWith, picked.reviewMethod, picked.selfReview], [undefined, undefined, undefined]);
   });
 
+  it("astra goes first on a tie but loses to more weekly slack; a settings reviewMethod is not shown", () => {
+    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 70), codex(80, 70)] })), "codex/gpt-6.3-astra@xhigh");
+    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 90), codex(80, 60)] })), "claudeAgent/opus@xhigh");
+    const settings = { pick: { roles: { creative: [{ instance: "codex", model: "gpt-6.3-astra", sessionWindowId: "primary", weeklyWindowId: "secondary", reviewMethod: "/code-review" }] } } };
+    assert.equal(pick({ role: "creative", accounts: [codex(80, 70)], settings }).reviewMethod, undefined);
+  });
+
   it("falls back to Opus or Gemini on a machine without Codex, or with Codex under its floor", () => {
     assert.equal(who(pick({ role: "creative", accounts: [claude(80, 60), gemini(80, 55)] })), "claudeAgent/opus@xhigh");
     assert.equal(who(pick({ role: "creative", accounts: [claude(5, 90), gemini(80, 55), codex(8, 99)] })), "antigravity/gemini-4-neon@high");
@@ -62,7 +69,7 @@ describe("pick --role creative", () => {
   it("with nothing usable fails with no-eligible-candidate instead of a self-review; --force takes one under its floor", () => {
     assert.throws(
       () => pick({ role: "creative", accounts: [claude(80, 60, { authStatus: "unauthenticated" })] }),
-      (e) => e.code === "no-eligible-candidate",
+      (e) => e.code === "no-eligible-candidate" && /`pick --role creative --explain`/.test(e.hint),
     );
     assert.throws(() => pick({ role: "creative", accounts: [claude(5, 60), codex(5, 90)] }), (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 2);
     const forced = pick({ role: "creative", accounts: [claude(5, 60), codex(5, 90)], force: true });
