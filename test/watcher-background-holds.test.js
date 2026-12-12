@@ -15,6 +15,7 @@ const at = (ms) => new Date(Date.parse("2026-10-21T08:00:00.000Z") + ms).toISOSt
 // As T3 lists them in `pendingBackgroundTasks` (seen live on a completed thread, and in T3's own schema).
 const SUBAGENT = { taskId: "turn-item:delegated-task:x", kind: "subagent", description: "Codex review", childThreadId: "thread:delegated-task:x" };
 const COMMAND = { taskId: "bg_task_1", kind: "command", description: "Run full test suite" };
+const FINAL = { role: "assistant", text: "**PR ready, review clean.**", updatedAt: at(0) };
 const AWAITED_COMMAND = { ...COMMAND, awaited: true };
 const PR_WATCH = { taskId: "pull-request-watch:github.com/acme/app#7", kind: "monitor", description: "Watching pull request #7", awaited: true };
 
@@ -57,7 +58,7 @@ function setup({ state, config = {}, wakePolicy = "all", backendPendingWork = pe
 const running = (runId) => shell({ status: "running", latestRunId: runId, activeRunId: runId, latestRunStartedAt: at(-MIN), latestRunCompletedAt: null });
 
 describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
-  it("maps pendingBackgroundTasks to the neutral list, with T3's own rule for what holds", () => {
+  it("maps pendingBackgroundTasks to the neutral list, holding ambiguous commands", () => {
     const listed = pendingWork({
       pendingBackgroundTasks: [SUBAGENT, COMMAND, AWAITED_COMMAND, PR_WATCH, { taskId: "m", kind: "monitor" }, { taskId: "b", kind: "background_task" }, { taskId: "n", kind: "brand_new_kind" }, null],
     });
@@ -82,6 +83,21 @@ describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
     for (const thread of [{}, null, { pendingBackgroundTasks: null }, { pendingBackgroundTasks: "x" }]) assert.deepEqual(pendingWork(thread), []);
   });
 
+  it("only a current assistant result releases commands, and only those without an explicit wait", () => {
+    const listed = (latestVisibleMessage, status = "completed") => pendingWork(shell({
+      status, latestVisibleMessage,
+      pendingBackgroundTasks: [COMMAND, AWAITED_COMMAND, SUBAGENT, { kind: "background_task" }, { kind: "monitor" }],
+    })).map((task) => task.awaited);
+    assert.deepEqual(listed({ ...FINAL, text: "## Final report\nAll checks passed." }), [false, true, true, true, true]);
+    for (const message of [
+      { ...FINAL, role: "user" },
+      { ...FINAL, updatedAt: at(-2 * MIN) },
+      { ...FINAL, text: "Done. Tests are still running." },
+      { ...FINAL, text: "PR ready once the checks pass." },
+    ]) assert.equal(listed(message)[0], true);
+    assert.equal(listed(FINAL, "queued")[0], true);
+  });
+
   it("is the t3 backend's events.pendingWork: synchronous, no session read", () => {
     assert.ok(CAPABILITIES.events.includes("pendingWork"));
     let reads = 0;
@@ -97,7 +113,7 @@ describe("watcher: completed wake held for background work", () => {
   it("holds while a background command the agent waits on runs, then sends the completion once", async () => {
     const { posts, logs, start, show, tick } = setup();
     await start(running("r1"));
-    await show(shell({ pendingBackgroundTasks: [AWAITED_COMMAND] }));
+    await show(shell({ latestVisibleMessage: FINAL, pendingBackgroundTasks: [AWAITED_COMMAND] }));
     await tick(5 * MIN);
     assert.equal(posts.length, 0);
     assert.ok(logs.some((l) => l.event === "hold-pending-work" && l.runId === "r1" && l.kinds.join() === "command"));
@@ -108,26 +124,29 @@ describe("watcher: completed wake held for background work", () => {
     assert.ok(logs.some((l) => l.event === "release-pending-work" && l.runId === "r1" && !l.capped));
   });
 
-  it("holds for a background command the agent didn't say it waits on: its end wakes the turn; left running (a dev server), one stall", async () => {
-    const { posts, start, show, tick } = setup();
+  it("holds for a test run even without an explicit wait", async () => {
+    const { posts, start, show } = setup();
     await start(running("r1"));
-    await show(shell({ pendingBackgroundTasks: [COMMAND] }));
+    await show(shell({ latestVisibleMessage: { ...FINAL, text: "Tests running." }, pendingBackgroundTasks: [COMMAND] }));
     assert.deepEqual(posts, [], "no completed wake while the command it started runs");
     // The command ends: T3 starts the next run, whose end is the wake.
     await show(running("r2"));
     await show(shell({ latestRunId: "r2", latestRunCompletedAt: at(2 * MIN), pendingBackgroundTasks: [] }));
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
-    // A dev server left running: nothing for the stall window, then one stalled wake naming it, never a completed after it.
-    const dev = setup();
-    await dev.start(running("r1"));
-    await dev.show(shell({ pendingBackgroundTasks: [{ taskId: "dev", kind: "command", description: "npm run dev" }] }));
-    await dev.tick(19 * MIN);
-    assert.deepEqual(dev.posts, []);
-    await dev.tick(2 * MIN);
-    assert.deepEqual(dev.posts.map((p) => p.status), ["stalled"]);
-    assert.deepEqual(dev.posts[0].pendingTasks, [{ kind: "command", description: "npm run dev" }]);
-    await dev.tick(60 * MIN);
-    assert.equal(dev.posts.filter((p) => !p.resend).length, 1);
+  });
+
+  it("sends a final report promptly with a leftover server and never stalls on it", async () => {
+    const { posts, logs, start, show, tick } = setup();
+    await start(running("r1"));
+    const server = { taskId: "dev", kind: "command", description: "npm run dev" };
+    const end = shell({ latestVisibleMessage: FINAL, pendingBackgroundTasks: [server, { kind: "command", taskId: "stack", awaited: false }] });
+    await show(end);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.equal(posts[0].pendingTasks, undefined);
+    assert.ok(!logs.some((l) => l.event === "hold-pending-work"));
+    await tick(21 * MIN);
+    await show(end);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
   });
 
   it("a monitor reporting into the turn (tests running): no completed wake per line, only the turn's real end", async () => {
