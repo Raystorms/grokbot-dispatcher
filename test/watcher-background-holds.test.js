@@ -90,10 +90,13 @@ describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
     })).map((task) => task.awaited);
     assert.deepEqual(listed({ ...FINAL, text: "## Final report\nAll checks passed." }), [false, true, true, true, true]);
     assert.equal(listed({ ...FINAL, text: FINAL.text + " No checks pending." })[0], false);
+    assert.equal(listed({ ...FINAL, text: FINAL.text + " Fixed the bug by running the tests locally. All passed." })[0], false);
     for (const message of [
       { ...FINAL, role: "user" },
       { ...FINAL, updatedAt: undefined },
       { ...FINAL, updatedAt: "invalid" },
+      { ...FINAL, text: "Done. `npm test` is still running." },
+      { ...FINAL, text: "Done. Tests: still running." },
       { ...FINAL, text: "Done. The test run is still in progress." },
       { ...FINAL, text: FINAL.text + " CI is still running." },
       { ...FINAL, updatedAt: at(-2 * MIN) },
