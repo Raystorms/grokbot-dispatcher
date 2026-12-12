@@ -176,7 +176,7 @@ describe("pick: blocked models", () => {
     // Blocked everywhere it could run: no pick, not a fallback to it.
     assert.throws(
       () => pick({ difficulty: 5, accounts: [accounts[0]], settings: { pick: { blocked: ["opus"] } } }),
-      (e) => e.code === "no-eligible-candidate" && /^No account here can run it .*pick --difficulty <1-5> --explain/.test(e.hint),
+      (e) => e.code === "no-eligible-candidate" && /^No account here can run it .*pick --difficulty 5 --explain/.test(e.hint),
     );
     // A review falls back to the thread's own review rather than a blocked model.
     const review = pick({ role: "review", accounts: [accounts[0]], settings: { pick: { blocked: ["opus"] } } });

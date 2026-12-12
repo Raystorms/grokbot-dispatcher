@@ -24,6 +24,13 @@
         "effort": "high",
         "sessionWindowId": "gemini-5h",
         "weeklyWindowId": "gemini-weekly"
+      },
+      {
+        "instance": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary"
       }
     ],
     "4": [
@@ -135,6 +142,29 @@
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day",
         "reviewMethod": "/code-review"
+      }
+    ],
+    "creative": [
+      {
+        "instance": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary"
+      },
+      {
+        "instance": "claudeAgent",
+        "model": "opus",
+        "effort": "xhigh",
+        "sessionWindowId": "five_hour",
+        "weeklyWindowId": "seven_day"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly"
       }
     ]
   }

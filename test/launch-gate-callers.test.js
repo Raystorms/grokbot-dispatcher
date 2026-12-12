@@ -27,11 +27,12 @@ const BACKEND = "gateparity";
 const win = (id, remainingPercent, resetsAt, kind = "session") => ({ id, label: id, kind, usedPercent: 100 - remainingPercent, remainingPercent, resetsAt });
 const account = (instanceId, windows) => ({ instanceId, driver: instanceId, authStatus: "authenticated", limitsAvailable: true, windows });
 
-/** Both instances under their floors: Claude's 5-hour window at 5%, Antigravity's Gemini one at 8%. */
+/** Every instance under its floor: Claude's 5-hour window at 5%, Antigravity's Gemini one at 8%, Codex's at 6%. */
 const usage = () => ({
   accounts: [
     account("claudeAgent", [win("five_hour", 5, isoIn(2 * HOUR_MS)), win("seven_day", 80, isoIn(3.5 * DAY_MS), "weekly")]),
     account("antigravity", [win("gemini-5h", 8, isoIn(1 * HOUR_MS)), win("gemini-weekly", 70, isoIn(3.5 * DAY_MS), "weekly")]),
+    account("codex", [win("primary", 6, isoIn(3 * HOUR_MS)), win("secondary", 60, isoIn(3.5 * DAY_MS), "weekly")]),
   ],
 });
 
@@ -131,7 +132,7 @@ describe("launch, next and a held launch decide a usage-floor hold the same way 
       // --model auto --difficulty 5: every candidate is under its floor.
       const autoLaunch = await launchWith({ model: "auto", difficulty: "5" });
       assert.equal(autoLaunch.held, true);
-      assert.equal(autoLaunch.blockedBy.length, 2);
+      assert.equal(autoLaunch.blockedBy.length, 3);
       assert.equal(autoLaunch.expectedStartAt, isoIn(1 * HOUR_MS + RESUME_MARGIN_MS), "the first relevant reset");
 
       const autoSettled = [];
