@@ -42,7 +42,7 @@ const USAGE_ERRORS = {
   notify: "notify requires subcommand",
   setup: 'setup requires subcommand "ui"',
   bot: 'bot needs "list" or "migrate"',
-  pick: "pick requires --difficulty <1-5> or --role <review>",
+  pick: "pick requires --difficulty <1-5> or --role <review|creative>",
 };
 
 describe("CLI dispatch", () => {

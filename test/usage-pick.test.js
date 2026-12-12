@@ -121,7 +121,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
 
     assert.deepEqual(
       DEFAULT_PICK_DIFFICULTIES["5"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
-      ["claudeAgent/opus@xhigh", "antigravity/gemini-4-neon@high"],
+      ["claudeAgent/opus@xhigh", "antigravity/gemini-4-neon@high", "codex/gpt-6.3-astra@xhigh"],
     );
     assert.deepEqual(
       DEFAULT_PICK_DIFFICULTIES["4"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
@@ -137,7 +137,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
         ["claudeAgent/sonnet@high", "antigravity/claude-sonnet-5-5@high", "codex/gpt-6.2-sol@medium"],
       );
     }
-    assert.deepEqual(Object.keys(DEFAULT_PICK_ROLES), ["review"]);
+    assert.deepEqual(Object.keys(DEFAULT_PICK_ROLES), ["review", "creative"]);
   });
 
   it("applies default (15%), --long (20%), --short (10%), --min-session override, and unrounded floor check (85.4% used)", () => {
@@ -155,7 +155,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.equal(def.model, "gemini-4-neon");
     assert.equal(def.effort, "high");
     assert.equal(def.floor, DEFAULT_PICK_FLOORS.default);
-    assert.equal(def.dropped.length, 1);
+    assert.deepEqual(def.dropped.map((d) => d.instance), ["claudeAgent", "codex"]); // codex: gpt-6.3-astra, no account here
     assert.match(def.dropped[0].reason, /14\.6% below 15% floor/);
 
     // --short lowers floor to 10%: Claude at 14.6% passes and wins on +40% slack with xhigh effort.
