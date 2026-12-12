@@ -89,9 +89,11 @@ describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
       pendingBackgroundTasks: [COMMAND, AWAITED_COMMAND, SUBAGENT, { kind: "background_task" }, { kind: "monitor" }],
     })).map((task) => task.awaited);
     assert.deepEqual(listed({ ...FINAL, text: "## Final report\nAll checks passed." }), [false, true, true, true, true]);
+    assert.equal(listed({ ...FINAL, text: FINAL.text + " No checks pending." })[0], false);
     for (const message of [
       { ...FINAL, role: "user" },
       { ...FINAL, updatedAt: at(-2 * MIN) },
+      { ...FINAL, text: "Done. I'm still running the full test suite." },
       { ...FINAL, text: "Done. Tests are still running." },
       { ...FINAL, text: "PR ready once the checks pass." },
     ]) assert.equal(listed(message)[0], true);
