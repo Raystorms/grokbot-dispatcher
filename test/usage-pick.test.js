@@ -118,26 +118,31 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     ];
     assert.equal(allCandidates.some((c) => c.model === "gemini-4-hydrogen"), false, "never pick gemini-4-hydrogen");
     assert.equal(allCandidates.some((c) => c.instance === "antigravity" && c.model === "claude-opus-5-5"), false, "never Antigravity Opus");
+    const label = (c) => `${c.instance}/${c.model}${c.effort ? `@${c.effort}` : ""}`;
 
     assert.deepEqual(
-      DEFAULT_PICK_DIFFICULTIES["5"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
-      ["claudeAgent/opus@xhigh", "antigravity/gemini-4-neon@high", "codex/gpt-6.3-astra@xhigh"],
+      DEFAULT_PICK_DIFFICULTIES["5"].map(label),
+      ["claudeAgent/opus@xhigh", "antigravity/gemini-4-neon@high", "codex/gpt-6.3-astra@high"],
     );
     assert.deepEqual(
-      DEFAULT_PICK_DIFFICULTIES["4"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
-      ["claudeAgent/opus@high", "antigravity/gemini-4-neon@medium"],
+      DEFAULT_PICK_DIFFICULTIES["4"].map(label),
+      ["claudeAgent/opus@high", "antigravity/gemini-4-neon@medium", "codex/gpt-6.3-astra@high"],
     );
     assert.deepEqual(
-      DEFAULT_PICK_DIFFICULTIES["3"].map((c) => `${c.instance}/${c.model}@${c.effort}`),
-      ["claudeAgent/opus@medium", "antigravity/gemini-4-neon@medium", "codex/gpt-6.2-sol@medium"],
+      DEFAULT_PICK_DIFFICULTIES["3"].map(label),
+      ["claudeAgent/opus@medium", "antigravity/gemini-4-neon@medium", "codex/gpt-6.3-astra@medium"],
     );
     for (const tier of ["2", "1"]) {
       assert.deepEqual(
-        DEFAULT_PICK_DIFFICULTIES[tier].map((c) => `${c.instance}/${c.model}@${c.effort}`),
-        ["claudeAgent/sonnet@high", "antigravity/claude-sonnet-5-5@high", "codex/gpt-6.2-sol@medium"],
+        DEFAULT_PICK_DIFFICULTIES[tier].map(label),
+        ["claudeAgent/sonnet@high", "antigravity/claude-sonnet-5-5@high", "codex/gpt-6.3-astra@medium"],
       );
     }
     assert.deepEqual(Object.keys(DEFAULT_PICK_ROLES), ["review", "creative"]);
+    assert.deepEqual(
+      DEFAULT_PICK_ROLES.review.map(label),
+      ["codex/gpt-6.2-sol@high", "antigravity/gemini-4-neon@medium", "claudeAgent/opus"],
+    );
   });
 
   it("applies default (15%), --long (20%), --short (10%), --min-session override, and unrounded floor check (85.4% used)", () => {
@@ -184,7 +189,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.match(forced.reason, /forced below 30% floor/);
   });
 
-  it("difficulty 3 includes Codex GPT-6.2 Sol medium; difficulty 2/1 uses Sonnet high (Claude + Antigravity 3p) and Codex medium", () => {
+  it("difficulty 3 includes Codex GPT-6.3 Astra medium; difficulty 2/1 uses Sonnet high (Claude + Antigravity 3p) and Codex medium", () => {
     const accounts = [
       account("claudeAgent", [win("five_hour", 50, soon5h, { kind: "session" }), win("seven_day", 40, halfWeek)]),
       account("antigravity", [
@@ -198,7 +203,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     // Difficulty 3: Codex (+35% slack) beats Antigravity Neon (-5%) and Claude Opus (-10%).
     const d3 = pickCandidate({ difficulty: 3, accounts, nowMs: NOW });
     assert.equal(d3.instance, "codex");
-    assert.equal(d3.model, "gpt-6.2-sol");
+    assert.equal(d3.model, "gpt-6.3-astra");
     assert.equal(d3.effort, "medium");
 
     // Prefixed Codex multi-snapshot windows (`<limit>:primary`, `<limit>:secondary`) are enforced by floor in auto-pick.

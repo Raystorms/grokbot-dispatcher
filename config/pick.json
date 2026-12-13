@@ -28,7 +28,7 @@
       {
         "instance": "codex",
         "model": "gpt-6.3-astra",
-        "effort": "xhigh",
+        "effort": "high",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
       }
@@ -47,6 +47,13 @@
         "effort": "medium",
         "sessionWindowId": "gemini-5h",
         "weeklyWindowId": "gemini-weekly"
+      },
+      {
+        "instance": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "sessionWindowId": "primary",
+        "weeklyWindowId": "secondary"
       }
     ],
     "3": [
@@ -66,7 +73,7 @@
       },
       {
         "instance": "codex",
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
@@ -89,7 +96,7 @@
       },
       {
         "instance": "codex",
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
@@ -112,7 +119,7 @@
       },
       {
         "instance": "codex",
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
@@ -124,6 +131,7 @@
       {
         "instance": "codex",
         "model": "gpt-6.2-sol",
+        "effort": "high",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary",
         "reviewMethod": "Codex review skill"
