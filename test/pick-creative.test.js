@@ -1,4 +1,4 @@
-// gpt-6.3-astra on codex: a difficulty-5 candidate and the first of `--role creative`, paced by weekly slack like the
+// gpt-6.3-astra on codex: a difficulty 1-5 candidate (medium for 1-3, high for 4-5) and the first of `--role creative`, paced by weekly slack like the
 // rest; a creative pick falls back to Opus or Gemini and, unlike a review, never turns into a self-review.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ const who = (p) => `${p.instance}/${p.model}@${p.effort}`;
 describe("pick: gpt-6.3-astra in difficulty 5", () => {
   it("wins difficulty 5 when Codex has the most weekly slack, on its primary/secondary windows", () => {
     const picked = pick({ difficulty: 5, accounts: [claude(80, 55), gemini(80, 60), codex(80, 75)] });
-    assert.equal(who(picked), "codex/gpt-6.3-astra@xhigh");
+    assert.equal(who(picked), "codex/gpt-6.3-astra@high");
     assert.deepEqual([picked.pace.weeklyWindowId, picked.pace.sessionWindowId, picked.pace.slack], ["secondary", "primary", 25]);
     assert.equal(picked.reviewWith, undefined);
   });
