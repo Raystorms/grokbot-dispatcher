@@ -31,6 +31,7 @@ function view(it, o = {}) {
     staleBehind: null,
     heldSeen: false,
     holding: false,
+    heldWork: [],
     unwokenStallKey: it.key,
     derivedKey: it.key,
     pauseHeld: false,
@@ -48,6 +49,8 @@ function view(it, o = {}) {
   // `current: undefined` is the thread gone: only a row without `current` gets the idle thread.
   const v = { current: "current" in o ? current : idle(), rec, takeoverOn, stallMs: 600_000, nowMs: () => NOW_MS, runOrdinal: (r) => Number(String(r).replace(/\D/g, "")) || 0 };
   for (const [k, val] of Object.entries({ ...reads, ...rest })) v[k] = () => val;
+  // A boolean `holding` in a row stands for a non-empty awaited list; `heldWork` overrides explicitly.
+  if (!("heldWork" in rest)) v.heldWork = () => (rest.holding ? [{ id: "deleg", kind: "subagent", awaited: true }] : []);
   // The request the thread shows: its own unless a row names one (a delegated helper's).
   if (!("shownRequestId" in rest)) v.shownRequestId = () => v.current?.pendingRuntimeRequest?.id ?? null;
   return v;

@@ -23,7 +23,7 @@ const shell = shellThread({ id: "a", projectId: "p", title: "T a", latestRunId: 
 
 /** Core on a fake clock with the T3 backend's pending work; `later` timers run on `tick`; `runs` is the projection's run list. */
 function setup({ state, config = {}, wakePolicy = "all", backendPendingWork = pendingWork } = {}) {
-  const env = { runs: [] };
+  const env = { runs: [], messages: [] };
   const h = coreHarness({
     now: Date.parse(at(0)),
     state,
@@ -34,7 +34,8 @@ function setup({ state, config = {}, wakePolicy = "all", backendPendingWork = pe
     extra: {
       pendingWork: backendPendingWork,
       baseline: false,
-      fetchProjection: async () => (env.fetch ? env.fetch() : { runs: env.runs, messages: [] }),
+      fetchProjection: async () => (env.fetch ? env.fetch() : { runs: env.runs, messages: env.messages }),
+      messageIds: async () => env.messages.map((m) => m.id),
       readSent: () => ({ messages: new Map(), requests: new Map(), waiting: new Set(), seen: new Map() }),
       lastReadAt: () => null,
       readTakeovers: () => ({ threads: {} }),
@@ -52,7 +53,7 @@ function setup({ state, config = {}, wakePolicy = "all", backendPendingWork = pe
     await h.flush();
   };
   const start = (thread) => h.snapshot([thread]);
-  return { ...h, env, tick, show, start };
+  return { ...h, env, tick, show, start, pass: h.pass };
 }
 
 const running = (runId) => shell({ status: "running", latestRunId: runId, activeRunId: runId, latestRunStartedAt: at(-MIN), latestRunCompletedAt: null });
@@ -65,8 +66,8 @@ describe("T3 pending work (lib/backend/t3/pending-work.js)", () => {
     assert.deepEqual(listed, [
       { id: SUBAGENT.taskId, kind: "subagent", awaited: true, description: "Codex review" },
       // A command's end wakes the agent whether or not it said it waits on it: its turn carries on.
-      { id: COMMAND.taskId, kind: "command", awaited: true, description: "Run full test suite" },
-      { id: COMMAND.taskId, kind: "command", awaited: true, description: "Run full test suite" },
+      { id: COMMAND.taskId, kind: "command", awaited: true, capOnly: true, description: "Run full test suite" },
+      { id: AWAITED_COMMAND.taskId, kind: "command", awaited: true, explicitAwait: true, description: "Run full test suite" },
       // A pull-request watch on the agent's own turn is a watch (capped); a monitor of its own reports into its turn.
       { id: PR_WATCH.taskId, kind: "monitor", awaited: true, description: "Watching pull request #7" },
       { id: "m", kind: "monitor", awaited: true, progress: true },
@@ -142,6 +143,53 @@ describe("watcher: completed wake held for background work", () => {
     await show(running("r2"));
     await show(shell({ latestRunId: "r2", latestRunCompletedAt: at(2 * MIN), pendingBackgroundTasks: [] }));
     assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+  });
+
+  it("caps a held turn left with preview servers like a watch, then sends the completion", async () => {
+    const { posts, logs, start, show, tick } = setup();
+    await start(running("r1"));
+    const dev = { taskId: "dev", kind: "command", description: "npm run dev -- --port 15878" };
+    const fixture = { taskId: "fixture", kind: "command", description: "node e2e/group-preview.mjs" };
+    const report = { role: "assistant", text: "## Summary\nPreview on :15878; fixture API on :18549.", updatedAt: at(0) };
+    await show(shell({ latestVisibleMessage: report, pendingBackgroundTasks: [dev, fixture] }));
+    assert.equal(posts.length, 0);
+    assert.ok(logs.some((l) => l.event === "hold-pending-work" && l.kinds.join() === "command" && l.capMin === 10));
+    await tick(10 * MIN + 100);
+    assert.deepEqual(posts.map((p) => p.status), ["completed"]);
+    assert.deepEqual(posts[0].pendingTasks?.map((t) => t.description), [dev.description, fixture.description]);
+    await tick(30 * MIN);
+    assert.equal(posts.filter((p) => !p.resend).length, 1, "never a stall for capped leftover servers");
+  });
+
+  it("a user follow-up before the cap still wakes the bot about the finished turn with preview servers up", async () => {
+    const { posts, env, start, show, tick, pass } = setup({ wakePolicy: "act" });
+    await start(running("r1"));
+    const dev = { taskId: "dev", kind: "command", description: "npm run dev -- --port 15878" };
+    const fixture = { taskId: "fixture", kind: "command", description: "node e2e/group-preview.mjs" };
+    const report = { role: "assistant", text: "## Summary\nPreview on :15878; fixture API on :18549.", updatedAt: at(0) };
+    await show(shell({ latestVisibleMessage: report, pendingBackgroundTasks: [dev, fixture] }));
+    assert.equal(posts.length, 0);
+    env.runs = [{ id: "r1", status: "completed", startedAt: at(-MIN), completedAt: at(0) }];
+    env.messages = [{ id: "msg_r2", role: "user", createdBy: "user", createdAt: at(7 * MIN), text: "Continue the thread." }];
+    await tick(7 * MIN);
+    await show(shell({
+      status: "running",
+      latestRunId: "r2",
+      activeRunId: "r2",
+      latestRunStartedAt: at(7 * MIN),
+      latestRunCompletedAt: null,
+      latestUserAuthoredMessageAt: at(7 * MIN),
+      pendingBackgroundTasks: [dev, fixture],
+    }));
+    await pass(3);
+    await show(shell({ latestRunId: "r2", latestRunStartedAt: at(7 * MIN), latestRunCompletedAt: at(8 * MIN), pendingBackgroundTasks: [dev, fixture] }));
+    await tick(MIN);
+    assert.ok(posts.length >= 1, "the bot hears of ordinal 1's end before the cap");
+    assert.deepEqual(posts[0].status, "completed");
+    assert.ok(!(posts[0].foldedEnds ?? []).some((e) => e.runId === "r1"));
+    if (posts.length > 1) {
+      assert.ok(!(posts.at(-1)?.foldedEnds ?? []).some((e) => e.runId === "r1"), "ordinal 1 was not only folded into ordinal 2");
+    }
   });
 
   it("sends a final report promptly with a leftover server and never stalls on it", async () => {
