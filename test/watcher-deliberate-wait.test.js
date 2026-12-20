@@ -150,7 +150,7 @@ describe("watcher: no stall while a thread waits on purpose", () => {
   it("work that is no timed wait still stalls after the window, as before", async () => {
     const { posts, start, show, tick } = setup();
     await start(running("r1"));
-    await show(shell({ pendingBackgroundTasks: [{ taskId: "bg", kind: "command", description: "Run full test suite" }] }));
+    await show(shell({ pendingBackgroundTasks: [{ taskId: "bg", kind: "command", description: "Run full test suite", awaited: true }] }));
     await tick(21 * MIN);
     assert.deepEqual(posts.map((p) => p.status), ["stalled"]);
   });
@@ -159,7 +159,7 @@ describe("watcher: no stall while a thread waits on purpose", () => {
     const state = { createdAt: T0, threads: {}, pauses: { a: { bot: "CoreBot", phase: "paused", resumeAt: at(60 * MIN) } } };
     const { posts, start, show, tick } = setup({ state });
     await start(running("r1"));
-    await show(shell({ pendingBackgroundTasks: [{ taskId: "bg", kind: "command", description: "Run full test suite" }] }));
+    await show(shell({ pendingBackgroundTasks: [{ taskId: "bg", kind: "command", description: "Run full test suite", awaited: true }] }));
     await tick(70 * MIN);
     assert.equal(posts.length, 0, "the pause says the thread resumes at +60 min");
     await tick(11 * MIN);
@@ -170,7 +170,7 @@ describe("watcher: no stall while a thread waits on purpose", () => {
     const exhausted = { at: at(0), self: { instanceId: "i1", provider: "claude" }, claude: { i1: { windows: [{ percentLeft: 0, resetsAt: at(40 * MIN) }] } } };
     const { posts, logs, env, start, show, tick } = setup({ usage: exhausted });
     await start(running("r1"));
-    await show(shell({ providerInstanceId: "i1", pendingBackgroundTasks: [{ taskId: "bg", kind: "command", description: "Run full test suite" }] }));
+    await show(shell({ providerInstanceId: "i1", pendingBackgroundTasks: [{ taskId: "bg", kind: "command", description: "Run full test suite", awaited: true }] }));
     await tick(21 * MIN);
     assert.equal(posts.length, 0, "due at +20 min, but the account resets at +40 min");
     assert.ok(logs.some((l) => l.event === "stall-waits-reset" && l.resetAt === at(40 * MIN)));
@@ -186,7 +186,7 @@ describe("watcher: no stall while a thread waits on purpose", () => {
 
 describe("watcher: an account reset days away", () => {
   const exhausted = (resetMin) => ({ at: at(0), self: { instanceId: "i1", provider: "codex" }, codex: { i1: { windows: [{ percentLeft: 0, resetsAt: at(resetMin * MIN) }] } } });
-  const WORK = { taskId: "bg", kind: "command", description: "Run full test suite" };
+  const WORK = { taskId: "bg", kind: "command", description: "Run full test suite", awaited: true };
 
   it("the stall waits for the real reset, decided once, not on every pass", async () => {
     const DAYS3 = 3 * 24 * 60;

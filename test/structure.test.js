@@ -155,7 +155,7 @@ const FILE_CEILINGS = {
   "lib/watcher/core/groups.js": 556,
   "lib/watcher/core/holds-jobs.js": 450,
   "lib/watcher/core/index.js": 448,
-  "lib/watcher/core/snapshot.js": 434,
+  "lib/watcher/core/snapshot.js": 443,
   "lib/watcher/lane.js": 457,
   "lib/watcher/merge-watch.js": 511,
   "lib/watcher/supervisor.js": 475,
@@ -170,7 +170,7 @@ const FUNCTION_CEILINGS = {
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
-  "lib/watcher/core/evaluate.js#evaluate": 159,
+  "lib/watcher/core/evaluate.js#evaluate": 157,
   "lib/watcher/runtime.js#runWatcher": 308,
   "lib/worktree/prepare.js#runWorktreeCommand": 283, // PR 15
 };
@@ -193,7 +193,7 @@ const CTX_EDGES = {
   "lib/watcher/core/gates/view.js": ["finals", "folds", "groups", "jobs", "notices", "stepIn", "tasks", "woken"],
   "lib/watcher/core/groups.js": ["delivery", "folds", "limits", "reads", "settle", "stepIn", "woken"],
   "lib/watcher/core/holds-jobs.js": ["delivery", "evaluate", "folds", "tasks"],
-  "lib/watcher/core/holds-tasks.js": ["evaluate", "folds", "waits"],
+  "lib/watcher/core/holds-tasks.js": ["evaluate", "folds", "snapshot", "waits"],
   "lib/watcher/core/index.js": ["cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "reads", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/keep-open.js": ["evaluate", "stepIn"],
   "lib/watcher/core/limit-arms.js": ["evaluate", "stepIn"],
