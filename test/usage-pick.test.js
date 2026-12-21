@@ -111,13 +111,14 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
   const halfWeek = isoIn(3.5 * DAY_MS);
   const soon5h = isoIn(2 * HOUR_MS);
 
-  it("loads difficulty 1-5 tier table and review role from config/pick.json with no gemini-4-hydrogen or Antigravity Opus", () => {
+  it("loads difficulty 1-5 tier table and review role from config/pick.json with no gemini-4-hydrogen, Claude 5.5 or Antigravity Claude", () => {
     const allCandidates = [
       ...Object.values(DEFAULT_PICK_DIFFICULTIES).flat(),
       ...Object.values(DEFAULT_PICK_ROLES).flat(),
     ];
     assert.equal(allCandidates.some((c) => c.model === "gemini-4-hydrogen"), false, "never pick gemini-4-hydrogen");
-    assert.equal(allCandidates.some((c) => c.instance === "antigravity" && c.model === "claude-opus-5-5"), false, "never Antigravity Opus");
+    assert.equal(allCandidates.some((c) => c.instance === "antigravity" && /claude|opus|sonnet/i.test(c.model)), false, "never an Antigravity Claude model");
+    assert.equal(allCandidates.some((c) => c.model.includes("5-5")), false, "never a pinned 5.5 model");
     const label = (c) => `${c.instance}/${c.model}${c.effort ? `@${c.effort}` : ""}`;
 
     assert.deepEqual(
