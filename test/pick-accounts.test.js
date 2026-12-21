@@ -201,13 +201,20 @@ describe("pick: blocked models", () => {
   });
 
   it("the defaults block gemini-4-hydrogen and Antigravity Opus, even in a tier that lists them; settings replace them", () => {
-    assert.deepEqual(DEFAULT_PICK_BLOCKED, [{ model: "gemini-4-hydrogen" }, { provider: "antigravity", model: "claude-opus-5-5" }]);
+    assert.deepEqual(DEFAULT_PICK_BLOCKED, [
+      { model: "gemini-4-hydrogen" },
+      { provider: "antigravity", model: "claude-opus-5-5" },
+      { provider: "antigravity", model: "claude-opus-5-6" },
+      { provider: "antigravity", model: "opus" },
+    ]);
     const ag = account("antigravity", "antigravity", [win("3p-5h", 90, soon), win("3p-weekly", 99, halfWeek), win("gemini-5h", 90, soon), win("gemini-weekly", 98, halfWeek)]);
     const settings = {
       pick: {
         difficulties: {
           "1": [
             { instance: "antigravity", model: "claude-opus-5-5", sessionWindowId: "3p-5h", weeklyWindowId: "3p-weekly" },
+            { instance: "antigravity", model: "claude-opus-5-6", sessionWindowId: "3p-5h", weeklyWindowId: "3p-weekly" },
+            { instance: "antigravity", model: "opus", sessionWindowId: "3p-5h", weeklyWindowId: "3p-weekly" },
             { instance: "antigravity", model: "gemini-4-hydrogen", sessionWindowId: "gemini-5h", weeklyWindowId: "gemini-weekly" },
             { instance: "claudeAgent", model: "sonnet", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" },
             { instance: "claudeAgent", model: "opus", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" },
@@ -218,7 +225,7 @@ describe("pick: blocked models", () => {
     const accounts = [ag, claude("claudeAgent", 80, 40)];
     const picked = pick({ difficulty: 1, accounts, settings });
     assert.deepEqual([picked.instance, picked.model], ["claudeAgent", "sonnet"]);
-    assert.equal(picked.dropped.filter((d) => /blocked/.test(d.reason)).length, 2);
+    assert.equal(picked.dropped.filter((d) => /blocked/.test(d.reason)).length, 4);
     // pick.blocked replaces the default list, as every other pick setting does: here it blocks only Sonnet.
     const replaced = pick({ difficulty: 1, accounts, settings: { pick: { ...settings.pick, blocked: ["sonnet"] } } });
     assert.deepEqual([replaced.instance, replaced.model], ["antigravity", "claude-opus-5-5"]);
