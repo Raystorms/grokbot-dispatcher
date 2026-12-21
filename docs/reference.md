@@ -515,7 +515,7 @@ The `$OutputEncoding` line matters on Windows PowerShell 5.1, which otherwise pi
 With `--dry-run`, `launch` runs every check a real launch would — flag combinations (`--worktree-path` without `--branch`, `--base` with `--worktree-path`, `--pr` with `--base`, unknown options, etc.), bot display name, prompt, attachments (local files and URL syntax, no downloads), project, instance (including project default/recent lookup), model and its options / `--effort`, runtime mode, worktree availability and branch state — without creating a thread, worktree, branch, key claim or state file and without starting the watcher. With `--model auto --difficulty <1-5>` it makes the usage-paced pick a real launch makes (reading usage only), then checks the picked instance, model and effort like any other: the output adds `pick` (as a real launch's) with `instanceFrom: "auto"`, or `wouldHold` (`reason`, `blockedBy`, `expectedStartAt`) when every candidate is under its floor and the real launch would be held; a pick that fails otherwise is a `model` problem. So a `batch --dry-run` with such a launch checks it in full. When every check passes, it prints `{ ok: true, dryRun: true, backend, title, projectId, project?, instance?, instanceFrom?, model, modelSelection?, effort?, fast?, pick?, wouldHold?, workspaceStrategy, worktree?, branch, checkout?, review?, runtimeMode, runtimeFrom, warnings? }`; otherwise it exits 1 with `{ ok: false, dryRun: true, error, problems: [{ check, error, fix, code?, worktreePath? }], warnings? }`.
 
 ```powershell
-.\grokbot-dispatcher.ps1 launch --bot <bot-id> --bot-name GuideBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
+.\grokbot-dispatcher.ps1 launch --bot <bot-id> --bot-name GuideBot --project myapp --instance claudeAgent --model claude-sonnet-5-6 `
   --effort high --title "PR 42" --prompt "I want a review of PR #42." --local --branch feature/pr-42
 
 .\grokbot-dispatcher.ps1 launch --bot <bot-id> --bot-name GuideBot --project myapp --instance codex --model gpt-6.1-sol `
@@ -726,7 +726,7 @@ Refused with `session-taken-over` while the user has the thread taken over (any 
 Switch the thread's model for the next turn. Same validation as `launch` (model manifest + provider cache). Pass [`--fast`](#fast-mode) to include the Fast tier in the new selection for a supported Codex model on T3. `--instance` defaults to the thread's current provider instance. **Only between turns:** refused while a turn is running or the thread is waiting on a question or approval. Sends `thread.model-selection.set` (T3's UI sends this for a same- or cross-instance switch, because the server reports `serverResolvedCommandContext`).
 
 ```powershell
-.\grokbot-dispatcher.ps1 model --bot <bot-id> --thread th_abc --model claude-sonnet-5-5 --effort medium
+.\grokbot-dispatcher.ps1 model --bot <bot-id> --thread th_abc --model claude-sonnet-5-6 --effort medium
 ```
 
 #### `settle` / `unsettle --bot <id> --thread <id> [--any-thread]`

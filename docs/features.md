@@ -84,7 +84,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 The bot launches a review thread in a fresh worktree of its own:
 
 ```powershell
-grokbot-dispatcher launch --bot <bot-id> --bot-name CoreBot --project myapp --instance claudeAgent --model claude-sonnet-5-5 `
+grokbot-dispatcher launch --bot <bot-id> --bot-name CoreBot --project myapp --instance claudeAgent --model claude-sonnet-5-6 `
   --title "Review PR 42" --prompt "I want a review of PR #42. Don't edit anything." `
   --worktree --repo-path C:\Users\me\dev\myapp --skip-lfs --review off
 ```
