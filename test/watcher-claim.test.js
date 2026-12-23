@@ -8,6 +8,7 @@ import { claimStoredThread } from "../lib/state/thread-claim.js";
 import { settledSection, trackedThreads, unsettleThreads, upsertThread } from "../lib/state/thread-store.js";
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { withHome } from "./cli-env.js";
+import { processTable, WT } from "./job-hold-helpers.js";
 import { BOT, coreHarness, isoAt, OK, shellThread } from "./helpers/core-harness.js";
 import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
@@ -22,7 +23,7 @@ const ended = (n, minute, o = {}) => shell({ latestRunId: run(n), latestRunCompl
 const said = (id, minute, o = {}) => ({ id, role: "user", createdBy: "user", createdAt: at(minute), text: "x", ...o });
 
 /** `fn(w)` with a watcher over the real stores. `w.messages`, `w.runs`: what the thread's projection holds; `w.claim(minute, opts)`: a bot claims it then. */
-const watching = ({ threads = [], state, post, policy = { wakePolicy: "all" } } = {}, fn) =>
+const watching = ({ threads = [], state, post, policy = { wakePolicy: "all" }, extra } = {}, fn) =>
   withHome(tempDir("gd-watch-claim-"), async () => {
     for (const t of threads) upsertThread({ threadId: ID, bot: OTHER_BOT_ID, backend: "t3", createdAt: at(-60), ...t });
     const w = { messages: [said("u1", -30)], runs: [], sent: [], payloads: [] };
@@ -52,6 +53,7 @@ const watching = ({ threads = [], state, post, policy = { wakePolicy: "all" } } 
           readSent: (id) => sentByThread(id),
           readTakeovers: () => readTakeovers(),
           updateTakeover: (id, change) => updateTakeover(id, change),
+          ...extra,
         },
       }),
     );
@@ -318,6 +320,53 @@ describe("watcher: a claimed thread", () => {
       await w.showAt(ms(5), ended(2, 5));
       assert.deepEqual(w.sent, [[BOT_ID, "completed"]]);
     }));
+
+  it("a settled thread claimed while a turn still runs in it wakes the bot once, when that ends", () =>
+    watching({}, async (w) => {
+      await w.snapshot([running(2, { settledAt: at(-5) })]);
+      w.claim(1);
+      await w.showAt(ms(2));
+      await w.showAt(ms(3), ended(2, 3, { settledAt: at(-5) }));
+      await w.showAt(ms(30));
+      assert.deepEqual(w.payloads.map((p) => [p.bot, p.status, p.final]), [[BOT_ID, "completed", true]]);
+    }));
+
+  it("an end being put together for the old bot as the thread is claimed and goes on is not listed in the new bot's wake", () =>
+    watching({ threads: [{}] }, async (w) => {
+      await w.snapshot([running(1)]);
+      let claimed = false;
+      w.onRead = () => {
+        if (claimed) return;
+        claimed = true;
+        w.claim(1.5);
+        w.clock.now = ms(2);
+        w.core.evaluate();
+        w.stream(running(2));
+      };
+      await w.showAt(ms(1), ended(1, 1));
+      assert.ok(claimed);
+      w.onRead = null;
+      await w.showAt(ms(4), ended(2, 4));
+      assert.deepEqual(w.sent, [[BOT_ID, "completed"]]);
+      assert.equal(w.payloads[0].foldedEnds, undefined);
+    }));
+
+  it("a scan for the old turn's background jobs that ends after the claim holds nothing for the new bot", () => {
+    let scanned;
+    const listProcesses = () => new Promise((resolve) => (scanned = resolve));
+    return watching({ threads: [{}], extra: { listProcesses } }, async (w) => {
+      await w.snapshot([running(1, { worktreePath: WT })]);
+      await w.showAt(ms(1), ended(1, 1, { worktreePath: WT, latestRunStartedAt: at(-30) }));
+      assert.equal(typeof scanned, "function");
+      w.claim(2);
+      await w.showAt(ms(3));
+      scanned(processTable());
+      await w.pass();
+      assert.deepEqual(w.state.jobHolds, {});
+      await w.showAt(ms(24 * 60));
+      assert.deepEqual(w.sent, []);
+    });
+  });
 
   it("a user's thread already settled when it is claimed gets no final wake for its old turn", () =>
     watching({ state: { createdAt: at(-120), lastSeenAt: at(-60), threads: {} } }, async (w) => {
