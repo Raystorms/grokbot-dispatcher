@@ -149,7 +149,7 @@ const FILE_CEILINGS = {
   "lib/setup-ui/actions.js": 452,
   "lib/setup-ui/page-client.js": 1283,
   "lib/state/thread-store-migrate.js": 503,
-  "lib/state/thread-store.js": 726,
+  "lib/state/thread-store.js": 724,
   "lib/watcher/core/delivery.js": 609,
   "lib/watcher/core/finals.js": 418,
   "lib/watcher/core/groups.js": 556,
@@ -184,7 +184,7 @@ const CTX_EDGES = {
   // What a wake carries of a pool-held one (groups.js), and whether its thread still shows it.
   "lib/watcher/core/carried.js": ["delivery", "jobs"],
   // A claimed thread starts afresh: every part drops what it keeps for the bot that had it.
-  "lib/watcher/core/claims.js": ["cap", "delivery", "finals", "folds", "groups", "jobs", "notices", "retire", "settle", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
+  "lib/watcher/core/claims.js": ["cap", "delivery", "finals", "folds", "groups", "jobs", "notices", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/constants.js": [],
   "lib/watcher/core/delivery.js": ["afterFlight", "cap", "evaluate", "finals", "folds", "groups", "jobs", "limits", "notices", "reads", "stepIn", "waits", "woken", "worktreeStall"],
   "lib/watcher/core/evaluate.js": ["afterFlight", "cap", "delivery", "evaluate", "finals", "folds", "groups", "jobs", "keepOpen", "limits", "notices", "pauses", "reads", "resends", "retire", "settle", "snapshot", "stepIn", "tasks", "waits", "woken", "worktreeStall"],

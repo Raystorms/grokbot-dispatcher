@@ -220,7 +220,7 @@ describe("wake kinds (golden): re-sent while unread", () => {
     const rec = { key, at: T0, sentAt: T0, outcome: "notified", status, payload: { status, at: T0, ...payloadExtra } };
     const live = { id: "th_1", status: "completed", latestRunId: "run_1" };
     const ctx = {
-      deps: { post: () => Promise.resolve({ ok: true }), readConfig: () => ({}), lastReadAt: () => null },
+      deps: { post: () => Promise.resolve({ ok: true }), readConfig: () => ({}), readTracked: () => [{ bot: "CoreBot", threadId: "th_1" }], lastReadAt: () => null },
       state: { threads: { th_1: rec } },
       log: () => {},
       liveById: new Map([["th_1", live]]),

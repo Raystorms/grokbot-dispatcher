@@ -86,13 +86,16 @@ describe("claim", () => {
       assert.equal(getThread("th_gone"), null);
     }));
 
-  it("claiming it again changes nothing, but --title still renames it", () =>
+  it("claiming it again only marks when (the user's messages by then pause nothing), but --title still renames it", () =>
     inHome({}, async (cli, fake) => {
       await cli("claim --thread th_1");
       const before = getThread(THREAD);
       const again = await cli("claim --thread th_1");
       assert.equal(again.alreadyOwned, true);
-      assert.deepEqual(getThread(THREAD), before);
+      const { reclaimedAt, updatedAt: _u, ...after } = getThread(THREAD);
+      const { updatedAt: _b, ...same } = before;
+      assert.deepEqual(after, same);
+      assert.ok(Date.parse(reclaimedAt) >= Date.parse(before.claimedAt));
       const renamed = await cli("claim --thread th_1 --title Parser");
       assert.equal(renamed.alreadyOwned, true);
       assert.equal(renamed.title, "CoreBot · Parser");

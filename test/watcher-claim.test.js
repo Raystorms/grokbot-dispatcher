@@ -21,11 +21,11 @@ const running = (n, o = {}) => shell({ status: "running", latestRunId: run(n), a
 const ended = (n, minute, o = {}) => shell({ latestRunId: run(n), latestRunCompletedAt: at(minute), ...o });
 const said = (id, minute, o = {}) => ({ id, role: "user", createdBy: "user", createdAt: at(minute), text: "x", ...o });
 
-/** `fn(w)` with a watcher over the real stores. `w.messages`: what the thread's projection holds; `w.claim(minute, opts)`: a bot claims it then. */
+/** `fn(w)` with a watcher over the real stores. `w.messages`, `w.runs`: what the thread's projection holds; `w.claim(minute, opts)`: a bot claims it then. */
 const watching = ({ threads = [], state, post, policy = { wakePolicy: "all" } } = {}, fn) =>
   withHome(tempDir("gd-watch-claim-"), async () => {
     for (const t of threads) upsertThread({ threadId: ID, bot: OTHER_BOT_ID, backend: "t3", createdAt: at(-60), ...t });
-    const w = { messages: [said("u1", -30)], sent: [] };
+    const w = { messages: [said("u1", -30)], runs: [], sent: [], payloads: [] };
     const settled = settledSection("t3");
     Object.assign(
       w,
@@ -33,10 +33,11 @@ const watching = ({ threads = [], state, post, policy = { wakePolicy: "all" } } 
         now: ms(0),
         state,
         createdAt: at(-120),
-        tracked: () => trackedThreads(),
+        tracked: () => (w.unreadable ? [] : trackedThreads()),
         bots: { [BOT_ID]: BOT, [OTHER_BOT_ID]: BOT },
         post: async (_entry, payload) => {
           await post?.(payload, w);
+          w.payloads.push(payload);
           w.sent.push([payload.bot, payload.status, ...(payload.resend ? ["resend"] : [])]);
           return OK();
         },
@@ -44,7 +45,10 @@ const watching = ({ threads = [], state, post, policy = { wakePolicy: "all" } } 
           wakeDefaults: policy,
           settled,
           persistSettled: () => true,
-          fetchProjection: async () => ({ messages: w.messages, runs: [], runtimeRequests: [] }),
+          fetchProjection: async (id) => {
+            w.onRead?.(id);
+            return { messages: w.messages, runs: w.runs, runtimeRequests: [] };
+          },
           readSent: (id) => sentByThread(id),
           readTakeovers: () => readTakeovers(),
           updateTakeover: (id, change) => updateTakeover(id, change),
@@ -159,6 +163,114 @@ describe("watcher: a claimed thread", () => {
       assert.deepEqual(w.sent, []);
       await w.showAt(ms(3));
       assert.deepEqual(w.sent, []);
+    }));
+
+  it("a question whose wake is reaching the old bot as the thread is claimed still wakes the new one", () =>
+    watching(
+      {
+        threads: [{}],
+        post: async (payload, w) => {
+          if (payload.bot !== OTHER_BOT_ID) return;
+          w.claim(1);
+          w.clock.now = ms(2);
+          await w.core.evaluate();
+        },
+      },
+      async (w) => {
+        await w.snapshot([running(2, { pendingRuntimeRequest: { id: "req_1", kind: "user_input", createdAt: at(-2) } })]);
+        await w.flush(); // no further pass: the old bot's send ending is what sends it
+        assert.deepEqual(w.sent, [[OTHER_BOT_ID, "question-pending"], [BOT_ID, "question-pending"]]);
+      },
+    ));
+
+  it("an end held in the old bot's wake pool is not carried in a wake for another of its threads", () =>
+    watching({ threads: [{}], policy: { wakePolicy: "all", settleSeconds: 60, poolSeconds: 600 } }, async (w) => {
+      const other = (o) => ({ ...running(1), id: "th_2", latestRunId: "run:thread:th_2:ordinal:1", activeRunId: "run:thread:th_2:ordinal:1", ...o });
+      upsertThread({ threadId: "th_2", bot: OTHER_BOT_ID, backend: "t3", createdAt: at(-60) });
+      await w.snapshot([running(1), other()]);
+      await w.showAt(ms(1), ended(1, 1));
+      await w.showAt(ms(1.5), other({ status: "completed", activeRunId: null, latestRunCompletedAt: at(1.5) }));
+      await w.showAt(ms(2.1));
+      assert.equal(w.state.threads[ID].outcome, "pool-held");
+      // Claimed while the other thread's wake is being put together.
+      w.onRead = (id) => {
+        if (id === "th_2") w.claim(2.5);
+      };
+      await w.showAt(ms(2.6));
+      assert.deepEqual(w.sent, [[OTHER_BOT_ID, "completed"]]);
+      assert.equal(w.payloads[0].threadId, "th_2");
+      assert.equal(w.payloads[0].pooled, undefined);
+    }));
+
+  it("the bot claiming its own thread before the watcher looked at the user's message: no pause, and its own waiting wake still goes out", () =>
+    watching({ threads: [{ bot: BOT_ID }], policy: { wakePolicy: "all", settleSeconds: 120 } }, async (w) => {
+      recordSentMessage(BOT_ID, ID, "b0");
+      await w.snapshot([running(1)]);
+      await w.showAt(ms(1), ended(1, 1));
+      assert.ok(w.state.settling[ID]);
+      w.messages.push(said("u2", 1.5));
+      w.claim(2);
+      await w.showAt(ms(2.5), ended(1, 1, { latestUserMessageAt: at(1.5) }));
+      assert.deepEqual(readTakeovers().threads, {});
+      await w.showAt(ms(4));
+      assert.deepEqual(w.sent, [[BOT_ID, "completed"]]);
+      w.messages.push(said("u3", 5));
+      await w.showAt(ms(6), running(2, { latestUserMessageAt: at(5) }));
+      assert.equal(readTakeovers().threads[ID].state, "paused", "one after it is the user stepping in");
+    }));
+
+  it("the turn running as it is claimed wakes the bot when it ends behind a queued one; one that had ended does not", () =>
+    watching({}, async (w) => {
+      const queued = (active, o = {}) => shell({ status: "queued", latestRunId: run(3), activeRunId: active, latestRunStartedAt: null, latestRunCompletedAt: null, ...o });
+      await w.snapshot([queued(run(2))]);
+      w.claim(1);
+      await w.showAt(ms(2));
+      w.runs = [{ id: run(2), status: "completed", startedAt: at(-5), completedAt: at(3) }];
+      await w.showAt(ms(4), running(3));
+      assert.deepEqual(w.payloads.map((p) => [p.bot, p.status, p.at]), [[BOT_ID, "completed", at(3)]]);
+      // Again, claimed once that run had ended but before the watcher had looked it up.
+      w.stream(shell({ status: "queued", latestRunId: run(4), activeRunId: run(3), latestRunCompletedAt: null }));
+      w.runs.push({ id: run(3), status: "completed", startedAt: at(4), completedAt: at(5) });
+      w.claim(6, { bot: OTHER_BOT_ID });
+      await w.showAt(ms(7), running(4));
+      assert.equal(w.sent.length, 1);
+      await w.showAt(ms(9), ended(4, 9));
+      assert.deepEqual(w.sent.slice(1), [[OTHER_BOT_ID, "completed"]]);
+    }));
+
+  it("a turn that ended before the claim brings no idle reminder a day later", () =>
+    watching({}, async (w) => {
+      await w.snapshot([ended(1, -20)]);
+      w.claim(1);
+      await w.showAt(ms(2));
+      await w.showAt(ms(26 * 60));
+      await w.showAt(ms(50 * 60));
+      assert.deepEqual(w.sent, []);
+    }));
+
+  it("a pass that can't read the store, or a lost state file, does not apply an old claim again", () =>
+    watching({}, async (w) => {
+      recordSentMessage(BOT_ID, ID, "b0");
+      await w.snapshot([running(2)]);
+      w.claim(1);
+      await w.showAt(ms(3), ended(2, 3));
+      // The user stepped in after the claim and gave it back.
+      w.messages.push(said("u2", 4));
+      await w.showAt(ms(5), ended(2, 3, { latestUserMessageAt: at(4) }));
+      assert.equal(readTakeovers().threads[ID].state, "paused");
+      updateTakeover(ID, () => ({ bot: BOT_ID, state: "handed-back", at: at(6) }));
+      await w.showAt(ms(7));
+      w.unreadable = true;
+      await w.showAt(ms(8));
+      w.unreadable = false;
+      await w.showAt(ms(9));
+      assert.deepEqual(w.sent, [[BOT_ID, "completed"]]);
+      assert.deepEqual(readTakeovers().threads, {});
+      const again = coreHarness({ now: ms(10), createdAt: at(10), tracked: () => trackedThreads(), bots: { [BOT_ID]: BOT }, extra: { fetchProjection: async () => ({ messages: w.messages, runs: [], runtimeRequests: [] }), readSent: (id) => sentByThread(id), readTakeovers: () => readTakeovers(), updateTakeover } });
+      await again.snapshot([ended(2, 3, { latestUserMessageAt: at(4) })]);
+      await again.pass();
+      assert.deepEqual(again.posts, []);
+      assert.deepEqual(readTakeovers().threads, {});
     }));
 
   it("a takeover from before the claim no longer holds the thread, also one the watcher wrote as it was claimed", () =>
