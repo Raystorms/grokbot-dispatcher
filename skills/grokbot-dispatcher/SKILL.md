@@ -41,6 +41,8 @@ Every command names you with `--bot <agent id>`: your own Grok Bot **agent ID** 
 
 A thread `<id>` is the full id or the start of its own id (after the last `:`, at least 4 characters). Thread commands other than `read` act only on your own threads; `--any-thread` only when the user asks.
 
+A T3 thread the user started (or another bot's) that they want you to look after: `claim --bot <agent id> --thread <id> [--title <text>]`, or `send … --claim` to prompt it in the same call. Its turns, questions and approvals then wake you; `--any-thread` alone never does that. It also ends a user takeover of the thread. `thread-owned`: it is another bot's; `--force` moves it to you, only when the user says so.
+
 ## Backends
 
 The default is T3 Code. `GROKBOT_DISPATCHER_BACKEND=claude` (Claude Code background sessions) or `=codex` picks another, only on commands that don't yet know a thread (`launch`, `auth`, `projects`, `worktree`, `usage`); later commands find it by thread id. The user chooses, and can watch and take over any session with that backend's own tools.

@@ -99,6 +99,7 @@ describe("failure codes", () => {
       "sync-held",
       "thread-archived",
       "thread-gone",
+      "thread-owned",
       "unknown-backend",
       "unsupported-capability",
       "upstream-unreachable",
