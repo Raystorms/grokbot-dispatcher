@@ -2,6 +2,7 @@
 // a core that is never restarted, and `claimStoredThread` as `claim` calls it.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { pendingWork } from "../lib/backend/t3/pending-work.js";
 import { recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { clearTakeovers, readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
 import { claimStoredThread } from "../lib/state/thread-claim.js";
@@ -9,7 +10,7 @@ import { settledSection, trackedThreads, unsettleThreads, upsertThread } from ".
 import { readNotifyState, writeNotifyState } from "../lib/state/notify-state-store.js";
 import { withHome } from "./cli-env.js";
 import { processTable, WT } from "./job-hold-helpers.js";
-import { BOT, coreHarness, isoAt, OK, shellThread } from "./helpers/core-harness.js";
+import { BOT, coreHarness, isoAt, OK, shellThread, SUBAGENT } from "./helpers/core-harness.js";
 import { tempDir } from "./helpers/temp.js";
 import { BOT_ID, OTHER_BOT_ID } from "./fixtures.js";
 
@@ -367,6 +368,47 @@ describe("watcher: a claimed thread", () => {
       assert.deepEqual(w.sent, []);
     });
   });
+
+  it("a turn held for a delegated task when it is claimed wakes no one once that task is gone, whatever still runs in its worktree", () =>
+    watching({ extra: { pendingWork, listProcesses: async () => processTable() } }, async (w) => {
+      const held = ended(1, -20, { worktreePath: WT, pendingBackgroundTasks: [SUBAGENT] });
+      await w.snapshot([held]);
+      w.claim(1);
+      await w.showAt(ms(2));
+      await w.showAt(ms(3), ended(1, -20, { worktreePath: WT }));
+      await w.showAt(ms(200));
+      assert.deepEqual(w.sent, []);
+    }));
+
+  it("a turn that ended long before the claim brings no stall for what it left in its worktree", () => {
+    let checks = 0;
+    const worktreeSignals = async () => (checks++, { dirty: true, processes: [{ pid: 42, cmd: "node dev-server.js", elapsedSec: 5 * 3600 }] });
+    return watching({ extra: { worktreeSignals } }, async (w) => {
+      await w.snapshot([ended(1, -300, { worktreePath: WT })]);
+      w.claim(1);
+      await w.showAt(ms(2));
+      await w.showAt(ms(300));
+      assert.deepEqual(w.sent, []);
+      // The bot's own turn after it is watched as usual.
+      await w.showAt(ms(301), running(2, { worktreePath: WT }));
+      await w.showAt(ms(302), ended(2, 302, { worktreePath: WT }));
+      await w.showAt(ms(900));
+      assert.ok(checks > 0);
+      assert.deepEqual(w.sent.filter((s) => !s[2]), [[BOT_ID, "completed"], [BOT_ID, "stalled"]]);
+    });
+  });
+
+  for (const [when, baseline] of [["after the watcher first started", false], ["before it did", true]]) {
+    it(`a question older than the watcher's first start wakes the bot that claims the thread ${when}`, () =>
+      watching({ state: { createdAt: at(0), threads: {} }, extra: { baseline } }, async (w) => {
+        const asking = running(2, { pendingRuntimeRequest: { id: "req_1", kind: "user_input", createdAt: at(-5) } });
+        if (baseline) w.claim(-1);
+        await w.snapshot([asking]);
+        if (!baseline) w.claim(1);
+        await w.showAt(ms(2));
+        assert.deepEqual(w.sent, [[BOT_ID, "question-pending"]]);
+      }));
+  }
 
   it("a user's thread already settled when it is claimed gets no final wake for its old turn", () =>
     watching({ state: { createdAt: at(-120), lastSeenAt: at(-60), threads: {} } }, async (w) => {

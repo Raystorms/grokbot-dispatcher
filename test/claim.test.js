@@ -13,10 +13,12 @@ import { recordSession } from "../lib/state/session-registry.js";
 import { readSentLog } from "../lib/state/sent-log.js";
 import { takeoverState, updateTakeover } from "../lib/state/takeover-store.js";
 import { claimStoredThread } from "../lib/state/thread-claim.js";
+import { resolveBusyWorktrees } from "../lib/backend/claude/sessions.js";
+import { resolveBusyWorktreePaths } from "../lib/backend/t3/worktree-busy.js";
 import { botThreads, getThread, settleThreads, trackedThreads, upsertThread } from "../lib/state/thread-store.js";
 import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
 import { tempDir } from "./helpers/temp.js";
-import { BOT_ID, GROKBOT_WEBHOOK_KEY, GROKBOT_WEBHOOK_URL, OTHER_BOT_ID } from "./fixtures.js";
+import { BOT_ID, GROKBOT_WEBHOOK_KEY, GROKBOT_WEBHOOK_URL, OTHER_BOT_ID, THREAD_ID, THREAD_UUID } from "./fixtures.js";
 
 const THREAD = "th_1";
 
@@ -258,6 +260,30 @@ describe("send --claim", () => {
       assert.equal(takeoverState(THREAD).state, "paused");
     }));
 });
+
+it("a thread the store holds under the other form of its id is claimed under the one its backend gave", () =>
+  inHome({}, () => {
+    for (const bot of [OTHER_BOT_ID, BOT_ID]) {
+      upsertThread({ bot, threadId: THREAD_ID, backend: "t3", title: "T" });
+      const { alreadyOwned, record } = claimStoredThread({ bot: BOT_ID, threadId: THREAD_UUID, backend: "t3" }, { force: true });
+      assert.deepEqual([alreadyOwned, record.threadId, record.title], [bot === BOT_ID, THREAD_UUID, "T"]);
+      assert.equal(getThread(THREAD_ID), null);
+      assert.deepEqual(trackedThreads().map((t) => [t.threadId, t.bot, Boolean(t.claimedAt)]), [[THREAD_UUID, BOT_ID, true]]);
+      // Back to the other form, now the bot's own.
+      claimStoredThread({ bot: BOT_ID, threadId: THREAD_ID, backend: "t3" });
+    }
+  }));
+
+it("a thread claimed from a bot still holds that bot's worktree", () =>
+  inHome({}, async () => {
+    const worktreePath = "/wt/app-wt-1";
+    upsertThread({ bot: OTHER_BOT_ID, threadId: THREAD_ID, backend: "t3", worktreePath });
+    claimStoredThread({ bot: BOT_ID, threadId: THREAD_ID, backend: "t3" }, { force: true });
+    assert.equal((await resolveBusyWorktrees(OTHER_BOT_ID)).heldPaths.size, 1);
+    assert.equal((await resolveBusyWorktreePaths(OTHER_BOT_ID, {})).heldPaths.size, 1, "also when T3 can't be asked");
+    settleThreads([{ threadId: THREAD_ID }]);
+    assert.equal((await resolveBusyWorktrees(OTHER_BOT_ID)).heldPaths.size, 0);
+  }));
 
 it("a claimed thread recorded again by its bot keeps its claim", () =>
   inHome({}, async (cli) => {
