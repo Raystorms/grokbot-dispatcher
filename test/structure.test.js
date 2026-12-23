@@ -170,7 +170,6 @@ const FUNCTION_CEILINGS = {
   "lib/cli/launch/check.js#checkLaunchFlags": 247,
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
-  "lib/watcher/core/evaluate.js#evaluate": 157,
   "lib/watcher/runtime.js#runWatcher": 308,
   "lib/worktree/prepare.js#runWorktreeCommand": 283, // PR 15
 };
