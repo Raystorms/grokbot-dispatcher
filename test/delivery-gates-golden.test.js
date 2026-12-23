@@ -44,6 +44,7 @@ async function run({ it: wake, live, off = [], rec, policy = {}, during, takeove
         return { ok: true, status: 200, attempts: 1 };
       },
       readConfig: () => ({ bots: { CoreBot: ENTRY } }),
+      readTracked: () => [{ bot: "CoreBot", threadId: "th_1" }],
       readSent: () => (no.has("bot-has") ? { waiting: new Set(), seen: new Map() } : botHas === "waiting" ? { waiting: new Set(["corebot"]), seen: new Map() } : { waiting: new Set(), seen: new Map([["corebot", new Set([wake.key])]]) }),
       readTakeovers: () => ({ threads: no.has("taken-over") ? {} : { th_1: { state: "paused" } } }),
       isKeptOpen: () => false,
