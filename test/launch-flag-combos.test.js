@@ -63,18 +63,18 @@ describe("pick --role review takes only what this machine can run", () => {
     ]) {
       // Codex has the most slack, so it would win were it usable; Antigravity is not set up here either.
       const accounts = [claude(), ...(codexAccount ? [codexAccount] : [])];
-      const picked = pickCandidate({ role: "review", accounts, nowMs: NOW });
+      const picked = pickCandidate({ role: "review", settings: {}, accounts, nowMs: NOW });
       assert.deepEqual([picked.instance, picked.model, picked.reviewMethod], ["claudeAgent", "opus", "/code-review"]);
       assert.ok(picked.dropped.some((d) => d.instance === "codex" && reason.test(`${d.instance}/${d.model} (${d.reason})`)), JSON.stringify(picked.dropped));
       assert.ok(picked.dropped.some((d) => d.instance === "antigravity" && /not set up on this machine/.test(d.reason)));
     }
     // All three usable: the usual pick by slack, unchanged.
-    const all = pickCandidate({ role: "review", accounts: [claude(), codex(), antigravity()], nowMs: NOW });
+    const all = pickCandidate({ role: "review", settings: {}, accounts: [claude(), codex(), antigravity()], nowMs: NOW });
     assert.equal(all.instance, "codex");
   });
 
   it("with no candidate usable here, the thread reviews its own work with /code-review", () => {
-    const picked = pickCandidate({ role: "review", accounts: [codex({ enabled: false })], nowMs: NOW });
+    const picked = pickCandidate({ role: "review", settings: {}, accounts: [codex({ enabled: false })], nowMs: NOW });
     assert.equal(picked.selfReview, true);
     assert.deepEqual([picked.instance, picked.model, picked.reviewMethod], [null, null, "/code-review"]);
     assert.match(picked.reason, /no role "review" candidate can run on this machine .*: the thread reviews its own work with \/code-review/);
@@ -340,7 +340,7 @@ describe("threads --active and --compact", () => {
 
 describe("pick from inside a thread", () => {
   it("a backend that lists only its own account (codex) doesn't make the other instances unusable", () => {
-    const picked = pickCandidate({ role: "review", accounts: [codex({ authStatus: "unauthenticated" })], nowMs: NOW, accountsComplete: false });
+    const picked = pickCandidate({ role: "review", settings: {}, accounts: [codex({ authStatus: "unauthenticated" })], nowMs: NOW, accountsComplete: false });
     assert.equal(picked.selfReview, undefined);
     assert.equal(picked.fallback, true, "no limits data for the others: the usual fallback");
     assert.ok(picked.dropped.some((d) => d.instance === "codex" && /signed out on this machine/.test(d.reason)));

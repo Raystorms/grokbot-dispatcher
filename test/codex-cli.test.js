@@ -109,7 +109,7 @@ describe("the codex backend through the CLI", () => {
       assert.equal(out.code, 1, out.out + out.err);
       assert.equal(out.json.code, "unsupported-capability");
       assert.match(out.json.error, /--fast is unavailable on the "codex" backend/);
-      assert.match(out.json.hint, /Drop --fast or use a Codex thread on T3 Code/);
+      assert.match(out.json.hint, /Drop --fast or use a supported model on T3 Code/);
     }
     assert.equal(daemon.callsOf("thread/start").length, 0);
     assert.equal(daemon.callsOf("turn/start").length, 0);
@@ -128,7 +128,8 @@ describe("the codex backend through the CLI", () => {
   });
 
   it("launch starts a thread in the worktree on the user's daemon, with full access when asked for, and says how to open it", async () => {
-    const out = await cli(["launch", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat", "--runtime", "full-access", "--allow-full-access"], env);
+    // Keep the prompt identical to the follow-up below, without the worktree review instructions.
+    const out = await cli(["launch", "--review", "off", "--bot", BOT, "--bot-name", "CoreBot", "--model", "gpt-6-luna", "--effort", "low", "--title", "Fix tests", "--prompt", "Fix the failing test", "--worktree", "--worktree-path", wt, "--branch", "feat", "--runtime", "full-access", "--allow-full-access"], env);
     assert.equal(out.json?.ok, true, out.out + out.err);
     assert.equal(out.json.threadId, THREAD);
     assert.equal(out.json.runtimeMode, "full-access");

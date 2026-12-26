@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { FOLD_SEPARATOR, foldTarget, sendThreadFollowUp } from "../lib/backend/t3/thread-control.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { commandHelpFor } from "../lib/cli/help.js";
-import { CODEX_FAST_CACHE, SESSION_TOKEN } from "./fixtures.js";
+import { CLAUDE_TOGGLE_CACHE, CODEX_FAST_CACHE, SESSION_TOKEN } from "./fixtures.js";
 
 /** T3 over a fake WebSocket: answers projection reads from `projections` (the last one repeats) and records dispatches. */
 function fakeT3({ projections, refuseEdit = false }) {
@@ -66,6 +66,114 @@ describe("send --fast over T3", () => {
     assert.equal(fast.queued, true);
     assert.equal(log.dispatched[1].dispatchMode.type, "queue_after_active");
     assert.deepEqual(log.dispatched[1].modelSelection, { ...selection, options: [...options, { id: "serviceTier", value: "priority" }] });
+  });
+
+  it("uses the latest selection after upload and keeps unrequested booleans and effort", async () => {
+    const thread = (fast) => ({ ...steering(), thread: { modelSelection: { instanceId: "claudeAgent", model: "both", options: [
+      { id: "effort", value: "high" }, { id: "fastMode", value: fast }, { id: "ultracode", value: true },
+    ] } } });
+    const { log, deps } = fakeT3({ projections: [thread(false), thread(true)] });
+    const options = { ...deps, ultracode: false, caches: { claudeAgent: CLAUDE_TOGGLE_CACHE } };
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...options, attachments: [{}], uploadAttachments: async () => [{ id: "file", name: "a.txt" }] });
+    assert.equal(log.dispatched[0].dispatchMode.type, "queue_after_active");
+    assert.deepEqual(log.dispatched[0].modelSelection.options, [
+      { id: "effort", value: "high" }, { id: "fastMode", value: true }, { id: "ultracode", value: false },
+    ]);
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...options, fast: false, dryRun: true });
+    assert.deepEqual(preview.modelSelection.options.slice(1), [{ id: "fastMode", value: false }, { id: "ultracode", value: false }]);
+    assert.equal(log.dispatched.length, 1);
+  });
+
+  it("builds a second change on the previous queued selection, skipping messages that follow the thread", async () => {
+    const current = { instanceId: "claudeAgent", model: "both", options: [{ id: "fastMode", value: false }] };
+    const active = steering();
+    active.runs.pop();
+    const { log, deps } = fakeT3({ projections: [{ ...active, thread: { modelSelection: current } }] });
+    const caches = { claudeAgent: CLAUDE_TOGGLE_CACHE };
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, caches, fast: true });
+    const first = log.dispatched[0].modelSelection;
+    const queued = steering({ run: { modelSelection: first, ordinal: 3, queuePosition: 4 } });
+    queued.thread = { modelSelection: { instanceId: "codex", model: "m2" } };
+    queued.runs.push({ status: "queued", ordinal: 4, queuePosition: 3, userMessageId: "m4", modelSelection: current });
+    queued.runs.push({ status: "queued", ordinal: 5, userMessageId: "m5", modelSelection: current });
+    queued.messages.push({ id: "m5", followsThreadSelection: true });
+    const second = fakeT3({ projections: [queued] });
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Again", { ...second.deps, caches, ultracode: true });
+    assert.deepEqual(second.log.dispatched[0].modelSelection, {
+      ...current, options: [{ id: "fastMode", value: true }, { id: "ultracode", value: true }],
+    });
+    queued.providerSessions[0].capabilities.turns.supportsActiveSteering = false;
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...second.deps, dryRun: true });
+    assert.deepEqual(preview.modelSelection, first);
+    assert.equal(second.log.dispatched.length, 1);
+  });
+
+  it("previews a queued edit without dispatching or uploading", async () => {
+    const modelSelection = { instanceId: "codex", model: "m1" };
+    const { log, deps } = fakeT3({ projections: [steering({ run: { modelSelection } })] });
+    const preview = (attachments) => sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, attachments, dryRun: true, fold: true, ownMessage: mine });
+    assert.deepEqual(await preview([]), { dryRun: true, dispatchMode: "queued-run.edit", foldedInto: "r3", modelSelection });
+    assert.equal((await preview([{}])).dispatchMode, "steer_active");
+    assert.deepEqual(log.dispatched, []);
+  });
+
+  it("starts on the thread model ahead of a held queue, including when a turn ends during upload", async () => {
+    const current = { instanceId: "claudeAgent", model: "both" };
+    const held = { queueHeld: true, modelSelection: { instanceId: "codex", model: "m1" } };
+    const active = { ...steering({ run: held }), thread: { modelSelection: current } };
+    const idle = { ...active, runs: [{ ...active.runs[0], status: "interrupted" }, active.runs[1]] };
+    const caches = { claudeAgent: CLAUDE_TOGGLE_CACHE, codex: CODEX_FAST_CACHE };
+    const { log, deps } = fakeT3({ projections: [active, idle] });
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", {
+      ...deps, caches, fast: true, attachments: [{}], uploadAttachments: async () => [{ id: "file", name: "a.txt" }],
+    });
+    assert.equal(log.dispatched[0].dispatchMode.type, "start_immediately");
+    assert.deepEqual(log.dispatched[0].modelSelection, { ...current, options: [{ id: "fastMode", value: true }] });
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, dryRun: true });
+    assert.deepEqual(preview.modelSelection, current);
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Again", { ...deps, caches, ultracode: false });
+    assert.deepEqual(log.dispatched[1].modelSelection, { ...current, options: [{ id: "ultracode", value: false }] });
+  });
+
+  it("inherits a runnable queued change between turns but leaves a usage-blocked queue alone", async () => {
+    const current = { instanceId: "claudeAgent", model: "both", options: [{ id: "fastMode", value: false }] };
+    const pending = { ...current, options: [{ id: "fastMode", value: true }] };
+    const queued = { id: "r2", status: "queued", userMessageId: "m2", modelSelection: pending };
+    const previous = { id: "r1", status: "completed", providerInstanceId: current.instanceId };
+    const projection = { thread: { modelSelection: current }, runs: [previous, queued] };
+    const { log, deps } = fakeT3({ projections: [projection] });
+    const options = { ...deps, caches: { claudeAgent: CLAUDE_TOGGLE_CACHE }, ultracode: true };
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...options, dryRun: true });
+    assert.equal(preview.dispatchMode, "queue_after_active");
+    assert.deepEqual(preview.modelSelection.options, [...pending.options, { id: "ultracode", value: true }]);
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", options);
+    assert.deepEqual(log.dispatched[0].modelSelection, preview.modelSelection);
+    assert.equal(log.dispatched[0].dispatchMode.type, preview.dispatchMode);
+
+    previous.status = "failed";
+    projection.turnItems = [{ type: "error", runId: previous.id, failure: { class: "usage_limit" } }];
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", options);
+    assert.equal(log.dispatched[1].dispatchMode.type, "start_immediately");
+    assert.deepEqual(log.dispatched[1].modelSelection.options, [...current.options, { id: "ultracode", value: true }]);
+  });
+
+  it("previews a restart on the current model", async () => {
+    const current = { instanceId: "claudeAgent", model: "both" };
+    const projection = steering({ run: { modelSelection: { instanceId: "codex", model: "m1" } } });
+    projection.thread = { modelSelection: current };
+    projection.providerSessions[0].capabilities.turns = { supportsSteeringByInterruptRestart: true };
+    const { deps } = fakeT3({ projections: [projection] });
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, dryRun: true });
+    assert.equal(preview.dispatchMode, "restart_active");
+    assert.deepEqual(preview.modelSelection, current);
+  });
+
+  it("never steers an off request when the active provider cannot queue", async () => {
+    const projection = { ...steering(), thread: { modelSelection: { instanceId: "codex", model: "m1" } } };
+    projection.providerSessions[0].capabilities.turns.supportsQueuedMessages = false;
+    const { log, deps } = fakeT3({ projections: [projection] });
+    await assert.rejects(sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, fast: false, caches: { codex: CODEX_FAST_CACHE } }), /cannot queue/);
+    assert.deepEqual(log.dispatched, []);
   });
 
   it("sends nothing if the thread's current Codex model has no Fast tier", async () => {

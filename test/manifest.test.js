@@ -91,17 +91,18 @@ describe("validateModelSelection", () => {
   it("builds a Fast launch with the catalog's tier id alongside reasoning effort", () => {
     const args = { instanceId: "codex", model: "m1", effort: "high", caches: { codex: CODEX_FAST_CACHE } };
     const launch = (fast) => buildLaunchPayload({ runtimeMode: "auto", modelSelection: validateModelSelection({ ...args, fast }).modelSelection });
-    assert.deepEqual(launch(false).modelSelection, { instanceId: "codex", model: "m1", options: [{ id: "reasoningEffort", value: "high" }] });
+    assert.deepEqual(launch().modelSelection, { instanceId: "codex", model: "m1", options: [{ id: "reasoningEffort", value: "high" }] });
+    assert.deepEqual(launch(false).modelSelection.options.at(-1), { id: "serviceTier", value: "default" });
     assert.deepEqual(launch(true).modelSelection.options, [
       { id: "reasoningEffort", value: "high" }, { id: "serviceTier", value: "priority" },
     ]);
     assert.throws(() => validateModelSelection({ ...args, effort: "fast" }), /Invalid effort/);
   });
 
-  it("refuses Fast without a supported Codex model and connection", () => {
+  it("refuses Fast without a supported model and connection", () => {
     for (const [model, cache, error] of [
       ["m2", CODEX_FAST_CACHE, /does not offer the Fast service tier/],
-      ["m1", { ...CODEX_FAST_CACHE, driver: "claudeAgent" }, /requires a Codex provider/],
+      ["m2", { ...CODEX_FAST_CACHE, driver: "claudeAgent" }, /does not offer Fast mode/],
       ["m1", { ...CODEX_FAST_CACHE, auth: { subscriptionSharing: true } }, /managed\/shared Codex account/],
     ]) {
       assert.throws(

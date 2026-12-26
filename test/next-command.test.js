@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { BOT_ID, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+import { BOT_ID, CLAUDE_TOGGLE_CACHE, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { validateModelSelection } from "../lib/backend/t3/manifest.js";
 import { run as next } from "../lib/cli/commands/next.js";
 import { providerCachePath, t3UserdataDir } from "../lib/paths.js";
@@ -80,6 +80,24 @@ describe("next", () => {
     const l = f.launches[0];
     assert.deepEqual([l.values["repo-path"], l.values.branch, l.values.model, l.values["worktree-path"]], [WT, "feature-2", "gpt-5.1", undefined]);
     assert.equal(out.settledThreadId, THREAD_ID);
+  });
+
+  it("checks even an off toggle before a settle and passes both settings to launch", async () => {
+    const f = fakes();
+    const launchWorker = {
+      backend: "t3",
+      models: { validate: (args) => validateModelSelection({ ...args, caches: { claudeAgent: CLAUDE_TOGGLE_CACHE } }) },
+    };
+    const start = (model) => next({
+      values: values({ instance: "claudeAgent", branch: "feature-2", model }),
+      flags: { fast: false, ultracode: true }, lists: {},
+    }, "next", { ...f.deps, launchWorker });
+    await assert.rejects(start("ultra-only"), /--no-fast/);
+    assert.deepEqual(f.order, []);
+    await start("both");
+    assert.deepEqual(f.order, [`settle ${THREAD_ID}`, "launch"]);
+    assert.equal(f.launches[0].flags.fast, false);
+    assert.equal(f.launches[0].flags.ultracode, true);
   });
 
   it("checks Fast on explicit and auto-picked models before settling for a new branch", async () => {

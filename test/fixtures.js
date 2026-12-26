@@ -82,3 +82,21 @@ export const CODEX_FAST_CACHE = {
     { slug: "m2", capabilities: { optionDescriptors: [{ id: "reasoningEffort", type: "select", options: [{ id: "high" }] }] } },
   ],
 };
+
+export const CLAUDE_TOGGLE_CACHE = {
+  instanceId: "claudeAgent",
+  driver: "claudeAgent",
+  models: [
+    {
+      slug: "both",
+      capabilities: {
+        optionDescriptors: [
+          { id: "effort", type: "select", options: [{ id: "high" }, { id: "xhigh" }] },
+          { id: "fastMode", type: "boolean" },
+          { id: "ultracode", type: "boolean" },
+        ],
+      },
+    },
+    { slug: "ultra-only", capabilities: { optionDescriptors: [{ id: "ultracode", type: "boolean" }] } },
+  ],
+};
