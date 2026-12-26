@@ -135,6 +135,28 @@ describe("send --fast over T3", () => {
     assert.deepEqual(log.dispatched[1].modelSelection, { ...current, options: [{ id: "ultracode", value: false }] });
   });
 
+  it("inherits a runnable queued change between turns but leaves a usage-blocked queue alone", async () => {
+    const current = { instanceId: "claudeAgent", model: "both", options: [{ id: "fastMode", value: false }] };
+    const pending = { ...current, options: [{ id: "fastMode", value: true }] };
+    const queued = { id: "r2", status: "queued", userMessageId: "m2", modelSelection: pending };
+    const previous = { id: "r1", status: "completed", providerInstanceId: current.instanceId };
+    const projection = { thread: { modelSelection: current }, runs: [previous, queued] };
+    const { log, deps } = fakeT3({ projections: [projection] });
+    const options = { ...deps, caches: { claudeAgent: CLAUDE_TOGGLE_CACHE }, ultracode: true };
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...options, dryRun: true });
+    assert.equal(preview.dispatchMode, "queue_after_active");
+    assert.deepEqual(preview.modelSelection.options, [...pending.options, { id: "ultracode", value: true }]);
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", options);
+    assert.deepEqual(log.dispatched[0].modelSelection, preview.modelSelection);
+    assert.equal(log.dispatched[0].dispatchMode.type, preview.dispatchMode);
+
+    previous.status = "failed";
+    projection.turnItems = [{ type: "error", runId: previous.id, failure: { class: "usage_limit" } }];
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", options);
+    assert.equal(log.dispatched[1].dispatchMode.type, "start_immediately");
+    assert.deepEqual(log.dispatched[1].modelSelection.options, [...current.options, { id: "ultracode", value: true }]);
+  });
+
   it("previews a restart on the current model", async () => {
     const current = { instanceId: "claudeAgent", model: "both" };
     const projection = steering({ run: { modelSelection: { instanceId: "codex", model: "m1" } } });
