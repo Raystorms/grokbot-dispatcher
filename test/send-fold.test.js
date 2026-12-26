@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { FOLD_SEPARATOR, foldTarget, sendThreadFollowUp } from "../lib/backend/t3/thread-control.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { commandHelpFor } from "../lib/cli/help.js";
-import { CODEX_FAST_CACHE, SESSION_TOKEN } from "./fixtures.js";
+import { CLAUDE_TOGGLE_CACHE, CODEX_FAST_CACHE, SESSION_TOKEN } from "./fixtures.js";
 
 /** T3 over a fake WebSocket: answers projection reads from `projections` (the last one repeats) and records dispatches. */
 function fakeT3({ projections, refuseEdit = false }) {
@@ -66,6 +66,30 @@ describe("send --fast over T3", () => {
     assert.equal(fast.queued, true);
     assert.equal(log.dispatched[1].dispatchMode.type, "queue_after_active");
     assert.deepEqual(log.dispatched[1].modelSelection, { ...selection, options: [...options, { id: "serviceTier", value: "priority" }] });
+  });
+
+  it("uses the latest selection after upload and keeps unrequested booleans and effort", async () => {
+    const thread = (fast) => ({ ...steering(), thread: { modelSelection: { instanceId: "claudeAgent", model: "both", options: [
+      { id: "effort", value: "high" }, { id: "fastMode", value: fast }, { id: "ultracode", value: true },
+    ] } } });
+    const { log, deps } = fakeT3({ projections: [thread(false), thread(true)] });
+    const options = { ...deps, ultracode: false, caches: { claudeAgent: CLAUDE_TOGGLE_CACHE } };
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...options, attachments: [{}], uploadAttachments: async () => [{ id: "file", name: "a.txt" }] });
+    assert.equal(log.dispatched[0].dispatchMode.type, "queue_after_active");
+    assert.deepEqual(log.dispatched[0].modelSelection.options, [
+      { id: "effort", value: "high" }, { id: "fastMode", value: true }, { id: "ultracode", value: false },
+    ]);
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...options, fast: false, dryRun: true });
+    assert.deepEqual(preview.modelSelection.options.slice(1), [{ id: "fastMode", value: false }, { id: "ultracode", value: false }]);
+    assert.equal(log.dispatched.length, 1);
+  });
+
+  it("never steers an off request when the active provider cannot queue", async () => {
+    const projection = { ...steering(), thread: { modelSelection: { instanceId: "codex", model: "m1" } } };
+    projection.providerSessions[0].capabilities.turns.supportsQueuedMessages = false;
+    const { log, deps } = fakeT3({ projections: [projection] });
+    await assert.rejects(sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, fast: false, caches: { codex: CODEX_FAST_CACHE } }), /cannot queue/);
+    assert.deepEqual(log.dispatched, []);
   });
 
   it("sends nothing if the thread's current Codex model has no Fast tier", async () => {

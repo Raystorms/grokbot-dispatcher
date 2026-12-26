@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { cliEnv, runCli } from "./cli-env.js";
-import { BOT_ID, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
+import { BOT_ID, CLAUDE_TOGGLE_CACHE, CODEX_FAST_CACHE, OTHER_THREAD_ID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { setBotName } from "../lib/state/bots.js";
 import { claimKey, finishKey } from "../lib/state/command-keys.js";
@@ -100,6 +100,28 @@ async function setupHarness({ threads = [], defaultRuntimeMode = "full-access" }
 }
 
 describe("launch --dry-run and multi-problem validation", () => {
+  it("checks batch defaults and per-step off switches against the chosen account", async () => {
+    const h = await setupHarness();
+    try {
+      writeFileSync(path.join(h.home, ".t3", "caches", "claudeAgent.json"), JSON.stringify(CLAUDE_TOGGLE_CACHE));
+      const line = "launch --project myapp --instance claudeAgent --model both --title Fix --prompt Go";
+      const out = await cli(["batch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot", "--fast", "--no-ultracode"], h.env,
+        [line, line + " --no-fast --ultracode", line.replace("both", "ultra-only"),
+          "send --thread th_1 --prompt Go --fold", "model --thread th_1 --model both --no-fast"].join("\n"));
+      const [first, second, bad, fold, model] = out.json.steps.map((s) => s.result);
+      assert.deepEqual(first.modelSelection.options, [{ id: "fastMode", value: true }, { id: "ultracode", value: false }]);
+      assert.deepEqual(second.modelSelection.options, [{ id: "fastMode", value: false }, { id: "ultracode", value: true }]);
+      assert.equal(second.fast, false);
+      assert.equal(second.ultracode, true);
+      assert.equal(bad.problems[0].check, "fast");
+      assert.match(fold.error, /--fold/);
+      assert.equal(model.fast, false);
+      assert.equal(model.executed, false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("shows Fast and its catalog id only when requested", async () => {
     const h = await setupHarness();
     try {

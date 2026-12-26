@@ -466,11 +466,12 @@ process.stdin.on("end", () => {
         title: "Codex task",
         prompt: "Hello prompt",
         attachments: [],
-        launchArgs: { model: "gpt-6.2-sol", worktree: true },
+        launchArgs: { model: "gpt-6.2-sol", worktree: true, fast: false, ultracode: true },
       });
       // The watcher's own T3CODE_THREAD_ID (from the shell that started it) never passes on; the held one does.
       const env = { ...process.env, T3CODE_THREAD_ID: "th_watcher", GROKBOT_DISPATCHER_THREAD: "claude" };
       const res = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin, env });
+      assert.ok(res.argv.includes("--no-fast") && res.argv.includes("--ultracode"));
       assert.equal(res.parentEnv, null);
       const fromThread = await spawnHeldLaunch(parsed, "launch", { backend: "codex", cwd: dir, binPath: fakeBin, env, parentThreadId: "th_lead" });
       assert.equal(fromThread.parentEnv, "th_lead");

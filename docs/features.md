@@ -34,6 +34,7 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - `read --role assistant` (or `--assistant-only`) returns the agent's replies only, and `--last 3 --role assistant` the last three of them; `read --settle` reads a finished thread and settles it in the same call.
 - `read` returns only what's new since the bot last looked, who wrote each message, and anything waiting: questions, approvals with a coarse risk hint, a plan ready for review.
 - Answer questions and approvals as separate commands, so answering a question can never approve something. Already-answered requests are detected and not answered twice.
+- Turn [Fast mode and Ultracode](reference.md#fast-mode) on or off independently when the T3 model and account offer them.
 - Switch model between turns, compact, interrupt, stop, rename, fork, settle and archive.
 - A bot can take on a T3 thread it didn't start, yours or another bot's, with `claim` (or `send --claim`, to prompt it in the same call): from then on that thread wakes this bot, and only this bot. Another bot's thread moves only when asked to (`--force`), and `--title` renames it on the way. See [`claim`](reference.md#claim---bot-id---thread-id---title-text---force----any-thread).
 

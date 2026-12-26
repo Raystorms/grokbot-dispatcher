@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { assertBetweenTurns, buildAnswers, buildArchiveCommand, buildForkCommand, buildModelSelectionCommand, buildRenameCommand, buildSettleCommand, buildUnarchiveCommand, buildUnsettleCommand, forkThread, isThreadSettled, latestForkableRun, respondToApproval, selectPendingRequest, answerThreadQuestion } from "../lib/backend/t3/thread-manage.js";
+import { SESSION_TOKEN } from "./fixtures.js";
+import { setThreadModel, assertBetweenTurns, buildAnswers, buildArchiveCommand, buildForkCommand, buildModelSelectionCommand, buildRenameCommand, buildSettleCommand, buildUnarchiveCommand, buildUnsettleCommand, forkThread, isThreadSettled, latestForkableRun, respondToApproval, selectPendingRequest, answerThreadQuestion } from "../lib/backend/t3/thread-manage.js";
 import { parseAnswersJson } from "../lib/cli/flag-values.js";
 import { botTitle } from "../lib/thread-title.js";
 
@@ -243,6 +244,20 @@ function fakeRpc(projection, { dispatchError } = {}) {
   };
   return { sent, deps };
 }
+
+describe("T3 model changes", () => {
+  it("previews without dispatch and sends explicit booleans when applied", async () => {
+    const previous = { instanceId: "codex", model: "m1" };
+    const modelSelection = { instanceId: "claudeAgent", model: "both", options: [{ id: "fastMode", value: false }, { id: "ultracode", value: true }] };
+    const { sent, deps } = fakeRpc({ thread: { modelSelection: previous }, runs: [] });
+    const args = { threadId: "th_1", modelSelection };
+    const preview = await setThreadModel(SESSION_TOKEN, { ...args, dryRun: true }, deps);
+    assert.deepEqual(preview, { previous, modelSelection, dryRun: true });
+    assert.deepEqual(sent, []);
+    await setThreadModel(SESSION_TOKEN, args, deps);
+    assert.deepEqual(strip(sent[0]), { type: "thread.model-selection.set", ...args });
+  });
+});
 
 describe("fork dispatch", () => {
   it("forks the latest finished run under the bot's title", async () => {
