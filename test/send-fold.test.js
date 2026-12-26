@@ -117,6 +117,35 @@ describe("send --fast over T3", () => {
     assert.deepEqual(log.dispatched, []);
   });
 
+  it("starts on the thread model ahead of a held queue, including when a turn ends during upload", async () => {
+    const current = { instanceId: "claudeAgent", model: "both" };
+    const held = { queueHeld: true, modelSelection: { instanceId: "codex", model: "m1" } };
+    const active = { ...steering({ run: held }), thread: { modelSelection: current } };
+    const idle = { ...active, runs: [{ ...active.runs[0], status: "interrupted" }, active.runs[1]] };
+    const caches = { claudeAgent: CLAUDE_TOGGLE_CACHE, codex: CODEX_FAST_CACHE };
+    const { log, deps } = fakeT3({ projections: [active, idle] });
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", {
+      ...deps, caches, fast: true, attachments: [{}], uploadAttachments: async () => [{ id: "file", name: "a.txt" }],
+    });
+    assert.equal(log.dispatched[0].dispatchMode.type, "start_immediately");
+    assert.deepEqual(log.dispatched[0].modelSelection, { ...current, options: [{ id: "fastMode", value: true }] });
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, dryRun: true });
+    assert.deepEqual(preview.modelSelection, current);
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Again", { ...deps, caches, ultracode: false });
+    assert.deepEqual(log.dispatched[1].modelSelection, { ...current, options: [{ id: "ultracode", value: false }] });
+  });
+
+  it("previews a restart on the current model", async () => {
+    const current = { instanceId: "claudeAgent", model: "both" };
+    const projection = steering({ run: { modelSelection: { instanceId: "codex", model: "m1" } } });
+    projection.thread = { modelSelection: current };
+    projection.providerSessions[0].capabilities.turns = { supportsSteeringByInterruptRestart: true };
+    const { deps } = fakeT3({ projections: [projection] });
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, dryRun: true });
+    assert.equal(preview.dispatchMode, "restart_active");
+    assert.deepEqual(preview.modelSelection, current);
+  });
+
   it("never steers an off request when the active provider cannot queue", async () => {
     const projection = { ...steering(), thread: { modelSelection: { instanceId: "codex", model: "m1" } } };
     projection.providerSessions[0].capabilities.turns.supportsQueuedMessages = false;

@@ -562,7 +562,7 @@ Refused with `session-taken-over` while the user has the thread taken over (any 
 
 Sends a follow-up user message on an existing thread via WebSocket RPC `orchestration.dispatchCommand` with a `message.dispatch` command (same contract as T3’s client runtime `startThreadTurn`).
 
-[Fast and Ultracode switches](#fast-mode) change only the requested options, keeping reasoning effort and other settings. Either switch requires a new turn. If a turn is active, the message queues behind it. Successive changes build on the last queued model selection, so a queued `--ultracode` keeps Fast from a preceding `--fast`. If queuing is unavailable, wait for that turn to finish. Omit `--fold` when changing settings. T3 saves the selection when the turn starts. A later plain `send` uses that selection.
+[Fast and Ultracode switches](#fast-mode) change only the requested options, keeping reasoning effort and other settings. Either switch requires a new turn. If a turn is active, the message queues behind it. Successive queued changes build on the last queued model selection, so a queued `--ultracode` keeps Fast from a preceding `--fast`. An immediate start ahead of a held queue uses the current thread model. If queuing is unavailable, wait for that turn to finish. Omit `--fold` when changing settings. T3 saves the selection when the turn starts. A later plain `send` uses that selection.
 
 On T3, `send --dry-run` previews the selection and dispatch mode without sending, uploading, claiming a key or changing the thread. This preview checks model options and turn capabilities. It skips delivery checks such as context size and pending requests. In `batch --dry-run`, `send` and `model` remain syntax checks only.
 
