@@ -40,6 +40,17 @@ describe("T3 model toggles", () => {
     }
   });
 
+  it("uses the Fast tier offered by Pi and preserves options from legacy records", () => {
+    const pi = { ...CODEX_FAST_CACHE, instanceId: "pi", driver: "pi" };
+    const selection = { instanceId: "pi", model: "m1" };
+    const on = validateModelSelection({ ...selection, caches: { pi }, fast: true });
+    assert.deepEqual(on.modelSelection.options, [{ id: "serviceTier", value: "priority" }]);
+    const old = { ...selection, options: { thinking: false, serviceTier: "priority" } };
+    assert.equal(threadSummary({ modelSelection: old }).fast, true);
+    const off = selectionForFollowUp(old, { fast: false }, { pi });
+    assert.deepEqual(off.options, [{ id: "thinking", value: false }, { id: "serviceTier", value: "default" }]);
+  });
+
   it("replaces the legacy Codex fastMode fallback and shows explicit off in both thread views", () => {
     const old = { ...codex, options: [{ id: "fastMode", value: true }, { id: "serviceTier", value: "priority" }] };
     const modelSelection = selectionForFollowUp(old, { fast: false }, caches);

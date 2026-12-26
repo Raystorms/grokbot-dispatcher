@@ -102,7 +102,7 @@ describe("validateModelSelection", () => {
   it("refuses Fast without a supported model and connection", () => {
     for (const [model, cache, error] of [
       ["m2", CODEX_FAST_CACHE, /does not offer the Fast service tier/],
-      ["m1", { ...CODEX_FAST_CACHE, driver: "claudeAgent" }, /does not offer Fast mode/],
+      ["m2", { ...CODEX_FAST_CACHE, driver: "claudeAgent" }, /does not offer Fast mode/],
       ["m1", { ...CODEX_FAST_CACHE, auth: { subscriptionSharing: true } }, /managed\/shared Codex account/],
     ]) {
       assert.throws(

@@ -565,7 +565,8 @@ describe("launch --worktree --repo-path end to end (fake T3)", () => {
       assert.equal(gitIn(repo, "worktree", "list").split("\n").length, 2);
 
       // --worktree-path must have --branch checked out; refused before T3 is asked anything.
-      const head = args.slice(0, args.indexOf("--worktree"));
+      // Isolate worktree checks from the reviewer pick, which reads T3 settings before them.
+      const head = [...args.slice(0, args.indexOf("--worktree")), "--review", "off"];
       const asked = seen.length;
       const mismatch = await cli([...head, "--worktree", "--worktree-path", wtPath, "--branch", "feature/other"], env);
       assert.equal(mismatch.json.code, "worktree-branch-mismatch");

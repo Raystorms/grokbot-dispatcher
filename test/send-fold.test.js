@@ -84,6 +84,39 @@ describe("send --fast over T3", () => {
     assert.equal(log.dispatched.length, 1);
   });
 
+  it("builds a second change on the previous queued selection, skipping messages that follow the thread", async () => {
+    const current = { instanceId: "claudeAgent", model: "both", options: [{ id: "fastMode", value: false }] };
+    const active = steering();
+    active.runs.pop();
+    const { log, deps } = fakeT3({ projections: [{ ...active, thread: { modelSelection: current } }] });
+    const caches = { claudeAgent: CLAUDE_TOGGLE_CACHE };
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, caches, fast: true });
+    const first = log.dispatched[0].modelSelection;
+    const queued = steering({ run: { modelSelection: first, ordinal: 3, queuePosition: 4 } });
+    queued.thread = { modelSelection: { instanceId: "codex", model: "m2" } };
+    queued.runs.push({ status: "queued", ordinal: 4, queuePosition: 3, userMessageId: "m4", modelSelection: current });
+    queued.runs.push({ status: "queued", ordinal: 5, userMessageId: "m5", modelSelection: current });
+    queued.messages.push({ id: "m5", followsThreadSelection: true });
+    const second = fakeT3({ projections: [queued] });
+    await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Again", { ...second.deps, caches, ultracode: true });
+    assert.deepEqual(second.log.dispatched[0].modelSelection, {
+      ...current, options: [{ id: "fastMode", value: true }, { id: "ultracode", value: true }],
+    });
+    queued.providerSessions[0].capabilities.turns.supportsActiveSteering = false;
+    const preview = await sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...second.deps, dryRun: true });
+    assert.deepEqual(preview.modelSelection, first);
+    assert.equal(second.log.dispatched.length, 1);
+  });
+
+  it("previews a queued edit without dispatching or uploading", async () => {
+    const modelSelection = { instanceId: "codex", model: "m1" };
+    const { log, deps } = fakeT3({ projections: [steering({ run: { modelSelection } })] });
+    const preview = (attachments) => sendThreadFollowUp(SESSION_TOKEN, "th_1", "Go", { ...deps, attachments, dryRun: true, fold: true, ownMessage: mine });
+    assert.deepEqual(await preview([]), { dryRun: true, dispatchMode: "queued-run.edit", foldedInto: "r3", modelSelection });
+    assert.equal((await preview([{}])).dispatchMode, "steer_active");
+    assert.deepEqual(log.dispatched, []);
+  });
+
   it("never steers an off request when the active provider cannot queue", async () => {
     const projection = { ...steering(), thread: { modelSelection: { instanceId: "codex", model: "m1" } } };
     projection.providerSessions[0].capabilities.turns.supportsQueuedMessages = false;
