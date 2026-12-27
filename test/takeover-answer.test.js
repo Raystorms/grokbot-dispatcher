@@ -4,6 +4,10 @@ import path from "node:path";
 import { classifyNewUserMessages } from "../lib/takeover.js";
 import { recordAnsweredRequest, recordSentMessage, sentByThread } from "../lib/state/sent-log.js";
 import { readTakeovers, updateTakeover } from "../lib/state/takeover-store.js";
+import { run as answer } from "../lib/cli/commands/answer.js";
+import { run as approve } from "../lib/cli/commands/approve.js";
+import { fakeBackend, withFakeBackend } from "./helpers/fake-backend.js";
+import { BOT_ID } from "./fixtures.js";
 import { coreHarness, isoAt, shellThread } from "./helpers/core-harness.js";
 import { tempDir } from "./helpers/temp.js";
 
@@ -112,4 +116,21 @@ describe("classifyNewUserMessages: the message T3 posts with an answer", () => {
       assert.equal(result.seenUpTo, POSTED);
     }
   });
+});
+
+describe("answer and approve record the request on the thread that asked it", () => {
+  const commands = [["answer", answer, { answer: "Blue" }], ["approve", approve, { decision: "accept" }]];
+  for (const [name, run, values] of commands) {
+    for (const helperThreadId of [undefined, "th_helper"]) {
+      it(`${name}: ${helperThreadId ? "a delegated helper's" : "the thread's own"}`, async () => {
+        const respond = async () => ({ requestId: "rq", ...(helperThreadId ? { helperThreadId } : {}) });
+        const backend = fakeBackend({ name: "answers", threads: { get: async (_s, id) => ({ id }) }, requests: { answer: respond, approve: respond } });
+        await withFakeBackend(backend, { home: tempDir("gd-answer-record-"), threads: [{ threadId: "th_1", title: "CoreBot · Fix" }] }, async () => {
+          await run({ values: { bot: BOT_ID, thread: "th_1", ...values }, flags: {}, positional: [name], lists: {} }, name);
+          assert.equal(sentByThread(helperThreadId ?? "th_1").requests.get("rq"), BOT_ID);
+          if (helperThreadId) assert.equal(sentByThread("th_1").requests.has("rq"), false);
+        });
+      });
+    }
+  }
 });
