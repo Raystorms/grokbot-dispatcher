@@ -3,7 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, readNotifyConfig, setBotNotifyConfig } from "../lib/state/notify-config.js";
@@ -220,6 +220,27 @@ describe("notify set without a prompt (the real CLI)", () => {
     assert.match(s.run(["set", "--bot", BOT_ID, "--key", "x"]).json.error, /Do not pass --key/);
   });
 
+  it("a signing bot refuses an Authorization line pasted as its secret", () => {
+    const s = setup();
+    assert.equal(s.set("--sign", "stripe").code, 0);
+    writeFileSync(s.file, `Authorization: Bearer ${GROKBOT_WEBHOOK_KEY}`);
+    const r = s.set();
+    assert.equal(r.code, 1);
+    assert.match(r.json.error, /--connector grokbot/);
+    assert.ok(!r.stdout.includes(GROKBOT_WEBHOOK_KEY));
+    assert.equal(s.saved().secret, SECRET);
+  });
+
+  it("does not call a link to the secret deleted", { skip: process.platform === "win32" }, () => {
+    const s = setup();
+    const link = `${s.file}.link`;
+    symlinkSync(s.file, link);
+    const r = s.set("--sign", "stripe", "--secret-file", link, "--delete-secret-file");
+    assert.deepEqual([r.json.saved, r.json.secretFileDeleted], [true, false]);
+    assert.match(r.json.warning, /it is a link/);
+    assert.ok(existsSync(s.file));
+  });
+
   it("says so when the file can't be deleted: the save stands", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
     const s = setup();
     const dir = path.join(path.dirname(s.file), "locked");
@@ -263,6 +284,23 @@ describe("what a failing answer said", () => {
     const bare = await say(`no such key: ${GROKBOT_WEBHOOK_KEY}`, { entry: keyEntry });
     assert.ok(!bare.responseBody.includes(GROKBOT_WEBHOOK_KEY));
     assert.ok(!(await say("token: abcd1234efgh")).responseBody.includes("abcd1234efgh"), "other secrets by their shape");
+  });
+
+  it("nor a part of the webhook's URL, as it is or decoded; plain words of it stay", async () => {
+    const entry = signedEntry("https://example.com/hooks/tok_9f3kQ2x?t=abc%2F9x&k=plainval");
+    const fetch = async () => new Response("No hooks routine tok_9f3kQ2x, t abc/9x or abc%2F9x, plainval", { status: 404 });
+    assert.equal((await deliverWake(entry, toWake({}), { ...noRetry, fetch })).responseBody, "No hooks routine [redacted], t [redacted] or [redacted], [redacted]");
+  });
+
+  it("a body that never ends does not hold up the delivery, and what came of it is shown", async () => {
+    const server = createServer((_req, res) => res.writeHead(503).write("host is busy"));
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const started = Date.now();
+    const res = await deliverWake(keyEntry(`http://127.0.0.1:${server.address().port}/x`), toWake({}), noRetry);
+    server.closeAllConnections();
+    server.close();
+    assert.deepEqual([res.status, res.error, res.responseBody], [503, "HTTP 503", "host is busy"]);
+    assert.ok(Date.now() - started < 8000, "well before the 15 s a request may take");
   });
 
   it("a body that breaks off leaves the status standing", async () => {
