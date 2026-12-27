@@ -100,6 +100,7 @@ The user typing in a thread pauses it silently (`read` shows `takeover` and what
 
 ## Settling and reactivating
 
+- `stats` is the computer's health in one call (CPU, memory, disks, GPU, battery, watcher): use it, not shell scripts.
 - `doctor` says whether each backend is ready and how to fix it: run it when a launch or the watcher fails for no clear reason; pass the hint on.
 - Settle only when the work is truly done: a settled T3 thread stops auto-compacting, so one you'll keep using stays unsettled (and keeps its worktree). `settle --bot <agent id> --thread <id>` any finished thread with no PR; several: `--thread` each. T3 settles a thread itself when its PR merges, and so do `merge` and `merge-when-green`. A settled thread releases its worktree and is no longer tracked, but is **kept**. If the user types in one you settled, you get no wake.
 - To reuse a settled thread, `send` into it, or `unsettle` it (yours, archived: unarchived too). Reuse one (`store --search`) whose context still helps.
