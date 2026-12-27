@@ -133,6 +133,13 @@ describe("read view", () => {
     assert.equal(view.archived, true);
   });
 
+  it("labels the message T3 posts with a question's answer as from the bot that answered it, else the user", () => {
+    const items = ["rq1", "rq2"].map((id) =>
+      item(id, "user_message", { text: "Which color?\nBlue", messageId: `async-answer:${id}`, createdBy: "user", creationSource: "web" }));
+    const sent = { messages: new Map(), requests: new Map([["rq1", "CoreBot"]]) };
+    assert.deepEqual(buildReadView(projection(items), undefined, { sent }).view.items.map((i) => i.from), ["CoreBot", "user"]);
+  });
+
   it("labels each user message as from this bot, another bot, or the user", () => {
     const items = [
       item("u1", "user_message", { text: "launch prompt", messageId: "m-bot", createdBy: "user" }),
