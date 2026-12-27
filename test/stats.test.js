@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { cliEnv, runCliSync } from "./cli-env.js";
+import { runCliSync } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
+import { tempHome } from "./helpers/temp.js";
 import { run } from "../lib/cli/commands/stats.js";
 import { parsePmset, readBattery } from "../lib/stats/battery.js";
 import { cpuUsagePercent } from "../lib/stats/cpu.js";
@@ -73,7 +73,7 @@ function fakeMachine(platform, outputs = {}, extra = {}) {
     },
     probe: async (file) => {
       const out = outputs[file.split(/[\\/]/).pop()];
-      return out === undefined ? { ok: false, stdout: "" } : { ok: true, stdout: out };
+      return out === undefined ? { ok: false, stdout: "", missing: true } : { ok: true, stdout: out, missing: false };
     },
     statfs: async () => ({ bsize: 10, blocks: 100, bavail: 40 }),
     ...extra,
@@ -138,8 +138,11 @@ describe("stats parsing", () => {
 
 describe("stats probes and fallbacks", () => {
   it("answers ok: false, never throwing, for a command that is missing or cannot be spawned", async () => {
-    assert.equal((await probe(path.join(tmpdir(), "no-such-program-here"), [])).ok, false);
-    assert.deepEqual(await probe("x", [], {}, { execFile: () => { throw new Error("spawn failed"); } }), { ok: false, stdout: "" });
+    assert.deepEqual(await probe(path.join(tmpdir(), "no-such-program-here"), []), { ok: false, stdout: "", missing: true });
+    const thrown = () => {
+      throw new Error("spawn failed");
+    };
+    assert.deepEqual(await probe("x", [], { execFile: thrown }), { ok: false, stdout: "", missing: false });
   });
 
   it("falls back to os.freemem where vm_stat cannot be read", async () => {
@@ -166,11 +169,18 @@ describe("stats probes and fallbacks", () => {
 
   it("runs Windows tools by full path only", async () => {
     const asked = [];
-    const deps = fakeMachine("win32", {}, { env: { SystemRoot: "D:\\Windows" }, probe: async (file) => (asked.push(file), { ok: false, stdout: "" }) });
+    const deps = fakeMachine("win32", {}, { env: { SystemRoot: "D:\\Windows" }, probe: async (file) => (asked.push(file), { ok: false, stdout: "", missing: true }) });
     await readWindows(deps);
     await readGpu(deps);
     assert.equal(asked.length, 3);
     for (const file of asked) assert.ok(path.win32.isAbsolute(file), file);
+  });
+
+  it("tries the second nvidia-smi only when the first is not there", async () => {
+    const asked = [];
+    const broken = async (file) => (asked.push(file), { ok: false, stdout: "", missing: false });
+    assert.equal(await readGpu(fakeMachine("win32", {}, { probe: broken })), null);
+    assert.equal(asked.length, 1);
   });
 
   it("reads a Linux laptop's battery and ignores a mouse's", async () => {
@@ -230,23 +240,24 @@ describe("stats probes and fallbacks", () => {
 
 describe("the stats command", () => {
   const status = { running: true, stream: "connected", lastError: null, backends: { codex: { stream: "disconnected", lastError: "boom" } } };
-  const counts = { t3: { active: 2, settled: 5 }, codex: { active: 1, settled: 0 } };
+  const byBackend = { t3: { active: 2, settled: 5 }, codex: { active: 1, settled: 0 } };
+  const summary = () => ({ total: 8, active: 3, settled: 5, byBackend });
 
   it("adds the watcher's state and thread counts", async () => {
-    const out = await run({}, "stats", { ...fakeMachine("linux"), watcherStatus: () => status, threadCounts: () => counts });
+    const out = await run({}, "stats", { ...fakeMachine("linux"), watcherStatus: () => status, storeSummary: summary });
     assert.equal(out.ok, true);
     assert.deepEqual(out.watcher, {
       running: true,
       stream: "connected",
       lastError: null,
-      threads: { active: 3, settled: 5, byBackend: counts },
+      threads: { active: 3, settled: 5, byBackend },
       backends: { codex: { stream: "disconnected", lastError: "boom" } },
     });
   });
 
   it("shows no stream for a watcher that is not running, but keeps why", async () => {
     const stopped = { running: false, reason: "process-gone", stream: "connected", lastError: `Bearer ${SESSION_TOKEN}` };
-    const out = await run({}, "stats", { ...fakeMachine("linux"), watcherStatus: () => stopped, threadCounts: () => ({}) });
+    const out = await run({}, "stats", { ...fakeMachine("linux"), watcherStatus: () => stopped, storeSummary: summary });
     assert.equal(out.watcher.stream, null);
     assert.equal(out.watcher.reason, "process-gone");
     assert.ok(!out.watcher.lastError.includes(SESSION_TOKEN), out.watcher.lastError);
@@ -264,10 +275,8 @@ describe("the stats command", () => {
     assert.equal(out.hostname, "test-host");
   });
 
-  it("prints one JSON object on this machine", (t) => {
-    const home = mkdtempSync(path.join(tmpdir(), "stats-"));
-    t.after(() => rmSync(home, { recursive: true, force: true }));
-    const r = runCliSync(["stats"], { env: cliEnv(home) });
+  it("prints one JSON object on this machine", () => {
+    const r = runCliSync(["stats"], { home: tempHome("stats-", { dataDir: false }) });
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.ok, true);
