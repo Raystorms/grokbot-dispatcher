@@ -64,6 +64,8 @@ export const OPENBOT_URL = "https://openbot.example.com/hooks/routine_fake_route
 export const GROKBOT_WEBHOOK_URL = "https://example.com/hook";
 export const OTHER_GROKBOT_WEBHOOK_URL = "https://example.com/hook2";
 export const GROKBOT_WEBHOOK_KEY = "fake-webhook-key";
+/** A fake sender secret of a Grok Bot routine that checks signatures (never real). */
+export const GROKBOT_SENDER_SECRET = "fake sender/secret+for=tests";
 
 /** The T3 Codex catalog shape, with the Fast tier's wire id distinct from its label. */
 export const CODEX_FAST_CACHE = {

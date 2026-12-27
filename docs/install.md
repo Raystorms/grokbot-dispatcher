@@ -51,6 +51,8 @@ The bot follows [Bot setup](bot-setup.md): it asks which computer and folder to 
    grokbot-dispatcher notify set --bot <bot-id>
    ```
 
+   A bot that can set its routine's sender secret itself needs nothing pasted: it runs `notify set` with `--url`, `--secret-file` and `--sign stripe` (see [`notify set`](reference.md#notify-set-sign)).
+
    Once the bot has launched a thread, `grokbot-dispatcher notify test --bot <bot-id>` posts a test wake for it; expect `"http": 200`.
 
    A bot set up by name before agent IDs moves its data once with `grokbot-dispatcher bot migrate --name <old name> --id <bot-id>` (see [`bot migrate`](reference.md#bot-migrate---name-old-name---id-agent-id)).

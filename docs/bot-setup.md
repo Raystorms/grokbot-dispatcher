@@ -10,7 +10,7 @@ In the commands below, `<bot-id>` is your own Grok Bot **agent ID**, `<bot-name>
 
 Follow these during setup and afterwards:
 
-- **Never print or paste tokens or webhook keys.** Not in chat, not in a command line, not in a file you write. Don't open, print or copy the files in `~/.grokbot-dispatcher` that hold them (`t3-shared.token`, `notify.json`). The CLI never prints them, so you never need them.
+- **Never print or paste tokens or webhook keys.** Not in chat, not in a command line, not in a file you write (the one exception: the temporary `--secret-file` of step 5). Don't open, print or copy the files in `~/.grokbot-dispatcher` that hold them (`t3-shared.token`, `notify.json`). The CLI never prints them, so you never need them.
 - **Never share or expose the shared T3 API key.** All bots reuse one key (`~/.grokbot-dispatcher/t3-shared.token`); bots are told apart by `--bot`, not by the key. The key lasts 30 days and is renewed automatically. If a command says the key is missing, or fails with `auth-required` or `auth-renew-failed`, or an `auth-failing` wake arrives, run `auth --renew` to replace it, and tell the user what it says if it fails.
 - **Leave out `--runtime`**: a T3 thread then runs in the runtime mode of the T3 thread that launches it, if one does, else in the default runtime mode the user set in T3's own settings (full access there means the agent never stops to ask for approval). Pass `--runtime auto` or `--runtime approval-required` only when the user wants a thread to ask before it acts; an explicit `--runtime full-access` needs `--allow-full-access`.
 - **Never install software for the user** (no installers, package managers or system changes). Check what's there and point them to the install page when something is missing.
@@ -137,6 +137,14 @@ Create a routine of your own with a **webhook trigger**, named for example "T3 T
 
 The routine panel shows a **Webhook URL** and an **Authorization header** with a key. Don't copy them yourself; the user pastes them in the next step.
 
+**If you can set a sender secret on your routine yourself** (`UpdateRoutine set_sender_secret`), the user has nothing to paste. Make a random secret, set it on the routine with `X-Dispatcher-Signature` as the signature header, and put it in a temporary file on the user's computer without printing it. Then run this and go on to step 7:
+
+```powershell
+grokbot-dispatcher notify set --bot <bot-id> --url <webhook-url> --secret-file <path> --sign stripe --delete-secret-file
+```
+
+Expect `"saved": true` and `"secretFileDeleted": true`. See [signed requests](reference.md#notify-set-sign).
+
 If you are an OpenBot agent, not a Grok Bot, the routine is a webhook routine with a **signing secret** (`whsec_…`, shown once) instead of an Authorization header: follow [Connect an OpenBot agent](install.md#connect-an-openbot-agent-instead-of-a-grok-bot) for this step and the next, and add `--connector openbot` to `setup ui` (or `notify set`). The secret is the user's to paste, as the key is. `--bot` is a UUID: your own ID if you have one, else the one the user picks.
 
 ## 6. Connect the webhook
@@ -232,7 +240,7 @@ grokbot-dispatcher notify list
    grokbot-dispatcher notify test --bot <bot-id>
    ```
 
-   Expect `"ok": true` and `"http": 200`. If you get 401 or 403, the key was pasted wrong: open the window from step 6 again and have the user paste both values again. If it says no webhook is configured for the bot, `notify set` didn't finish. Your routine then runs once for this test wake, finds the thread settled (or stopped, on Codex) and stays quiet.
+   Expect `"ok": true` and `"http": 200`. On an error, `responseBody` is what the routine answered (a disabled routine says so there). If you get 401 or 403, the key was pasted wrong: open the window from step 6 again and have the user paste both values again. If it says no webhook is configured for the bot, `notify set` didn't finish. Your routine then runs once for this test wake, finds the thread settled (or stopped, on Codex) and stays quiet.
 
 5. Tell the user it's ready: which computer, folder and backend, that the watcher will wake you when your threads finish or need something, and that they can ask you to launch threads from now on. Point them at `grokbot-dispatcher sessions` (or the Active Sessions tab of the setup page, `setup ui --open`) any time they want to see every thread or session you're running and how to open it live. If they chose Claude Code, mention the **Remote Control** checkbox in that page's Config tab: the Claude apps and claude.ai/code show a bot's session only with it on (off by default; it applies to sessions launched after it's turned on). If they chose Codex and use the ChatGPT app, tell them a new thread shows there after the app restarts, or at once through its "Open in app" link, and that you'll `takeover` a thread they want to continue in the app. If you registered the clone as a test project, mention they can remove it in T3 if they don't want it.
 
