@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { cliEnv, runCliSync } from "./cli-env.js";
+import { SESSION_TOKEN } from "./fixtures.js";
 import { run } from "../lib/cli/commands/stats.js";
 import { parsePmset, readBattery } from "../lib/stats/battery.js";
 import { cpuUsagePercent } from "../lib/stats/cpu.js";
@@ -244,11 +245,11 @@ describe("the stats command", () => {
   });
 
   it("shows no stream for a watcher that is not running, but keeps why", async () => {
-    const stopped = { running: false, reason: "process-gone", stream: "connected", lastError: "Bearer abcdefghijklmnop123456" };
+    const stopped = { running: false, reason: "process-gone", stream: "connected", lastError: `Bearer ${SESSION_TOKEN}` };
     const out = await run({}, "stats", { ...fakeMachine("linux"), watcherStatus: () => stopped, threadCounts: () => ({}) });
     assert.equal(out.watcher.stream, null);
     assert.equal(out.watcher.reason, "process-gone");
-    assert.ok(!out.watcher.lastError.includes("abcdefghijklmnop123456"), out.watcher.lastError);
+    assert.ok(!out.watcher.lastError.includes(SESSION_TOKEN), out.watcher.lastError);
   });
 
   it("still reports the machine when the watcher's state cannot be read", async () => {
