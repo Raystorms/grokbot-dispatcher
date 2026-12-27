@@ -68,6 +68,7 @@ Each rule can be tuned per bot; see [Features](docs/features.md) and the [Refere
 - **Landing pull requests.** A built-in review loop stops at "PR ready, review clean". The bot can then merge after a read-only gate, or have the watcher merge once GitHub checks pass.
 - **Hand over a thread you started.** Tell your bot to claim a T3 thread and it follows it from there, woken like for its own.
 - **You stay in charge.** Open, read, type into or take over any thread, and the bot backs off until you hand it back. Secrets are never printed or passed on the command line.
+- **Computer health at a glance.** One command (`stats`) tells the bot how the computer is doing: CPU, memory, disk space, GPU, battery and whether the watcher is running.
 - **More than T3.** It works with T3 Code, Claude Code and Codex, on Windows and macOS.
 
 ## Get started

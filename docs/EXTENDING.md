@@ -28,7 +28,7 @@ A file imports from its own layer or below. Lowest first:
 | `wake` | `lib/wake/` |
 | `usage` | `lib/usage/` |
 | `state` | `lib/state/` |
-| `worktree`, `repo`, `sessions`, `notifiers`, `tray` | `lib/worktree/`, `lib/repo/`, `lib/sessions/`, `lib/notifiers/`, `lib/tray/` (the services: they reach a backend only through its contract) |
+| `worktree`, `repo`, `sessions`, `notifiers`, `tray`, `stats` | `lib/worktree/`, `lib/repo/`, `lib/sessions/`, `lib/notifiers/`, `lib/tray/`, `lib/stats/` (the services: they reach a backend only through its contract) |
 | `backend` | `lib/backend/<name>/`, one folder per backend |
 | `backend contract` | `lib/backend/index.js`, `lib/backend/builtins.js`, `lib/backend/status.js` |
 | `watcher/core` | `lib/watcher/core/` |

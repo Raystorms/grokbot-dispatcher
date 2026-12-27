@@ -91,8 +91,8 @@ const LAYERS = [
   { name: "usage", rank: 1, match: under("lib/usage/") },
   { name: "state", rank: 2, match: under("lib/state/") },
   // The services. They reach a backend only through its contract (lib/backend/index.js), which sits above them; the
-  // tray is the watcher's tray icon, a service like the connectors.
-  ...["worktree", "repo", "sessions", "notifiers", "tray"].map((name) => ({ name, rank: 3, match: under(`lib/${name}/`), mayUse: ["backend contract"] })),
+  // tray is the watcher's tray icon, a service like the connectors, and stats reads the machine.
+  ...["worktree", "repo", "sessions", "notifiers", "tray", "stats"].map((name) => ({ name, rank: 3, match: under(`lib/${name}/`), mayUse: ["backend contract"] })),
   { name: "backend", rank: 4, match: (rel) => /^lib\/backend\/[^/]+\//.test(rel) },
   // The contract registers every backend, so it sits above them (builtins.js: each built-in one's descriptor, which
   // loads it); status.js is its health read for doctor and setup.
