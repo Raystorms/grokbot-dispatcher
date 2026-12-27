@@ -9,7 +9,7 @@ import path from "node:path";
 import { describeBotConfig, findBotConfig, parseNotifyConfig, readNotifyConfig, setBotNotifyConfig } from "../lib/state/notify-config.js";
 import { chooseSetupConnector } from "../lib/notifiers/index.js";
 import { stripeSignature } from "../lib/notifiers/grokbot.js";
-import { RESPONSE_SNIPPET_MAX } from "../lib/notifiers/http.js";
+import { RESPONSE_SNIPPET_MAX } from "../lib/notifiers/failure-body.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { toWake } from "../lib/wake/format.js";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
@@ -180,6 +180,7 @@ describe("notify set without a prompt (the real CLI)", () => {
     assert.equal(piped("second").json.sign, "stripe");
     assert.equal(s.saved().header, "X-My-Sig", "the header stays with the signature");
     assert.deepEqual([s.saved().secret, s.saved().key], ["second", undefined]);
+    assert.equal(piped("second", "--connector", "grokbot", "--sign", "stripe").json.header, "X-My-Sig");
     assert.equal(piped("Bearer third", "--connector", "grokbot").json.keySet, true);
     assert.deepEqual(s.saved(), { type: "grokbot", url: GROKBOT_WEBHOOK_URL, key: "Bearer third", header: "Authorization" });
   });
@@ -290,6 +291,30 @@ describe("what a failing answer said", () => {
     const entry = signedEntry("https://example.com/hooks/tok_9f3kQ2x?t=abc%2F9x&k=plainval");
     const fetch = async () => new Response("No hooks routine tok_9f3kQ2x, t abc/9x or abc%2F9x, plainval", { status: 404 });
     assert.equal((await deliverWake(entry, toWake({}), { ...noRetry, fetch })).responseBody, "No hooks routine [redacted], t [redacted] or [redacted], [redacted]");
+  });
+
+  it("nor a secret written back in another encoding, or cut off partway", async () => {
+    const entry = signedEntry(undefined, { secret: "q7/Xk2-P&z9" });
+    const said = async (body) => (await deliverWake(entry, toWake({}), { ...noRetry, fetch: async () => ({ ok: false, status: 401, body }) })).responseBody;
+    const text = (s) => new Response(s).body;
+    assert.equal(await said(text('{"k":"q7\\/Xk2-P&z9"} q7%2FXk2-P%26z9 q7%2fXk2-P%26z9 q7/Xk2-P&amp;z9')), '{"k":"[redacted]"} [redacted] [redacted] [redacted]');
+    let sent = false;
+    const broken = new ReadableStream({ pull: (c) => (sent ? c.error(new Error("reset")) : ((sent = true), c.enqueue(Buffer.from("bad key q7/Xk2-P")))) }, { highWaterMark: 0 });
+    assert.equal(await said(broken), "bad key [redacted]");
+  });
+
+  it("nor the wake's own text a server echoes: watch.log holds no turn text", async () => {
+    const payload = { at: AT, status: "completed", result: { lastMessage: "The private plan is to rename everything" }, usage: { email: "alex@example.com" } };
+    const fetch = async (_url, init) => new Response(`invalid input: ${init.body.slice(0, 5000)} (field result)`, { status: 422 });
+    const { responseBody } = await deliverWake(keyEntry(), toWake(payload), { ...noRetry, fetch });
+    assert.equal(responseBody, "invalid input: [wake text] (field result)");
+    const part = await deliverWake(keyEntry(), toWake(payload), { ...noRetry, fetch: async () => new Response("bad value: private plan is to; alex@example.com", { status: 422 }) });
+    assert.equal(part.responseBody, "bad value:[wake text]; [wake text]");
+  });
+
+  it("a short webhook path does not garble the message", async () => {
+    const fetch = async () => new Response("Not found: /a b /api/ok", { status: 404 });
+    assert.equal((await deliverWake(keyEntry("https://example.com/a"), toWake({}), { ...noRetry, fetch })).responseBody, "Not found: /a b /api/ok");
   });
 
   it("a body that never ends does not hold up the delivery, and what came of it is shown", async () => {
