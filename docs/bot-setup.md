@@ -140,7 +140,7 @@ The routine panel shows a **Webhook URL** and an **Authorization header** with a
 **If you can set a sender secret on your routine yourself** (`UpdateRoutine set_sender_secret`), the user has nothing to paste. Make a random secret, set it on the routine with `X-Dispatcher-Signature` as the signature header, and put it in a temporary file on the user's computer without printing it. Then run this and go on to step 7:
 
 ```powershell
-grokbot-dispatcher notify set --bot <bot-id> --url <webhook-url> --secret-file <path> --sign stripe --delete-secret-file
+grokbot-dispatcher notify set --bot <bot-id> --bot-name <bot-name> --url <webhook-url> --secret-file <path> --sign stripe --delete-secret-file
 ```
 
 Expect `"saved": true` and `"secretFileDeleted": true`. See [signed requests](reference.md#notify-set-sign).

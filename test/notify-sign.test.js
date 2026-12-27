@@ -13,7 +13,7 @@ import { RESPONSE_SNIPPET_MAX } from "../lib/notifiers/failure-body.js";
 import { deliverWake } from "../lib/notify-send.js";
 import { toWake } from "../lib/wake/format.js";
 import { RESEND_FIRST_MS } from "../lib/watcher/core/index.js";
-import { BOT_ID, GROKBOT_SENDER_SECRET as SECRET, GROKBOT_WEBHOOK_KEY, GROKBOT_WEBHOOK_URL, OPENBOT_SECRET, OPENBOT_URL } from "./fixtures.js";
+import { BOT_ID, GROKBOT_SENDER_SECRET as SECRET, GROKBOT_TOKEN_URL, GROKBOT_WEBHOOK_KEY, GROKBOT_WEBHOOK_URL, ODD_SENDER_SECRET, OPENBOT_SECRET, OPENBOT_URL } from "./fixtures.js";
 import { CAPABILITIES } from "../lib/backend/index.js";
 import { runNotifyCommand } from "../lib/cli/commands/notify.js";
 import { cliEnv, runCliSync } from "./cli-env.js";
@@ -288,18 +288,20 @@ describe("what a failing answer said", () => {
   });
 
   it("nor a part of the webhook's URL, as it is or decoded; plain words of it stay", async () => {
-    const entry = signedEntry("https://example.com/hooks/tok_9f3kQ2x?t=abc%2F9x&k=plainval");
+    const entry = signedEntry(GROKBOT_TOKEN_URL);
     const fetch = async () => new Response("No hooks routine tok_9f3kQ2x, t abc/9x or abc%2F9x, plainval", { status: 404 });
     assert.equal((await deliverWake(entry, toWake({}), { ...noRetry, fetch })).responseBody, "No hooks routine [redacted], t [redacted] or [redacted], [redacted]");
   });
 
   it("nor a secret written back in another encoding, or cut off partway", async () => {
-    const entry = signedEntry(undefined, { secret: "q7/Xk2-P&z9" });
+    const entry = signedEntry(undefined, { secret: ODD_SENDER_SECRET });
     const said = async (body) => (await deliverWake(entry, toWake({}), { ...noRetry, fetch: async () => ({ ok: false, status: 401, body }) })).responseBody;
     const text = (s) => new Response(s).body;
-    assert.equal(await said(text('{"k":"q7\\/Xk2-P&z9"} q7%2FXk2-P%26z9 q7%2fXk2-P%26z9 q7/Xk2-P&amp;z9')), '{"k":"[redacted]"} [redacted] [redacted] [redacted]');
+    const ascii = JSON.stringify(ODD_SENDER_SECRET).replace("é", "\\u00e9");
+    const written = [ascii, ascii.replace("/", "\\/"), JSON.stringify(ascii), encodeURIComponent(ODD_SENDER_SECRET), encodeURIComponent(ODD_SENDER_SECRET).toLowerCase().replace("xk", "Xk").replace("p", "P"), ODD_SENDER_SECRET.replace("&", "&amp;").replace("é", "&#xe9;")];
+    for (const form of written) assert.equal((await said(text(`bad ${form} given`))).replaceAll('"', ""), "bad [redacted] given", form);
     let sent = false;
-    const broken = new ReadableStream({ pull: (c) => (sent ? c.error(new Error("reset")) : ((sent = true), c.enqueue(Buffer.from("bad key q7/Xk2-P")))) }, { highWaterMark: 0 });
+    const broken = new ReadableStream({ pull: (c) => (sent ? c.error(new Error("reset")) : ((sent = true), c.enqueue(Buffer.from("bad key q7/Xk\\u00e")))) }, { highWaterMark: 0 });
     assert.equal(await said(broken), "bad key [redacted]");
   });
 
@@ -310,6 +312,23 @@ describe("what a failing answer said", () => {
     assert.equal(responseBody, "invalid input: [wake text] (field result)");
     const part = await deliverWake(keyEntry(), toWake(payload), { ...noRetry, fetch: async () => new Response("bad value: private plan is to; alex@example.com", { status: 422 }) });
     assert.equal(part.responseBody, "bad value:[wake text]; [wake text]");
+  });
+
+  it("nor that text in another encoding, whatever its language", async () => {
+    const lastMessage = "Секретный план: \"раз\"\nдва\nтри и четыре";
+    const ascii = (s) => s.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    for (const echo of [ascii(JSON.stringify(lastMessage)), JSON.stringify(ascii(JSON.stringify(lastMessage))), encodeURIComponent(lastMessage)]) {
+      const { responseBody } = await deliverWake(keyEntry(), toWake({ result: { lastMessage } }), { ...noRetry, fetch: async () => new Response(`bad input <${echo}>`, { status: 422 }) });
+      assert.match(responseBody, /^bad input <\W{0,3}\[wake text\]\W{0,3}>$/, echo);
+    }
+  });
+
+  it("a signed wake's 401 is tried again when this computer's clock is off, and only then", async () => {
+    const answered = (entry, date) => deliverWake(entry, toWake({}), { ...noRetry, now: () => Date.parse(AT), fetch: async () => new Response("", { status: 401, headers: { date } }) });
+    const late = new Date(Date.parse(AT) + 10 * 60_000).toUTCString();
+    assert.deepEqual(await answered(signedEntry(), late), { ok: false, status: 401, attempts: 1, error: "HTTP 401 (clock)" });
+    assert.equal((await answered(signedEntry(), new Date(AT).toUTCString())).permanent, true);
+    assert.equal((await answered(keyEntry(), late)).permanent, true, "a key has no time in it");
   });
 
   it("a short webhook path does not garble the message", async () => {
