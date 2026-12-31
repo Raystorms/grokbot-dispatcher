@@ -12,6 +12,7 @@ import { parseArgv } from "../lib/cli/parse-args.js";
 import { setBotName } from "../lib/state/bots.js";
 import { claimStoredThread } from "../lib/state/thread-claim.js";
 import { getThread, upsertThread } from "../lib/state/thread-store.js";
+import { setWorktreeSkipLfs, skipLfsByPath } from "../lib/state/worktree-options.js";
 import { readActiveWorktreeClaims } from "../lib/state/worktree-claims.js";
 import { runWorktreeCommand } from "../lib/worktree/prepare.js";
 import { withHome } from "./cli-env.js";
@@ -26,6 +27,7 @@ function setup(t, fn) {
   const deps = {
     token: SESSION_TOKEN, resolveBusy: resolveBusyWorktreePaths,
     getShellSnapshot: async () => structuredClone({ threads }),
+    getThreadSnapshot: async () => ({ projection: { runs: [{ status: "completed" }] } }),
     dispatchSimple: async (_token, command) => {
       const thread = threads.find((item) => item.id === command.threadId);
       assert.equal(command.type, "thread.metadata.update");
@@ -53,8 +55,8 @@ function setup(t, fn) {
     return { messageId: "m_2" };
   });
   t.mock.method(backend.turns, "landing", async () => ({ landed: "started" }));
-  const start = (name) => launch(parseArgv(["launch", "--bot", BOT_ID, "--model", "m1", "--instance", "codex", "--project", "app",
-    "--title", "Fix", "--prompt", "Go", "--worktree", "--repo-path", r.app, "--branch", name, "--review", "off", "--force"]));
+  const start = (name, ...flags) => launch(parseArgv(["launch", "--bot", BOT_ID, "--model", "m1", "--instance", "codex", "--project", "app",
+    "--title", "Fix", "--prompt", "Go", "--worktree", "--repo-path", r.app, "--branch", name, "--review", "off", "--force", ...flags]));
   const explain = () => worktree(parseArgv(["worktree", "--bot", BOT_ID, "--repo-path", r.app, "--explain"]));
   return withHome(r.home, async () => {
     setBotName(BOT_ID, "CoreBot");
@@ -109,6 +111,20 @@ describe("idle T3 worktrees", () => {
       assert.equal(gitIn(app, "rev-parse", "refs/heads/feature"), head);
     }));
 
+  it("confirms a lost reply in T3 and preserves the old checkout's LFS setting", (t) =>
+    setup(t, async ({ wt, first, start, deps }) => {
+      setWorktreeSkipLfs(BOT_ID, wt, true);
+      const dispatch = deps.dispatchSimple;
+      deps.dispatchSimple = async (...args) => {
+        await dispatch(...args);
+        throw Object.assign(new Error("connection closed"), { outcomeUnknown: true });
+      };
+      const out = await start("next", "--skip-lfs");
+      assert.equal(out.checkout.reusedIdle.branch, "feature");
+      assert.equal(getThread(first.id).worktreePath, first.worktreePath);
+      assert.equal(skipLfsByPath(BOT_ID)[first.worktreePath], true);
+    }));
+
   it("refuses a new run after planning and releases the claim", (t) =>
     setup(t, async ({ wt, first, start, deps }) => {
       const read = deps.getShellSnapshot;
@@ -140,6 +156,10 @@ describe("idle T3 worktrees", () => {
 
   for (const [name, change] of [
     ["active run", ({ first }) => { first.activeRunId = "run_2"; }],
+    ["a held queue hidden by the shell", ({ deps }) => {
+      deps.getThreadSnapshot = async () => ({ projection: { runs: [{ status: "queued", queueHeld: true }] } });
+    }],
+    ["an unavailable run list", ({ deps }) => { deps.getThreadSnapshot = async () => { throw new Error("offline"); }; }],
     ["queued turn", ({ first }) => { first.status = "queued"; }],
     ["pending request", ({ first }) => { first.pendingRuntimeRequest = { id: "rq_1" }; }],
     ["background work", ({ first }) => { first.pendingBackgroundTasks = [{ taskId: "job" }]; }],
