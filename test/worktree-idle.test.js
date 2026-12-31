@@ -112,7 +112,10 @@ describe("idle T3 worktrees", () => {
     }));
 
   it("confirms a lost reply in T3 and preserves the old checkout's LFS setting", (t) =>
-    setup(t, async ({ wt, first, start, deps }) => {
+    setup(t, async ({ app, root, wt, first, start, deps }) => {
+      // Even a free merged checkout with LFS content comes after an eligible skip-LFS tree.
+      const normal = path.join(root, "app-wt-CoreBot-2");
+      gitIn(app, "worktree", "add", "-b", "normal", normal, "main");
       setWorktreeSkipLfs(BOT_ID, wt, true);
       const dispatch = deps.dispatchSimple;
       deps.dispatchSimple = async (...args) => {
@@ -123,6 +126,7 @@ describe("idle T3 worktrees", () => {
       assert.equal(out.checkout.reusedIdle.branch, "feature");
       assert.equal(getThread(first.id).worktreePath, first.worktreePath);
       assert.equal(skipLfsByPath(BOT_ID)[first.worktreePath], true);
+      assert.equal(gitIn(normal, "branch", "--show-current"), "normal");
     }));
 
   it("refuses a new run after planning and releases the claim", (t) =>
@@ -137,6 +141,17 @@ describe("idle T3 worktrees", () => {
       assert.equal(first.worktreePath, wt);
       assert.equal(gitIn(wt, "branch", "--show-current"), "feature");
       assert.deepEqual(readActiveWorktreeClaims(BOT_ID), []);
+    }));
+
+  it("catches a held run arriving during the path change even when the shell still shows completed", (t) =>
+    setup(t, async ({ wt, first, start, deps }) => {
+      deps.getThreadSnapshot = async () => ({
+        runs: first.worktreePath === wt ? [] : [{ status: "queued", queueHeld: true }],
+      });
+      await assert.rejects(start("next"), { code: "worktree-held" });
+      assert.equal(first.worktreePath, wt);
+      assert.equal(getThread(first.id).worktreePath, wt);
+      assert.equal(gitIn(wt, "branch", "--show-current"), "feature");
     }));
 
   it("restores the original path without cleaning when an edit lands during the move", (t) =>
