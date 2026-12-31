@@ -160,7 +160,7 @@ const FILE_CEILINGS = {
   "lib/watcher/merge-watch.js": 511,
   "lib/watcher/supervisor.js": 475,
   "lib/worktree/git-runner.js": 613,
-  "lib/worktree/plan.js": 490,
+  "lib/worktree/plan.js": 445,
 };
 
 /** Functions over 150 lines today (`create*` factories aside), at their length now: each may only get shorter. */
@@ -171,7 +171,7 @@ const FUNCTION_CEILINGS = {
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
   "lib/watcher/runtime.js#runWatcher": 308,
-  "lib/worktree/prepare.js#runWorktreeCommand": 283, // PR 15
+  "lib/worktree/prepare.js#runWorktreeCommand": 254, // PR 15
 };
 
 /**
