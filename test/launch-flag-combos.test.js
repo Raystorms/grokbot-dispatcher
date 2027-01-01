@@ -110,6 +110,10 @@ describe("the review loop", () => {
     assert.match(text, /right before calling the PR ready, run the full test suite once on the final commit and report the commit sha, the pass\/fail counts, and which failures are shared with main/);
     assert.match(text, /5\. Stop at "PR ready, review clean"/);
     assert.match(text, /Never merge the PR/);
+    // In a repository with a verification policy, the final test run is what that policy says.
+    const byPolicy = reviewInstruction({ verifyPolicy: true });
+    assert.match(byPolicy, /right before calling the PR ready, run `node ".*grokbot-dispatcher\.mjs" verify --full` once on the final commit .* and report the commit sha/);
+    assert.doesNotMatch(byPolicy, /run the full test suite once/);
     assert.equal(withReviewLoop("Fix it.").startsWith("Fix it.\n\nWhen the code is done"), true);
   });
 

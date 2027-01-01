@@ -48,8 +48,9 @@ async function main() {
     const warning = promptWarning({ from: promptFrom, prompt: parsed.values.prompt, shim: shim.shim });
     if (warning && out && typeof out === "object") out.warnings = [...(Array.isArray(out.warnings) ? out.warnings : []), warning];
     if (out !== undefined) printJson(out);
-    // A command that reports its own failure in its JSON (batch, a step failed) still exits 1.
-    if (out?.ok === false) process.exitCode = 1;
+    // A command that reports its own failure in its JSON (batch, a step failed) still exits 1; `compute run` exits as
+    // the command it ran did.
+    if (out?.ok === false) process.exitCode = Number.isInteger(out.exitCode) && out.exitCode !== 0 ? out.exitCode : 1;
   } catch (e) {
     fail(e, 1, failureFields(e));
   }

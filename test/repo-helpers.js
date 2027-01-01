@@ -116,5 +116,5 @@ export const refusal = async (fn) => {
   assert.fail("expected a refusal");
 };
 
-/** Deps that make a gate quick and blind to the machine's own processes. */
-export const quick = { sleep: async () => {}, settleMs: 0, scan: async () => [] };
+/** Deps that make a gate quick, blind to the machine's own processes, and out of its compute queue. */
+export const quick = { sleep: async () => {}, settleMs: 0, scan: async () => [], computeSettings: { enabled: false }, computeFile: path.join(tmpdir(), "gd-no-compute-queue.json") };
