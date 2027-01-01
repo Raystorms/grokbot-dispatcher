@@ -269,6 +269,11 @@ describe("where the hooks go", () => {
     config("");
     assert.equal(await ready({ providerInstanceId: "codexA" }), true);
     assert.equal(await ready({ driverKind: "codex" }), true);
+    const installed = d.read(".codex/hooks.json");
+    writeFiles(d.home, { ".codex/hooks.json": withHooks({}, hooksFor("codex", { ...WHERE, platform: "darwin" })).settings });
+    const windows = { platform: "win32", env: {}, userHome: d.home };
+    assert.equal(await withHome(d.home, () => hooksReady({ providerInstanceId: "codexA" }, windows)), false, "the old command has a trust record but cannot run");
+    writeFiles(d.home, { ".codex/hooks.json": installed });
     config("[features]\nhooks = false");
     assert.equal(await ready({ providerInstanceId: "codexA" }), false);
     writeFiles(d.home, { ".claude/settings.json": { ...d.read(".claude/settings.json"), disableAllHooks: true } });

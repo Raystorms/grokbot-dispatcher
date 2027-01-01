@@ -13,7 +13,7 @@ import { session } from "./harness-helpers.js";
 import { cleanEnv, findProgram, run, spawnPlan } from "../bench/lib/proc.mjs";
 import { median, renderReport, summarize } from "../bench/lib/report.mjs";
 import { BENCH, FIXTURE, TASKS, filesIn, promptOf, solutionOf, suiteHashes } from "../bench/lib/suite.mjs";
-import { claudeCalls, codexCalls, usageOf } from "../bench/lib/usage.mjs";
+import { claudeCalls, codexCalls, comparisonError, usageOf } from "../bench/lib/usage.mjs";
 import { addWorktree, checkWorkDir, prepareRepo, removeWorktree } from "../bench/lib/workspace.mjs";
 import { ROOT } from "./docs-helpers.js";
 
@@ -59,6 +59,22 @@ describe("bench tasks", () => {
     assert.ok(queued.passed && queued.contended && queued.jobs.some((j) => j.waitedMs > 0));
     assert.equal(queued.overlapMs, 0);
   });
+
+  it("distinguishes queue timeouts from incorrect reports", async () => {
+    const task = TASKS.find((task) => task.batch);
+    let clock = Date.now();
+    const deps = {
+      computeFile: path.join(TMP, "busy-queue.json"),
+      now: () => clock,
+      sleep: async () => { clock += 30_000; },
+      readMachine: async () => ({ atMs: clock, outside: { reports: 1 } }),
+    };
+    const settings = { kinds: { tests: { locks: ["reports"] } } };
+    const result = await runBatch(task, "harness", TMP, { settings, deps });
+    assert.equal(result.error, "compute-wait-timeout");
+    assert.ok(clock - Date.now() > 10 * 60_000);
+    assert.equal(result.passed, false);
+  });
 });
 
 describe("bench workspace", () => {
@@ -68,8 +84,15 @@ describe("bench workspace", () => {
     assert.ok(!existsSync(path.join(repo, "AGENTS.md")));
     await prepareRepo(dir, { rules: true }); // a second benchmark uses it again
     const tree = await addWorktree(repo, "bench/x-1");
+    const home = path.join(TMP, "home");
+    const fleet = [{ rules: [{ id: "large", start: true, text: "x".repeat(5860) }], off: [] }];
+    const crowded = session({ app: tree, home }, { id: "crowded", deps: { fleet } });
+    await crowded.start();
+    const contextOf = () => withHome(home, () => routedContext("crowded"));
+    assert.deepEqual((await contextOf()).rules, [], "the first fixture rule is still waiting");
+    await crowded.prompt("Check the CSV");
+    assert.deepEqual((await contextOf()).rules, ["scope"]);
     for (const cli of ["codex", "claude"]) {
-      const home = path.join(TMP, "home");
       const events = session({ app: tree, home }, { cli, id: cli, deps: { fleet: [] } });
       const texts = [await events.start(), await events.prompt(promptOf("report-last-day")), await events.edit("src/report.js")];
       const context = await withHome(home, () => routedContext(cli));
@@ -146,13 +169,21 @@ describe("bench usage", () => {
   it("adds up a run's sessions and their subagents, and gives nothing when a session's file is missing", () => {
     const homes = { claude: path.join(TMP, "claude"), codex: path.join(TMP, "codex") };
     put(path.join(homes.claude, "projects", "p", "s1.jsonl"), jsonl([claudeRow("m1", usage(2, 100, 50, 30))]));
-    put(path.join(homes.claude, "projects", "p", "s1", "subagents", "agent-a.jsonl"), jsonl([claudeRow("m2", usage(1, 9, 0, 5))]));
+    const helper = claudeRow("m2", usage(1, 9, 0, 5), { effort: "medium" });
+    helper.message.model = "claude-haiku-5-5";
+    put(path.join(homes.claude, "projects", "p", "s1", "subagents", "agent-a.jsonl"), jsonl([helper]));
     const day = path.join(homes.codex, "sessions", "2027", "01", "01");
     put(path.join(day, "rollout-1-c1.jsonl"), jsonl([meta("c1"), turn, total(100, 40, 10)]));
     put(path.join(day, "rollout-2-c2.jsonl"), jsonl([meta("c2", "c1"), turn, total(20, 0, 1)]));
     put(path.join(day, "rollout-3-c3.jsonl"), jsonl([meta("c3"), turn, total(999, 0, 1)]));
     const claude = usageOf([{ provider: "claude", id: "s1" }], 0, homes);
-    assert.deepEqual(claude, { freshInput: 112, cachedInput: 50, output: 35, modelCalls: 2, startContext: 152, subagents: 1, models: ["claude-opus-5-6"], efforts: ["low"], cli: ["1.0.0"] });
+    assert.deepEqual(claude, { freshInput: 112, cachedInput: 50, output: 35, modelCalls: 2, startContext: 152, subagents: 1,
+      models: ["claude-haiku-5-5", "claude-opus-5-6"], efforts: ["low", "medium"], cli: ["1.0.0"],
+      root: { models: ["claude-opus-5-6"], efforts: ["low"] }, helpers: { models: ["claude-haiku-5-5"], efforts: ["medium"] } });
+    const expected = { model: "claude-opus-5-6", effort: "low" };
+    assert.equal(comparisonError(claude, expected), null);
+    assert.equal(comparisonError(claude, { ...expected, effort: "medium" }), "model-or-effort-mismatch");
+    assert.equal(comparisonError(null, expected), "unverified-model-or-effort");
     const codex = usageOf([{ provider: "codex", id: "c1" }], 0, homes);
     assert.deepEqual([codex.freshInput, codex.cachedInput, codex.output, codex.subagents], [80, 40, 11, 1]);
     assert.equal(usageOf([{ provider: "claude", id: "s1" }, { provider: "codex", id: "gone" }], 0, homes), null);

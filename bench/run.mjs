@@ -13,7 +13,7 @@ import { checkPlain, runPlain } from "./lib/plain.mjs";
 import { must } from "./lib/proc.mjs";
 import { SIDES, renderReport } from "./lib/report.mjs";
 import { BENCH, TASKS, promptOf, suiteHashes } from "./lib/suite.mjs";
-import { usageOf } from "./lib/usage.mjs";
+import { comparisonError, usageOf } from "./lib/usage.mjs";
 import { addWorktree, checkWorkDir, prepareRepo, removeWorktree } from "./lib/workspace.mjs";
 
 const HELP = `npm run bench -- --label <name> [options]
@@ -92,13 +92,10 @@ async function runStep(step, { comparison, repos, options, stamp }) {
   const batch = result.dir && !result.error ? await runBatch(TASKS.find((task) => task.id === step.task), step.side, result.dir) : null;
   const verdict = result.dir ? await judge(step.task, result.dir) : { passed: false, failedChecks: [], ownTests: false, wroteTests: false };
   const usage = usageOf(result.sessions, since, options.homes);
-  if (usage && (usage.models.some((m) => m !== comparison.model) || usage.efforts.some((e) => e !== comparison.effort))) {
-    say(`  ran on ${usage.models.join("+")} ${usage.efforts.join("+")}, expected ${comparison.model} ${comparison.effort}`);
-    result.error ??= "model-or-effort-mismatch";
-  }
+  result.error ??= batch?.error ?? comparisonError(usage, comparison);
   if (result.threadId) await settle(result.threadId);
   if (result.dir) await removeWorktree(repos[step.side], result.dir);
-  if (batch && !batch.passed) verdict.failedChecks.push("report batch or queue contention");
+  if (batch && !batch.passed && !batch.error) verdict.failedChecks.push("report batch");
   return { ...step, at: new Date(since).toISOString(), ...verdict, passed: verdict.passed && !result.error && !verdict.failedChecks.length,
     error: result.error, wallMs, agentMs: result.agentMs ?? null, beforeMs, afterMs, context, batch, load, usage };
 }
@@ -122,12 +119,13 @@ async function prepare(config, options) {
   const repos = {};
   for (const comparison of config.comparisons) {
     const { provider } = comparison;
-    problems.push(...(await checkPlain(comparison)));
     const dir = (side) => path.join(options.workDir, provider, side);
     repos[provider] = { plain: await prepareRepo(dir("plain"), { rules: false }), harness: await prepareRepo(dir("harness"), { rules: true }) };
     await ensureProject(repos[provider].harness, `harness-bench ${provider}`);
     const launch = { ...comparison, instance: options.instances[provider], repo: repos[provider].harness, branch: "bench/dry-run", prompt: promptOf(config.tasks[0].id), timeoutMs: options.timeoutMs };
-    problems.push(...(await checkLaunch(launch)));
+    const checked = await checkLaunch(launch);
+    if (checked.model) comparison.model = checked.model;
+    problems.push(...checked.problems, ...(await checkPlain(comparison)));
   }
   return { problems, repos };
 }
@@ -148,7 +146,6 @@ async function main(argv) {
   }
   const config = configOf(values);
   if (existsSync(files.json) && !values.resume) throw new Error(`There are results labelled ${values.label}: give another --label, or --resume to go on with them`);
-  if (old && !isSame(old.config, config)) throw new Error(`The ${values.label} results were made with other settings, tasks or rules: give another --label`);
   const options = {
     timeoutMs: wholeNumber("timeout", values.timeout) * 1000,
     instances: { claude: values["claude-instance"], codex: values["codex-instance"] },
@@ -157,6 +154,7 @@ async function main(argv) {
   };
   const { problems, repos } = await prepare(config, options);
   if (problems.length) throw new Error(problems.join("; "));
+  if (old && !isSame(old.config, config)) throw new Error(`The ${values.label} results were made with other settings, tasks or rules: give another --label`);
   const results = old ?? { schema: 2, label: values.label, config, environment: await environmentOf(), runs: [] };
   const plan = Object.fromEntries(config.comparisons.map(({ provider }) => [provider, planOf(config, provider).filter((step) => !isDone(results.runs, step))]));
   if (values["dry-run"]) return print({ ok: true, dryRun: true, runs: Object.values(plan).flat().length, workDir: options.workDir });
@@ -176,7 +174,7 @@ async function main(argv) {
       save();
       say(`${step.provider} ${step.task} #${step.rep} ${step.side}: ${run.passed ? "passed" : `FAILED (${run.error ?? (run.failedChecks.join("; ") || "the repo's own tests")})`} in ${(run.wallMs / 1000).toFixed(1)} s`);
       lost = run.error ? lost + 1 : 0;
-      if (lost === MAX_LOST) throw new Error(`${step.provider}: ${MAX_LOST} runs in a row did not finish (${run.error}); fix that, then go on with --resume`);
+      if (lost === MAX_LOST) throw new Error(`${step.provider}: ${MAX_LOST} runs in a row were excluded (${run.error}); fix that, then go on with --resume`);
     }
   };
   const ended = await Promise.allSettled(config.comparisons.map(lane));

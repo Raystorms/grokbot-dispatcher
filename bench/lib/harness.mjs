@@ -59,18 +59,18 @@ const launchArgs = ({ provider, instance, model, effort, repo, branch, timeoutMs
 
 /** Root session only. Count fixture texts separately so an older hook without a byte counter still gives evidence. */
 export function routedContext(sessionId) {
-  const { shown = {}, contextBytes = null } = readHarnessSession({ sessionId });
+  const { shown = {}, waiting = [], contextBytes = null } = readHarnessSession({ sessionId });
   const keys = new Set(Object.keys(shown).map((key) => key.split("@")[0]));
   const { rules } = readRulesFile(path.join(RULES, REPO_RULES));
-  const delivered = rules.filter((rule) => keys.has(`repo/${rule.id}`));
+  const delivered = rules.filter((rule) => keys.has(`repo/${rule.id}`) && !waiting.includes(rule.text));
   const bytes = (entries) => entries.reduce((sum, rule) => sum + Buffer.byteLength(rule.text), 0);
   return { contextBytes, ruleBytes: bytes(delivered), allRuleBytes: bytes(rules), rules: delivered.map((rule) => rule.id) };
 }
 
-/** What a launch would be refused for, without launching (`--dry-run`). */
+/** Resolve aliases once for both sides using the same validation as the actual launch. */
 export async function checkLaunch(options) {
   const out = await dispatcher([...launchArgs(options), "--dry-run"], { input: options.prompt });
-  return out.ok ? [] : [out.error, ...(out.problems ?? []).map((problem) => problem.error)];
+  return out.ok ? { model: out.model ?? options.model, problems: [] } : { problems: [out.error, ...(out.problems ?? []).map((problem) => problem.error)] };
 }
 
 /**

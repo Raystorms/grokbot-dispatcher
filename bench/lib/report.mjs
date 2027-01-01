@@ -116,6 +116,10 @@ ${table(["Task", "Side", "Passed", "Wall time, median (range)", "Calls", "Uncach
 export function renderReport(results) {
   const { label, config, environment, runs } = results;
   const routed = results.schema >= 2;
+  const caveats = routed ? [
+    "- Fixture bytes cover the current context since the last clear or compaction. Total hook bytes cover the entire root session. Missing or mismatched root model or effort excludes a run. Helper selections may differ.",
+    ...(config.comparisons.length > 1 && config.tasks.some((task) => task.batch) ? ["- A report batch may add CPU load during the other provider's timed turn."] : []),
+  ] : [];
   const summary = summarize(results);
   const lost = runs.filter((run) => run.error);
   const noUsage = runs.filter((run) => !run.error && !run.usage).length;
@@ -149,6 +153,7 @@ Environment: ${environment.platform} ${environment.arch}, ${environment.cores} c
 - The plain Codex side still sees the connectors and skills that come with its ChatGPT account.
 - Other work on the machine and the providers' own load are in the wall times.${load ? ` The load average at the start of a run went from ${load}, on ${environment.cores} cores. A busy machine slows the harness's own time most, as the plain side has nearly none.` : ""} T3's small calls for thread titles are not in the tokens.
 ${[
+  ...caveats.map((line) => line + "\n"),
   lost.length ? `- ${lost.length} of ${runs.length} runs ${routed ? "were excluded" : "did not finish their turn"} (${[...new Set(lost.map((run) => run.error))].join(", ")}). They count as not passed and are left out of the medians.\n` : "",
   noUsage ? `- ${noUsage} finished runs have no token figures, because their session file was not found.\n` : "",
 ].join("")}`;
