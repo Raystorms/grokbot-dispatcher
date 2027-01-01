@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { AUTH_CHECK_MS, createAuthKeeper, makeAuthAlert } from "../lib/watcher/auth-keeper.js";
 import { AUTH_STATUS, wakeReason } from "../lib/wake/statuses.js";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { cliEnv } from "./cli-env.js";
 import { SESSION_TOKEN } from "./fixtures.js";
+import { tempHome } from "./helpers/temp.js";
 
 const T0 = Date.parse("2026-10-28T00:00:00.000Z");
 const flush = () => new Promise((r) => setImmediate(r));
@@ -287,17 +287,11 @@ describe("auth-failing wake from a watcher lane", () => {
   `;
 
   it("wakes one of the bots, and none after the watcher restarts on the same failure", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "gd-auth-lane-"));
-    try {
-      const data = path.join(home, ".grokbot-dispatcher");
-      mkdirSync(data);
-      const entry = { url: "https://example.com/hook", key: "k" };
-      writeFileSync(path.join(data, "notify.json"), JSON.stringify({ bots: { CoreBot: entry, GuideBot: entry } }));
-      const watch = async () => JSON.parse((await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env: cliEnv(home), timeout: 30_000 })).stdout);
-      assert.deepEqual(await watch(), { woken: ["CoreBot"], problem: "renew-failed" });
-      assert.deepEqual(await watch(), { woken: [], problem: "renew-failed" });
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
+    const home = tempHome("gd-auth-lane-");
+    const entry = { url: "https://example.com/hook", key: "k" };
+    writeFileSync(path.join(home, ".grokbot-dispatcher", "notify.json"), JSON.stringify({ bots: { CoreBot: entry, GuideBot: entry } }));
+    const watch = async () => JSON.parse((await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env: cliEnv(home), timeout: 30_000 })).stdout);
+    assert.deepEqual(await watch(), { woken: ["CoreBot"], problem: "renew-failed" });
+    assert.deepEqual(await watch(), { woken: [], problem: "renew-failed" });
   });
 });

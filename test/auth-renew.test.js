@@ -223,6 +223,20 @@ describe("renewSharedToken", () => {
     assert.equal(readRenewRecord({ tokenPath }).failures, 1);
   });
 
+  it("a failed issue says when npx ran instead of the T3 app's own CLI, and only then", async () => {
+    writeFileSync(tokenPath, `${oldToken}\n`);
+    const messageWith = (extra) =>
+      renewSharedToken({ reason: "forced" }, deps(fakeT3(), fakeCli([], { fail: "MigrationError: database migration 190\n" }), extra)).then(
+        () => assert.fail("the renewal fails"),
+        (e) => e.message,
+      );
+    const home = path.dirname(tokenPath);
+    assert.match(await messageWith({ env: {}, t3BaseDir: () => path.join(home, "no-t3-here") }), /migration 190 \(run through npx, .*open T3 Code once/);
+    mkdirSync(path.join(home, "bin"));
+    for (const name of ["t3", "t3.cmd"]) writeFileSync(path.join(home, "bin", name), `"${process.execPath}" "cli.mjs" %*\r\n`);
+    assert.doesNotMatch(await messageWith({ env: {}, t3BaseDir: () => home }), /npx/);
+  });
+
   it("expiring: nothing is done while more than the renewal window is left", async () => {
     const fresh = claimsToken({ sid: KEY_SESSION_ID, iat: T0, exp: T0 + 20 * DAY });
     writeFileSync(tokenPath, `${fresh}\n`);

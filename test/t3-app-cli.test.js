@@ -1,10 +1,10 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { T3_CLI_ENV, runT3Cli, t3CliLaunch } from "../lib/backend/t3/cli-launch.js";
+import { tempDir } from "./helpers/temp.js";
 
 const ISSUE = ["auth", "session", "issue", "--base-dir", "/Users/me/.t3", "--json"];
 
@@ -55,10 +55,7 @@ function machine({ platform, files = {}, present = [], env = {} }) {
     execPath: win ? "C:\\Program Files\\nodejs\\node.exe" : "/usr/local/bin/node",
     t3BaseDir: () => (win ? "C:\\Users\\me\\.t3" : "/Users/me/.t3"),
     existsSync: (p) => p in files || present.includes(p),
-    readFileSync: (p) => {
-      if (p in files) return files[p];
-      throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
-    },
+    readText: (p) => files[p] ?? null,
   };
 }
 
@@ -80,7 +77,7 @@ describe("t3CliLaunch with the T3 app's own CLI (macOS, Linux)", () => {
   it("falls back to npx when there is no launcher, or the app it runs is gone", () => {
     for (const files of [{}, { [LAUNCHER]: text }]) {
       const launch = t3CliLaunch(ISSUE, machine({ platform: "darwin", files }));
-      assert.deepEqual(launch, { cmd: "npx", args: ["--yes", "t3@latest", ...ISSUE] });
+      assert.deepEqual(launch, { cmd: "npx", args: ["--yes", "t3@latest", ...ISSUE], npx: true });
     }
   });
 
@@ -140,13 +137,8 @@ describe("t3CliLaunch with the T3 app's own CLI (Windows)", () => {
 });
 
 describe("runT3Cli through a real launcher", { skip: process.platform === "win32" }, () => {
-  let home;
-  beforeEach(() => {
-    home = mkdtempSync(path.join(tmpdir(), "gd app cli-"));
-  });
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
-
   it("passes T3's arguments on as they are and gives back what it prints", async () => {
+    const home = tempDir("gd app cli-");
     const entry = path.join(home, "bin.mjs");
     writeFileSync(entry, "process.stdout.write(JSON.stringify(process.argv.slice(2)));");
     const launcher = path.join(home, "bin", "t3");
