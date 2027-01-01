@@ -1,0 +1,1993 @@
+{
+  "schema": 1,
+  "label": "before",
+  "config": {
+    "suite": {
+      "tasks": "7cc808ae30b1",
+      "rules": "d42461e86e92"
+    },
+    "reps": 3,
+    "tasks": [
+      {
+        "id": "split-remainder",
+        "parts": 1
+      },
+      {
+        "id": "report-last-day",
+        "parts": 1
+      },
+      {
+        "id": "csv-quotes",
+        "parts": 1
+      },
+      {
+        "id": "three-fixes",
+        "parts": 3
+      },
+      {
+        "id": "three-features",
+        "parts": 3
+      }
+    ],
+    "comparisons": [
+      {
+        "provider": "claude",
+        "model": "claude-opus-5-6",
+        "effort": "low"
+      },
+      {
+        "provider": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "medium"
+      }
+    ]
+  },
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cores": 15,
+    "node": "v26.15.1",
+    "t3": "0.1.19-nightly.20261231.7098",
+    "dispatcher": "8f2d97a43e9e",
+    "cli": {
+      "claude": {
+        "plain": [
+          "2.1.358"
+        ],
+        "harness": [
+          "2.1.358"
+        ]
+      },
+      "codex": {
+        "plain": [
+          "0.180.0"
+        ],
+        "harness": [
+          "0.180.0"
+        ]
+      }
+    }
+  },
+  "runs": [
+    {
+      "provider": "claude",
+      "task": "split-remainder",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:31:50.996Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 14228,
+      "agentMs": 14195,
+      "load": 19.4,
+      "usage": {
+        "freshInput": 9734,
+        "cachedInput": 79018,
+        "output": 1265,
+        "modelCalls": 4,
+        "startContext": 20486,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "split-remainder",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:31:50.997Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 21925,
+      "agentMs": 21894,
+      "load": 19.4,
+      "usage": {
+        "freshInput": 7483,
+        "cachedInput": 71132,
+        "output": 577,
+        "modelCalls": 5,
+        "startContext": 14681,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "split-remainder",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:32:05.385Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 17805,
+      "agentMs": 14836,
+      "load": 19.5,
+      "usage": {
+        "freshInput": 33877,
+        "cachedInput": 219593,
+        "output": 1200,
+        "modelCalls": 4,
+        "startContext": 53387,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "split-remainder",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:32:13.188Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 26324,
+      "agentMs": 23729,
+      "load": 17.1,
+      "usage": {
+        "freshInput": 10818,
+        "cachedInput": 94952,
+        "output": 511,
+        "modelCalls": 5,
+        "startContext": 20221,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "report-last-day",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:32:25.399Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 19307,
+      "agentMs": 13300,
+      "load": 20.3,
+      "usage": {
+        "freshInput": 34179,
+        "cachedInput": 154387,
+        "output": 1299,
+        "modelCalls": 3,
+        "startContext": 53298,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "report-last-day",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:32:45.297Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 11574,
+      "agentMs": 11530,
+      "load": 18.8,
+      "usage": {
+        "freshInput": 11331,
+        "cachedInput": 80568,
+        "output": 1038,
+        "modelCalls": 4,
+        "startContext": 20464,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "csv-quotes",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:32:57.110Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 12177,
+      "agentMs": 12146,
+      "load": 15.9,
+      "usage": {
+        "freshInput": 9994,
+        "cachedInput": 79861,
+        "output": 1048,
+        "modelCalls": 4,
+        "startContext": 20577,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "report-last-day",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:32:40.071Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 29973,
+      "agentMs": 26106,
+      "load": 20.1,
+      "usage": {
+        "freshInput": 11292,
+        "cachedInput": 95789,
+        "output": 753,
+        "modelCalls": 5,
+        "startContext": 20207,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "csv-quotes",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:33:09.459Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 16114,
+      "agentMs": 12991,
+      "load": 14.6,
+      "usage": {
+        "freshInput": 33766,
+        "cachedInput": 153225,
+        "output": 1220,
+        "modelCalls": 3,
+        "startContext": 53407,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "report-last-day",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:33:10.415Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 22769,
+      "agentMs": 22740,
+      "load": 14.6,
+      "usage": {
+        "freshInput": 8045,
+        "cachedInput": 71995,
+        "output": 620,
+        "modelCalls": 5,
+        "startContext": 14665,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-fixes",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:33:25.930Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 23486,
+      "agentMs": 21295,
+      "load": 11.7,
+      "usage": {
+        "freshInput": 37075,
+        "cachedInput": 156629,
+        "output": 2296,
+        "modelCalls": 3,
+        "startContext": 53432,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "csv-quotes",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:33:33.419Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 24200,
+      "agentMs": 24173,
+      "load": 11.3,
+      "usage": {
+        "freshInput": 7338,
+        "cachedInput": 70836,
+        "output": 634,
+        "modelCalls": 5,
+        "startContext": 14686,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-fixes",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:33:49.908Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 19421,
+      "agentMs": 19392,
+      "load": 9.2,
+      "usage": {
+        "freshInput": 13032,
+        "cachedInput": 59304,
+        "output": 1992,
+        "modelCalls": 3,
+        "startContext": 20597,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "csv-quotes",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:33:57.893Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 26273,
+      "agentMs": 23461,
+      "load": 8.6,
+      "usage": {
+        "freshInput": 10560,
+        "cachedInput": 94339,
+        "output": 621,
+        "modelCalls": 5,
+        "startContext": 20226,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-features",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:34:09.660Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 28051,
+      "agentMs": 27996,
+      "load": 8.5,
+      "usage": {
+        "freshInput": 14404,
+        "cachedInput": 60841,
+        "output": 3463,
+        "modelCalls": 3,
+        "startContext": 20865,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-fixes",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:34:24.835Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 40000,
+      "agentMs": 35321,
+      "load": 8.3,
+      "usage": {
+        "freshInput": 17513,
+        "cachedInput": 92874,
+        "output": 1225,
+        "modelCalls": 5,
+        "startContext": 20301,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-features",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:34:37.907Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 34547,
+      "agentMs": 32049,
+      "load": 7.8,
+      "usage": {
+        "freshInput": 39233,
+        "cachedInput": 157361,
+        "output": 3796,
+        "modelCalls": 3,
+        "startContext": 53697,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "split-remainder",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:35:12.999Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 18604,
+      "agentMs": 14743,
+      "load": 7.7,
+      "usage": {
+        "freshInput": 33309,
+        "cachedInput": 219579,
+        "output": 1304,
+        "modelCalls": 4,
+        "startContext": 53316,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-fixes",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:35:05.207Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 35300,
+      "agentMs": 35271,
+      "load": 7.3,
+      "usage": {
+        "freshInput": 10449,
+        "cachedInput": 76587,
+        "output": 1190,
+        "modelCalls": 5,
+        "startContext": 14759,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "split-remainder",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:35:32.164Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 15840,
+      "agentMs": 15796,
+      "load": 8.1,
+      "usage": {
+        "freshInput": 9633,
+        "cachedInput": 78784,
+        "output": 1221,
+        "modelCalls": 4,
+        "startContext": 20486,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "report-last-day",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:35:48.351Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 13488,
+      "agentMs": 13438,
+      "load": 8.4,
+      "usage": {
+        "freshInput": 11113,
+        "cachedInput": 80250,
+        "output": 1131,
+        "modelCalls": 4,
+        "startContext": 20531,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "report-last-day",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:36:02.001Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 16298,
+      "agentMs": 13790,
+      "load": 7.1,
+      "usage": {
+        "freshInput": 34604,
+        "cachedInput": 154955,
+        "output": 1323,
+        "modelCalls": 3,
+        "startContext": 53366,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-features",
+      "side": "plain",
+      "rep": 1,
+      "at": "2027-01-01T05:35:40.740Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 44634,
+      "agentMs": 44605,
+      "load": 7.7,
+      "usage": {
+        "freshInput": 9198,
+        "cachedInput": 56271,
+        "output": 1604,
+        "modelCalls": 4,
+        "startContext": 14895,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "csv-quotes",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:36:18.899Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 18270,
+      "agentMs": 15216,
+      "load": 7.9,
+      "usage": {
+        "freshInput": 35322,
+        "cachedInput": 220249,
+        "output": 1340,
+        "modelCalls": 4,
+        "startContext": 53349,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "csv-quotes",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:36:37.555Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 13455,
+      "agentMs": 13426,
+      "load": 7.8,
+      "usage": {
+        "freshInput": 9311,
+        "cachedInput": 79172,
+        "output": 1134,
+        "modelCalls": 4,
+        "startContext": 20510,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-fixes",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:36:51.255Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 19982,
+      "agentMs": 19949,
+      "load": 12.1,
+      "usage": {
+        "freshInput": 12642,
+        "cachedInput": 60831,
+        "output": 1959,
+        "modelCalls": 3,
+        "startContext": 20664,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-features",
+      "side": "harness",
+      "rep": 1,
+      "at": "2027-01-01T05:36:25.567Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 47375,
+      "agentMs": 44822,
+      "load": 8.4,
+      "usage": {
+        "freshInput": 18653,
+        "cachedInput": 71311,
+        "output": 1758,
+        "modelCalls": 4,
+        "startContext": 20437,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-fixes",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:37:11.432Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 26003,
+      "agentMs": 21682,
+      "load": 11.5,
+      "usage": {
+        "freshInput": 38048,
+        "cachedInput": 226712,
+        "output": 2285,
+        "modelCalls": 4,
+        "startContext": 53496,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "split-remainder",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:37:13.566Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 28950,
+      "agentMs": 25249,
+      "load": 12.4,
+      "usage": {
+        "freshInput": 21992,
+        "cachedInput": 83506,
+        "output": 612,
+        "modelCalls": 5,
+        "startContext": 20221,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "split-remainder",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:37:43.950Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 22224,
+      "agentMs": 22149,
+      "load": 13.5,
+      "usage": {
+        "freshInput": 6856,
+        "cachedInput": 54520,
+        "output": 482,
+        "modelCalls": 4,
+        "startContext": 14681,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-features",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:37:38.625Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 42679,
+      "agentMs": 33232,
+      "load": 14.2,
+      "usage": {
+        "freshInput": 39342,
+        "cachedInput": 157032,
+        "output": 4004,
+        "modelCalls": 3,
+        "startContext": 53634,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "report-last-day",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:38:06.530Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 24718,
+      "agentMs": 24682,
+      "load": 17.9,
+      "usage": {
+        "freshInput": 8423,
+        "cachedInput": 72722,
+        "output": 583,
+        "modelCalls": 5,
+        "startContext": 14665,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-features",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:38:22.255Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 31182,
+      "agentMs": 30969,
+      "load": 19.3,
+      "usage": {
+        "freshInput": 14400,
+        "cachedInput": 60850,
+        "output": 3415,
+        "modelCalls": 3,
+        "startContext": 20798,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "split-remainder",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:38:55.248Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 17280,
+      "agentMs": 17189,
+      "load": 63.9,
+      "usage": {
+        "freshInput": 9994,
+        "cachedInput": 79351,
+        "output": 1211,
+        "modelCalls": 4,
+        "startContext": 20553,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "report-last-day",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:38:32.496Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 76443,
+      "agentMs": 46464,
+      "load": 30,
+      "usage": {
+        "freshInput": 16183,
+        "cachedInput": 90600,
+        "output": 684,
+        "modelCalls": 5,
+        "startContext": 20207,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "split-remainder",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:39:14.515Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 44220,
+      "agentMs": 17738,
+      "load": 77.6,
+      "usage": {
+        "freshInput": 34183,
+        "cachedInput": 153582,
+        "output": 1632,
+        "modelCalls": 3,
+        "startContext": 53390,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "csv-quotes",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:39:49.899Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 32702,
+      "agentMs": 26932,
+      "load": 79.9,
+      "usage": {
+        "freshInput": 15515,
+        "cachedInput": 89419,
+        "output": 603,
+        "modelCalls": 5,
+        "startContext": 20226,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "report-last-day",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:39:59.632Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 23753,
+      "agentMs": 17756,
+      "load": 69.7,
+      "usage": {
+        "freshInput": 36140,
+        "cachedInput": 156276,
+        "output": 1525,
+        "modelCalls": 3,
+        "startContext": 53295,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "report-last-day",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:40:24.526Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 13556,
+      "agentMs": 13469,
+      "load": 53.3,
+      "usage": {
+        "freshInput": 11216,
+        "cachedInput": 80562,
+        "output": 1010,
+        "modelCalls": 4,
+        "startContext": 20464,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "csv-quotes",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:40:24.134Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 26113,
+      "agentMs": 26029,
+      "load": 53.3,
+      "usage": {
+        "freshInput": 7919,
+        "cachedInput": 71908,
+        "output": 595,
+        "modelCalls": 5,
+        "startContext": 14686,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "csv-quotes",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:40:38.579Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 14775,
+      "agentMs": 14655,
+      "load": 45.8,
+      "usage": {
+        "freshInput": 9759,
+        "cachedInput": 79069,
+        "output": 1152,
+        "modelCalls": 4,
+        "startContext": 20577,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "csv-quotes",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:40:53.909Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 18722,
+      "agentMs": 13386,
+      "load": 42.9,
+      "usage": {
+        "freshInput": 33491,
+        "cachedInput": 153616,
+        "output": 1240,
+        "modelCalls": 3,
+        "startContext": 53411,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-fixes",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:40:50.849Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 37962,
+      "agentMs": 37899,
+      "load": 44.6,
+      "usage": {
+        "freshInput": 10102,
+        "cachedInput": 75446,
+        "output": 1232,
+        "modelCalls": 5,
+        "startContext": 14759,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-fixes",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:41:13.384Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 28704,
+      "agentMs": 22896,
+      "load": 36.4,
+      "usage": {
+        "freshInput": 38447,
+        "cachedInput": 156694,
+        "output": 2442,
+        "modelCalls": 3,
+        "startContext": 53432,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-fixes",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:41:43.350Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 19342,
+      "agentMs": 19147,
+      "load": 28.6,
+      "usage": {
+        "freshInput": 13693,
+        "cachedInput": 60837,
+        "output": 2034,
+        "modelCalls": 3,
+        "startContext": 20597,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-fixes",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:41:29.467Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 45267,
+      "agentMs": 39729,
+      "load": 33.1,
+      "usage": {
+        "freshInput": 12384,
+        "cachedInput": 97593,
+        "output": 1280,
+        "modelCalls": 5,
+        "startContext": 20301,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-features",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:42:02.988Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 26594,
+      "agentMs": 26518,
+      "load": 26.1,
+      "usage": {
+        "freshInput": 14120,
+        "cachedInput": 60970,
+        "output": 3420,
+        "modelCalls": 3,
+        "startContext": 20865,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-features",
+      "side": "harness",
+      "rep": 2,
+      "at": "2027-01-01T05:42:15.547Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 46823,
+      "agentMs": 43016,
+      "load": 24.6,
+      "usage": {
+        "freshInput": 24901,
+        "cachedInput": 65094,
+        "output": 1690,
+        "modelCalls": 4,
+        "startContext": 20437,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "claude",
+      "task": "three-features",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:42:29.861Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 36163,
+      "agentMs": 32325,
+      "load": 22.8,
+      "usage": {
+        "freshInput": 39773,
+        "cachedInput": 157177,
+        "output": 4020,
+        "modelCalls": 3,
+        "startContext": 53702,
+        "subagents": 0,
+        "models": [
+          "claude-opus-5-6"
+        ],
+        "efforts": [
+          "low"
+        ],
+        "cli": [
+          "2.1.358"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-features",
+      "side": "plain",
+      "rep": 2,
+      "at": "2027-01-01T05:43:02.742Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 43281,
+      "agentMs": 43241,
+      "load": 16.8,
+      "usage": {
+        "freshInput": 10404,
+        "cachedInput": 57631,
+        "output": 1678,
+        "modelCalls": 4,
+        "startContext": 14895,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "split-remainder",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:43:46.201Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 22841,
+      "agentMs": 22817,
+      "load": 13.5,
+      "usage": {
+        "freshInput": 7838,
+        "cachedInput": 87071,
+        "output": 527,
+        "modelCalls": 6,
+        "startContext": 14681,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "split-remainder",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:44:09.306Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 24263,
+      "agentMs": 20919,
+      "load": 10.3,
+      "usage": {
+        "freshInput": 10572,
+        "cachedInput": 94800,
+        "output": 501,
+        "modelCalls": 5,
+        "startContext": 20221,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "report-last-day",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:44:34.384Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 29015,
+      "agentMs": 24732,
+      "load": 10.7,
+      "usage": {
+        "freshInput": 10972,
+        "cachedInput": 95420,
+        "output": 645,
+        "modelCalls": 5,
+        "startContext": 20207,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "report-last-day",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:45:05.143Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 23745,
+      "agentMs": 23674,
+      "load": 12.8,
+      "usage": {
+        "freshInput": 8062,
+        "cachedInput": 72094,
+        "output": 561,
+        "modelCalls": 5,
+        "startContext": 14665,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "csv-quotes",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:45:29.042Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 19235,
+      "agentMs": 19212,
+      "load": 14.2,
+      "usage": {
+        "freshInput": 2722,
+        "cachedInput": 59097,
+        "output": 533,
+        "modelCalls": 4,
+        "startContext": 14686,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "csv-quotes",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:45:48.470Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 25514,
+      "agentMs": 20445,
+      "load": 11,
+      "usage": {
+        "freshInput": 21529,
+        "cachedInput": 61753,
+        "output": 564,
+        "modelCalls": 4,
+        "startContext": 20226,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-fixes",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:46:14.816Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 42369,
+      "agentMs": 37829,
+      "load": 11.8,
+      "usage": {
+        "freshInput": 4374,
+        "cachedInput": 107632,
+        "output": 1272,
+        "modelCalls": 5,
+        "startContext": 20301,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-fixes",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:46:58.197Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 35474,
+      "agentMs": 35175,
+      "load": 19.7,
+      "usage": {
+        "freshInput": 10711,
+        "cachedInput": 76484,
+        "output": 1178,
+        "modelCalls": 5,
+        "startContext": 14759,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-features",
+      "side": "plain",
+      "rep": 3,
+      "at": "2027-01-01T05:47:34.057Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 47363,
+      "agentMs": 47309,
+      "load": 23,
+      "usage": {
+        "freshInput": 9637,
+        "cachedInput": 56376,
+        "output": 1752,
+        "modelCalls": 4,
+        "startContext": 14895,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    },
+    {
+      "provider": "codex",
+      "task": "three-features",
+      "side": "harness",
+      "rep": 3,
+      "at": "2027-01-01T05:48:21.769Z",
+      "passed": true,
+      "failedChecks": [],
+      "ownTests": true,
+      "wroteTests": true,
+      "error": null,
+      "wallMs": 52287,
+      "agentMs": 47899,
+      "load": 22.3,
+      "usage": {
+        "freshInput": 19146,
+        "cachedInput": 71407,
+        "output": 1832,
+        "modelCalls": 4,
+        "startContext": 20437,
+        "subagents": 0,
+        "models": [
+          "gpt-6.3-astra"
+        ],
+        "efforts": [
+          "medium"
+        ],
+        "cli": [
+          "0.180.0"
+        ]
+      }
+    }
+  ]
+}
