@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runGate } from "../lib/repo/gate.js";
+import { watchLeftovers } from "../lib/repo/leftovers.js";
+import { runProcess } from "../lib/repo/run.js";
 import { testCounts } from "../lib/repo/test-counts.js";
-import { commandsFor } from "../lib/repo/verify.js";
+import { commandsFor, policyOnOrigin, runChecks, verify as verifyHere } from "../lib/repo/verify.js";
 import { fullRunsHere, parsePolicy, targetedChecks } from "../lib/repo/verify-policy.js";
 import { readComputeQueue, updateComputeQueue } from "../lib/state/compute-store.js";
 import { runCli } from "./cli-env.js";
@@ -200,6 +202,43 @@ describe("verify --full", () => {
   });
 });
 
+describe("verify, in this process", () => {
+  const filesIn = (r) => ({ computeFile: path.join(r.root, "queue.json"), verifyFile: path.join(r.root, "passes.json"), logsDir: path.join(r.root, "logs") });
+
+  it("passes when its checks did, whatever happens to the old output", async () => {
+    const r = withPolicy((x) => ({ checks: { suite: { run: noting(x, "suite") } }, full: { checks: ["suite"], when: "final" }, outputs: [{ path: "*.txt", keep: 1 }] }));
+    const run = async (file, args, opts) => (args.includes("ls-files") && args.includes("--literal-pathspecs") ? { code: 128, stdout: "", stderr: "fatal: no" } : runProcess(file, args, opts));
+    const out = await verifyHere({ repoPath: r.wt, full: true }, { settings: { enabled: false } }, { ...filesIn(r), run });
+    assert.equal(out.ok, true);
+    assert.match(out.warnings[0], /^Old output was not removed: .*ls-files/);
+  });
+
+  it("waits for its turns no longer than it may for all of them together", async () => {
+    const r = makeRepos();
+    const MIN = 60_000;
+    let now = Date.now();
+    let freeAt = now + 40 * MIN;
+    const deps = {
+      ...filesIn(r),
+      env: {},
+      now: () => now,
+      pollMs: MIN,
+      sleep: async (ms) => void (now += ms),
+      // An editor outside the queue is open for 40 minutes before each check.
+      readMachine: async () => ({ atMs: now, cpuPercent: 5, ramTotalGb: 64, ramFreeGb: 50, ownerIdleMs: 3_600_000, outside: now < freeAt ? { "unity-editor": 1 } : {} }),
+    };
+    const check = (name) => ({ check: { name, run: noting(r, name), kind: "unity", needs: { diskGb: 0 }, rewrites: [] }, files: [] });
+    const state = { root: r.wt, commit: r.head, tree: r.head, branch: "feature", clean: false };
+    const waited = [];
+    const onStart = (name) => {
+      waited.push(name);
+      freeAt = now + 40 * MIN;
+    };
+    await assert.rejects(runChecks([check("one"), check("two")], state, { maxWaitMs: 60 * MIN, onStart }, deps), { code: "compute-wait-timeout" });
+    assert.deepEqual(waited, ["one"]);
+  });
+});
+
 describe("the gate by a repository's policy", () => {
   const gate = async (r, head = r.head, deps = {}) => {
     const { run } = fakeGh(prFields(head));
@@ -254,6 +293,42 @@ describe("the gate by a repository's policy", () => {
     const g = await gate(r, r.head, { run: editing });
     assert.match(testsOf(g).detail, /, but the checkout changed while they ran: it is at [0-9a-f]{12} now/);
     assert.equal(testsOf(g).status, "fail");
+  });
+
+  it("doesn't count what was started in the checkout while the tests waited as left behind by them", async () => {
+    const r = makeRepos();
+    const queue = busyQueue(path.join(r.root, "queue.json"));
+    let running = [];
+    const onWait = () => {
+      running = [{ pid: 4242, cmd: "node dev-server.js", orphan: true }];
+      queue.free();
+    };
+    const g = await gate(r, r.head, { computeSettings: { watchMachine: false }, onWait, scan: async () => running });
+    assert.equal(g.checks.find((c) => c.name === "leftovers").status, "pass", JSON.stringify(g.checks));
+  });
+
+  it("names what each of several checks left behind, and nothing started between them", async () => {
+    const proc = (pid) => ({ pid, cmd: `node ${pid}.js`, orphan: true });
+    let running = [];
+    const watch = watchLeftovers("/repo", { scan: async () => running, settle: async () => {} });
+    assert.equal((await watch.report()).status, "skip");
+    await watch.beforeRun();
+    running = [proc(1), proc(2)];
+    await watch.afterRun();
+    running = [proc(1), proc(3)];
+    await watch.beforeRun();
+    running = [proc(1), proc(3), proc(4)];
+    assert.deepEqual(await watch.report(), { status: "fail", detail: "still running: 1 node 1.js; 4 node 4.js" });
+  });
+
+  it("fails when the base branch's policy can't be read, instead of going without one", async () => {
+    const r = withPolicy((x) => ({ checks: { suite: { run: noting(x, "suite") } }, full: { checks: ["suite"], when: "final" } }), { where: "main" });
+    const { run } = fakeGh(prFields(r.head));
+    for (const broken of ["ls-tree", "show"]) {
+      const g = await gate(r, r.head, { run: async (file, args, opts) => (args[0] === broken ? { code: 128, stdout: "", stderr: "fatal: no" } : run(file, args, opts)) });
+      assert.deepEqual([testsOf(g).status, g.passed], ["fail", false], broken);
+    }
+    assert.equal(await policyOnOrigin("main", makeRepos().wt), null);
   });
 
   it("doesn't let a pull request loosen the policy it is judged by", async () => {

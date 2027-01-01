@@ -10,6 +10,8 @@ import { buildJob } from "../lib/compute/job.js";
 import { queueConfig } from "../lib/compute/kinds.js";
 import { withTurn } from "../lib/compute/queue.js";
 import { runQueued } from "../lib/compute/run.js";
+import { cleanCheckout } from "../lib/repo/clean-outputs.js";
+import { runProcess } from "../lib/repo/run.js";
 import { readComputeQueue, updateComputeQueue } from "../lib/state/compute-store.js";
 import { BIN, cliEnv, runCli } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
@@ -138,14 +140,14 @@ describe("compute run", () => {
     assert.deepEqual(notes(log), ["start killed", "start next", "end next"]);
   });
 
-  it("stops what a killed job's command started too, not only the command", async () => {
-    const home = queueHome();
+  for (const enabled of [true, false]) it(`stops what a killed job's command started too, not only the command${enabled ? "" : ", with the queue turned off"}`, async () => {
+    const home = queueHome({ enabled });
     const log = path.join(home, "log");
     const started = path.join(home, "pid");
     // A build script: the program it starts is the one that matters.
     const script = `const c=require('child_process').spawn(process.execPath,${JSON.stringify(noted(log, "editor", 20_000).slice(1))});require('fs').writeFileSync(${JSON.stringify(started)},String(c.pid));setTimeout(()=>{},20_000)`;
     const child = spawn(process.execPath, [BIN, "compute", "run", "--kind", "unity", "--disk", "0", "--", process.execPath, "-e", script], { env: cliEnv(home), stdio: "ignore" });
-    await until("the editor runs", () => notes(log).length === 1 && Object.values(queueOf(home).jobs)[0]?.childPids);
+    await until("the editor runs", () => notes(log).length === 1 && existsSync(started) && (!enabled || Object.values(queueOf(home).jobs)[0]?.childPids));
     child.kill("SIGTERM");
     await exited(child);
     await until("the editor is gone", () => !alive(Number(readFileSync(started, "utf8"))));
@@ -304,6 +306,25 @@ describe("compute clean", () => {
     const out = await runCli(["compute", "clean", "--repo-path", r.wt], { home: r.home });
     assert.deepEqual(out.json.kept.map((x) => x.path), ["Builds/tracked"]);
     assert.deepEqual(["new", "old", "older", "tracked"].filter((n) => existsSync(path.join(r.wt, "Builds", n))), ["new", "tracked"]);
+  });
+
+  it("keeps the newest output, whatever else is newer in the folder", async () => {
+    const r = builtWorktree([{ path: "Builds/*", keep: 1 }]);
+    writeFileSync(path.join(r.wt, "Builds/tracked/keep.txt"), "touched after the build");
+    writeFileSync(path.join(r.wt, "Builds/.DS_Store"), "x");
+    const out = await runCli(["compute", "clean", "--repo-path", r.wt], { home: r.home });
+    assert.deepEqual([out.json.removed.map((x) => x.path).sort(), out.json.kept.map((x) => x.path)], [["Builds/old", "Builds/older"], ["Builds/tracked"]]);
+  });
+
+  it("asks git about many files in several calls, each short enough for a command line", async () => {
+    const r = builtWorktree([]);
+    mkdirSync(path.join(r.wt, "Logs"));
+    for (let i = 0; i < 150; i++) writeFileSync(path.join(r.wt, "Logs", `${String(i).padStart(3, "0")}-${"x".repeat(100)}.log`), "x");
+    const lengths = [];
+    const run = (file, args, opts) => (lengths.push(args.join(" ").length), runProcess(file, args, opts));
+    const { removed } = await cleanCheckout(r.wt, [{ path: "Logs/*.log", keep: 1 }], {}, { run, computeFile: computeFile(r.home) });
+    assert.equal(removed.length, 149);
+    assert.ok(lengths.length > 2 && Math.max(...lengths) < 9_000, String(lengths));
   });
 
   it("goes by when anything in a folder last changed, not by the folder's own time", async () => {

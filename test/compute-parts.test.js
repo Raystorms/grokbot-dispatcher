@@ -10,14 +10,15 @@ import { assertDiskSpace, buildJob, checkoutOf } from "../lib/compute/job.js";
 import { countWatched, parseHidIdle, parseMacGpu, parsePs, parseWindowsPresence, readMachine, takeReading } from "../lib/compute/machine.js";
 import { prune } from "../lib/compute/queue.js";
 import { globRegExp } from "../lib/glob.js";
+import { readComputeQueue, updateComputeQueue } from "../lib/state/compute-store.js";
 import { tempDir } from "./helpers/temp.js";
 import { makeRepos } from "./repo-helpers.js";
 
 describe("compute: which kind a command is", () => {
   const cases = {
-    tests: [["npm", "test"], ["npm", "run", "test:unit"], ["npm", "--prefix", "web", "test"], ["npx", "--yes", "vitest", "run"], ["uv", "run", "pytest", "-q"], ["python3", "-m", "pytest"], ["cargo", "test"], ["node", "--test"], ["sh", "-c", "npm ci && npm test"]],
+    tests: [["npm", "test"], ["npm", "run", "test:unit"], ["npm", "--prefix", "web", "test"], ["npx", "--yes", "vitest", "run"], ["uv", "run", "pytest", "-q"], ["python3", "-m", "pytest"], ["cargo", "test"], ["node", "--test"], ["sh", "-c", "npm ci && npm test"], ["uv", "run", "-m", "pytest"], ["uv", "run", "--with", "pytest-xdist", "pytest"], ["npm", "-w", "web", "test"]],
     install: [["npm", "ci"], ["pnpm", "i"], ["yarn"], ["uv", "sync"], ["git", "lfs", "pull"], ["npx", "playwright", "install"]],
-    build: [["cargo", "build", "--release"], ["cmd", "/c", "npm run build"], ["CC=clang", "make"], ["xcodebuild", "-scheme", "App"]],
+    build: [["cargo", "build", "--release"], ["cmd", "/c", "npm run build"], ["CC=clang", "make"], ["pnpm", "-w", "build"], ["nice", "-n", "10", "cargo", "build"], ["sudo", "-u", "builder", "nohup", "make"], ["xcodebuild", "-scheme", "App"]],
     docker: [["docker", "compose", "up"], ["docker", "build", "."]],
     unity: [["C:\\Program Files\\Unity\\Editor\\Unity.exe", "-batchmode", "-projectPath", "game", "-runTests"], ["powershell", "-Command", "& 'C:\\u\\Unity.exe' -batchmode -projectPath game"], ["./tools/editor", "-batchmode", "-projectPath", "game"]],
     "unity-build": [["/Applications/Unity/Unity.app/Contents/MacOS/Unity", "-batchmode", "-projectPath", "game", "-buildWindows64Player", "out"]],
@@ -135,6 +136,27 @@ describe("compute: a command on Windows", () => {
 
   it("starts any command as it is elsewhere", () => {
     assert.deepEqual(startOf(["npm", "a & b"], { platform: "linux" }), { file: "npm", args: ["a & b"] });
+  });
+});
+
+describe("compute: the queue's file", () => {
+  it("is never taken for empty because it couldn't be read just then", () => {
+    const computeFile = path.join(tempDir("gd-queue-"), "compute-queue.json");
+    const job = { state: "running", joinedAtMs: 1, estimateMs: 1, locks: [] };
+    updateComputeQueue((q) => void (q.jobs.a = job), { computeFile });
+    const waits = [];
+    const busy = (times) => ({
+      computeFile,
+      sleepSync: (ms) => waits.push(ms),
+      readJson: (file) => {
+        if (times-- > 0) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return JSON.parse(readFileSync(file, "utf8"));
+      },
+    });
+    updateComputeQueue((q) => void (q.jobs.b = job), busy(3));
+    assert.deepEqual([Object.keys(readComputeQueue({ computeFile }).jobs), waits.length], [["a", "b"], 3]);
+    assert.throws(() => updateComputeQueue((q) => void (q.jobs.c = job), busy(1000)), { code: "EBUSY" });
+    assert.deepEqual(Object.keys(readComputeQueue({ computeFile }).jobs), ["a", "b"]);
   });
 });
 
