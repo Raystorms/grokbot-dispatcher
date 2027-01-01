@@ -70,12 +70,12 @@ function harnessText(runs) {
     `Routed fixture rules in ${routed.length}/${live.length} harness runs. Median injected rule text was ${count(mid((r) => r.context.ruleBytes))} of ${live[0].context.allRuleBytes} UTF-8 bytes. Total hook context per root session, including framing and fleet notes, was ${count(mid((r) => r.context.contextBytes))} bytes at the median (– when unavailable).`,
     `Median time before the turn was ${seconds(mid((r) => r.beforeMs))} and after it was ${seconds(mid((r) => r.afterMs))}.`,
   ];
-  const batches = runs.filter((r) => !r.error && r.batch);
-  if (batches.length) {
-    const on = (side) => batches.filter((r) => r.side === side).map((r) => r.batch);
+  const attempts = runs.filter((r) => r.side === "harness" && r.batch);
+  if (attempts.length) {
+    const on = (side) => runs.filter((r) => !r.error && r.batch && r.side === side).map((r) => r.batch);
     const queued = on("harness");
     const longest = queued.map((b) => Math.max(...b.jobs.map((j) => j.waitedMs ?? 0)));
-    lines.push(`Report batches (measured separately from wall time) contended in ${queued.filter((b) => b.contended).length}/${queued.length} harness runs. Median batch time was ${seconds(median(on("plain").map((b) => b.ms)))} plain and ${seconds(median(queued.map((b) => b.ms)))} queued. Median longest queue wait was ${seconds(median(longest))}.`);
+    lines.push(`Report batches (measured separately from wall time) contended in ${attempts.filter((r) => r.batch.contended).length}/${attempts.length} harness runs. Median batch time was ${seconds(median(on("plain").map((b) => b.ms)))} plain and ${seconds(median(queued.map((b) => b.ms)))} queued. Median longest queue wait was ${seconds(median(longest))}.`);
   }
   return "\n\n" + lines.join(" ");
 }

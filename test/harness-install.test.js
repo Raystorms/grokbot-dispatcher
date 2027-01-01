@@ -9,6 +9,7 @@ import { parseArgv } from "../lib/cli/parse-args.js";
 import { hooksFor, runIn } from "../lib/harness/install/hooks.js";
 import { installState, withHooks } from "../lib/harness/install/merge.js";
 import { hooksReady } from "../lib/harness/install/ready.js";
+import { codexTrust } from "../lib/harness/install/codex-trust.js";
 import { stableNode } from "../lib/harness/install/index.js";
 import { findGrant } from "../lib/state/harness-grants.js";
 import { withHome } from "./cli-env.js";
@@ -42,6 +43,22 @@ function device(files = {}) {
 const byCli = (out) => Object.fromEntries(out.homes.map((h) => [h.cli, h]));
 
 describe("harness install", () => {
+  it("checks trust through a Windows CLI shim in a path with spaces", { skip: process.platform !== "win32" }, async () => {
+    const d = device({
+      "CLI tools/codex.cmd": '@echo off\r\nif not "%~1"=="app-server" exit /b 1\r\n"%NODE_BIN%" "%~dp0server.cjs"\r\n',
+      "CLI tools/server.cjs": `
+        require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+          const { id, method } = JSON.parse(line);
+          if (!id) return;
+          const hooks = [{ source: "user", command: "harness-hook.mjs", trustStatus: "trusted", enabled: true }];
+          const result = method === "hooks/list" ? { data: [{ hooks }] } : {};
+          process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+        });`,
+    });
+    const bin = path.join(d.home, "CLI tools", "codex.cmd");
+    assert.equal(await codexTrust(path.join(d.home, ".codex"), { bin, env: { ...process.env, NODE_BIN: process.execPath } }), "trusted");
+  });
+
   it("adds the hooks next to the user's own, in both CLIs, and a second run changes nothing", async () => {
     const d = device({
       ".claude/settings.json": { model: "opus", env: { A: "1" }, hooks: { PreToolUse: [OWN_CLAUDE], Notification: [OWN_STOP] } },

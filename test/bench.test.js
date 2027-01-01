@@ -84,6 +84,20 @@ describe("bench tasks", () => {
     assert.equal(result.error, "report-worker-timeout");
     assert.equal(result.passed, false);
   });
+
+  it("retries an interrupted report worker but keeps a failed assertion", async () => {
+    const task = TASKS.find((task) => task.batch);
+    for (const code of [null, 1]) {
+      const deps = { run: async () => ({ code, timedOut: false }) };
+      const batch = await runBatch(task, "plain", TMP, { settings: {}, deps });
+      assert.equal(batch.passed, false);
+      assert.equal(batch.error, code === null ? "report-worker-interrupted" : null);
+      const config = { tasks: [task], reps: 1 };
+      const step = planOf(config, "codex").find((s) => s.side === "plain");
+      const pending = remaining(config, "codex", [{ ...step, batch, error: batch.error }]);
+      assert.equal(pending.some((s) => s.side === "plain"), code === null);
+    }
+  });
 });
 
 describe("bench workspace", () => {
@@ -274,6 +288,9 @@ describe("bench report", () => {
     assert.match(report, /1\/2 harness runs.*42 of 910.*70 bytes.*2\.3 s.*0\.7 s.*1\/1 harness runs.*1\.2 s/);
     assert.match(report, /excluded \(no-routed-rules\)/);
     assert.doesNotMatch(report, /AGENTS\.md/);
+    const unqueued = { ...good, rep: 2, passed: false, error: "queue-not-observed", batch: { contended: false, ms: 9999, jobs: [{ waitedMs: 0 }] } };
+    const both = renderReport({ schema: 2, label: "x", config, environment, runs: [good, unqueued] });
+    assert.match(both, /contended in 1\/2 harness runs.*3\.0 s queued.*1\.2 s/);
   });
 
   it("keeps every committed summary in step with its JSON", () => {

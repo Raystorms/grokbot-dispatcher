@@ -19,8 +19,8 @@ export async function runBatch({ id, batch }, side, cwd, { settings = computeSet
     let blocked = false;
     const work = async ({ env = {}, started } = {}) => {
       const from = Date.now() - start;
-      const result = await run(argv[0], argv.slice(1), { cwd, env: { ...cleanEnv(), ...env, BENCH_REPO: cwd }, started, timeoutMs });
-      const error = result.timedOut ? "report-worker-timeout" : null;
+      const result = await (deps.run ?? run)(argv[0], argv.slice(1), { cwd, env: { ...cleanEnv(), ...env, BENCH_REPO: cwd }, started, timeoutMs });
+      const error = result.timedOut ? "report-worker-timeout" : result.code === null ? "report-worker-interrupted" : null;
       return { ok: result.code === 0 && !error, error, from, to: Date.now() - start };
     };
     if (!queued) return { ...await work(), waitedMs: 0 };
