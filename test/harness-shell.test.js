@@ -45,6 +45,14 @@ describe("reading a posix shell line", () => {
     assert.deepEqual(run("GIT_TRACE=1 git fetch")[0].env, { GIT_TRACE: "1" });
   });
 
+  it("reads the command that waits for its turn in the compute queue", () => {
+    const bin = 'node "/opt/grokbot-dispatcher/bin/grokbot-dispatcher.mjs"';
+    assert.deepEqual(lines("grokbot-dispatcher compute run -- npm test"), ["npm test"]);
+    assert.deepEqual(lines(`${bin} compute run --kind unity --ignore-owner --output Builds/Player Unity -projectPath game`), ["unity -projectPath game"]);
+    assert.deepEqual(lines(`${bin} compute run -- sh -c "cd x && git stash"`), ["git stash"]);
+    assert.deepEqual(lines("grokbot-dispatcher compute status"), ["grokbot-dispatcher compute status"]);
+  });
+
   it("names the program without its folder or .exe", () => {
     assert.equal(run("/usr/bin/git status")[0].program, "git");
     assert.equal(run('"C:/Program Files/Git/cmd/git.exe" status')[0].program, "git");

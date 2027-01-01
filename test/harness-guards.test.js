@@ -126,7 +126,7 @@ describe("fleet guards", () => {
   it("the shipped Unity guard: the editor window, not a batch run", async () => {
     const where = makeApp({ files: { "game/ProjectSettings/ProjectVersion.txt": "6000" } });
     const unity = "/Applications/Unity/Hub/Editor/6000/Unity.app/Contents/MacOS/Unity";
-    await check(session(where), "unity-focus", { stopped: [`${unity} -projectPath game`], passed: [`${unity} -batchmode -quit -projectPath game`] });
+    await check(session(where), "unity-focus", { stopped: [`${unity} -projectPath game`, `grokbot-dispatcher compute run --kind unity -- ${unity} -projectPath game`], passed: [`${unity} -batchmode -quit -projectPath game`] });
   });
 });
 

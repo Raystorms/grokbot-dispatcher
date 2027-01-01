@@ -11,7 +11,7 @@
       "repoHas": [
         "*/ProjectSettings/ProjectVersion.txt"
       ],
-      "text": "Unity runs in the background only (-batchmode, closed when done) and one editor at a time on a machine: if one is open, wait for it or say so. Builds go to one output folder that is reused, after a look at the free disk space."
+      "text": "Unity runs in the background only (-batchmode, closed when done), one editor at a time on a machine: put `grokbot-dispatcher compute run --` in front of the command, which waits for its turn. Builds go to one output folder that is reused (`--output <dir>`, which also checks the free disk space)."
     },
     {
       "id": "unity-churn",

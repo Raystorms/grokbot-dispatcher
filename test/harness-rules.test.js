@@ -159,7 +159,9 @@ describe("whose rules apply", () => {
 
   it("the fleet's own file turns off what ships with the tool", async () => {
     const where = makeApp({ files: { "game/ProjectSettings/ProjectVersion.txt": "6000" } });
-    assert.match((await session(where).command("Unity -batchmode -quit")).text, /one editor at a time/);
+    const { text } = await session(where).command("Unity -batchmode -quit");
+    assert.match(text, /one editor at a time/);
+    assert.match(text, /`node ".*bin.grokbot-dispatcher\.mjs" compute run --`/, "with a command that runs as it is");
     const off = makeApp({ files: { "game/ProjectSettings/ProjectVersion.txt": "6000" }, fleet: { off: ["unity-background"] } });
     assert.equal((await session(off).command("Unity -batchmode -quit")).raw, null);
   });

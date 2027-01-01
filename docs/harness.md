@@ -61,7 +61,7 @@ One **trigger** is enough:
 |-------|--------------|
 | `start: true` | a session starts (rules only). It is in every thread, so keep these few |
 | `prompt` | a prompt matches one of these regular expressions, in any case (rules only) |
-| `command` | a command starts with these words: `"gh pr create"` also matches `cd web && gh -R a/b pr create --fill`. `*` stands for any run of characters in a word |
+| `command` | a command starts with these words: `"gh pr create"` also matches `cd web && gh -R a/b pr create --fill`, and `"npm test"` one behind `compute run --`. `*` stands for any run of characters in a word |
 | `edit` | a file matching one of these globs is written, by an edit tool, a patch or a redirect. `*.png` matches in any folder |
 | `commit` | a `git commit` would take a file matching one of these globs |
 
@@ -74,7 +74,7 @@ Every **condition** given must hold too:
 | `repoHas` | the repository has one of these paths; `*/` in front looks in each top folder too |
 | `platform` | the device is `windows`, `mac` or `linux` |
 
-A rule has `text` and may have `before: true`. A guard has `reason`, and may have `instead` and `allow`: `self` (the default: the thread may let it through with a reason) or `owner` (only when the user or the lead asked for exactly this).
+A rule has `text` and may have `before: true`. A `` `grokbot-dispatcher …` `` in it reaches the thread as the full command of this install, so it runs without being on `PATH`. A guard has `reason`, and may have `instead` and `allow`: `self` (the default: the thread may let it through with a reason) or `owner` (only when the user or the lead asked for exactly this).
 
 `"merge": "lead"` says threads of this repository never merge a pull request; the lead does. Without it a thread may merge its own when that was meant, unless its own brief says otherwise.
 
@@ -88,7 +88,7 @@ What holds in every repository on one computer goes in `~/.grokbot-dispatcher/ha
 { "rules": [{ "id": "big-drive", "command": ["curl", "wget"], "text": "Downloads go in D:\\Downloads, never on C:." }], "off": ["shared-stash"] }
 ```
 
-A repository's file can't switch the fleet's guards off. [`config/harness-rules.json`](../config/harness-rules.json) holds the generic rules that ship with the tool (Unity runs in the background, its churn is undone by path).
+A repository's file can't switch the fleet's guards off. [`config/harness-rules.json`](../config/harness-rules.json) holds the generic rules that ship with the tool (Unity runs in the background and through the [compute queue](reference.md#the-compute-queue-compute), its churn is undone by path).
 
 ## The fleet's guards
 
@@ -132,14 +132,14 @@ Measured with `node scripts/harness-compare.mjs --time`, which replays the calls
 
 | Thread | Before | After | |
 |--------|-------:|------:|--:|
-| A review that changes nothing | 3,001 characters | 113 | 96% less |
-| A web change: edit, test, commit, pull request | 3,001 | 816 | 73% less |
-| The same, compacted once | 3,001 | 1,077 | 64% less |
-| A scene change with a Unity test run | 3,001 | 1,533 | 49% less |
+| A review that changes nothing | 3,071 characters | 113 | 96% less |
+| A web change: edit, test, commit, pull request | 3,071 | 816 | 73% less |
+| The same, compacted once | 3,071 | 1,077 | 65% less |
+| A scene change with a Unity test run | 3,071 | 1,672 | 46% less |
 
 A subagent's brief carries the list again, so each one saves as much once more. Run it on your own file with `--rules <file>`.
 
-**Time.** A hook is one short Node process. On an M-series Mac it took 51 to 53 ms for a command or an edit, of which 33 ms is Node starting; 78 ms when a guard asks git whether there is work to lose, and 137 ms for a commit. Reads, searches and every other tool start none.
+**Time.** A hook is one short Node process. On an M-series Mac it took 46 to 49 ms for a command or an edit, of which 35 ms is Node starting; 54 ms when a guard asks git whether there is work to lose, and 76 ms for a commit. Reads, searches and every other tool start none.
 
 ## When something is wrong
 
