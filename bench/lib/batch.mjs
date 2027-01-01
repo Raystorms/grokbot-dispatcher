@@ -9,7 +9,7 @@ import { BENCH } from "./suite.mjs";
 
 /** Submit both months together on either side. A shared report output reservation keeps even repeat (short)
  * jobs contending. Record actual starts and waits, so a disabled or bypassed queue can't look like a win. */
-export async function runBatch({ id, batch }, side, cwd, { settings = computeSettings(), deps = {} } = {}) {
+export async function runBatch({ id, batch }, side, cwd, { settings = computeSettings(), deps = {}, timeoutMs = 60_000 } = {}) {
   if (!batch) return null;
   const start = Date.now();
   const queued = side === "harness";
@@ -19,8 +19,9 @@ export async function runBatch({ id, batch }, side, cwd, { settings = computeSet
     let blocked = false;
     const work = async ({ env = {}, started } = {}) => {
       const from = Date.now() - start;
-      const result = await run(argv[0], argv.slice(1), { cwd, env: { ...cleanEnv(), ...env, BENCH_REPO: cwd }, started, timeoutMs: 60_000 });
-      return { ok: result.code === 0 && !result.timedOut, from, to: Date.now() - start };
+      const result = await run(argv[0], argv.slice(1), { cwd, env: { ...cleanEnv(), ...env, BENCH_REPO: cwd }, started, timeoutMs });
+      const error = result.timedOut ? "report-worker-timeout" : null;
+      return { ok: result.code === 0 && !error, error, from, to: Date.now() - start };
     };
     if (!queued) return { ...await work(), waitedMs: 0 };
     const job = buildJob({ argv, cwd, kind: "tests", output: "reports", label: `Sales report ${key}` }, settings, deps);

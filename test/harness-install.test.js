@@ -254,7 +254,7 @@ describe("where the hooks go", () => {
       ...t3({ claudeAgent: { driver: "claudeAgent" }, claudeTwo: { driver: "claudeAgent", config: { homePath: "~/.claude-two" } }, codexA: { driver: "codex" }, other: { driver: "antigravity" } }),
       ".claude-two/keep": "",
     });
-    const ready = (target) => withHome(d.home, () => hooksReady(target, { env: {}, userHome: d.home }));
+    const ready = (target) => withHome(d.home, () => hooksReady(target, { env: {}, userHome: d.home, checkTrust: async () => "trusted" }));
     assert.equal(await ready({ providerInstanceId: "claudeAgent" }), false, "not installed yet");
     await d.harness(["install", "--home", path.join(d.home, ".claude")]);
     await d.harness(["install", "--home", path.join(d.home, ".codex")]);
@@ -271,8 +271,14 @@ describe("where the hooks go", () => {
     assert.equal(await ready({ driverKind: "codex" }), true);
     const installed = d.read(".codex/hooks.json");
     writeFiles(d.home, { ".codex/hooks.json": withHooks({}, hooksFor("codex", { ...WHERE, platform: "darwin" })).settings });
-    const windows = { platform: "win32", env: {}, userHome: d.home };
+    const windows = { platform: "win32", env: {}, userHome: d.home, checkTrust: async () => "trusted" };
     assert.equal(await withHome(d.home, () => hooksReady({ providerInstanceId: "codexA" }, windows)), false, "the old command has a trust record but cannot run");
+    const updated = withHooks(installed, hooksFor("codex", { ...WHERE, platform: "win32" })).settings;
+    writeFiles(d.home, { ".codex/hooks.json": updated });
+    const migrated = (checkTrust) => withHome(d.home, () => hooksReady({ providerInstanceId: "codexA" }, { ...windows, checkTrust }));
+    assert.equal(await migrated(async () => "needs-trust"), false, "updating without trust leaves the old trust key");
+    assert.equal(await migrated(async () => { throw new Error("unavailable"); }), false);
+    assert.equal(await migrated(async () => "trusted"), true);
     writeFiles(d.home, { ".codex/hooks.json": installed });
     config("[features]\nhooks = false");
     assert.equal(await ready({ providerInstanceId: "codexA" }), false);

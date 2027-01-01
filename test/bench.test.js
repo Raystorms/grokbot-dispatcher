@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { planOf } from "../bench/run.mjs";
+import { planOf, remaining, transcriptHomes, withResult } from "../bench/run.mjs";
 import { failedTests, judge, runCheck } from "../bench/lib/check.mjs";
 import { isBusy, routedContext } from "../bench/lib/harness.mjs";
 import { runBatch } from "../bench/lib/batch.mjs";
@@ -62,7 +62,8 @@ describe("bench tasks", () => {
 
   it("distinguishes queue timeouts from incorrect reports", async () => {
     const task = TASKS.find((task) => task.batch);
-    let clock = Date.now();
+    const start = Date.now();
+    let clock = start;
     const deps = {
       computeFile: path.join(TMP, "busy-queue.json"),
       now: () => clock,
@@ -72,7 +73,15 @@ describe("bench tasks", () => {
     const settings = { kinds: { tests: { locks: ["reports"] } } };
     const result = await runBatch(task, "harness", TMP, { settings, deps });
     assert.equal(result.error, "compute-wait-timeout");
-    assert.ok(clock - Date.now() > 10 * 60_000);
+    assert.ok(clock - start > 10 * 60_000);
+    assert.equal(result.passed, false);
+  });
+
+  it("excludes an execution timeout even after a worker got its turn", async () => {
+    const task = TASKS.find((task) => task.batch);
+    const opts = { timeoutMs: 1, settings: { watchMachine: false }, deps: { computeFile: path.join(TMP, "slow.json"), pollMs: 50 } };
+    const result = await runBatch(task, "harness", FIXTURE, opts);
+    assert.equal(result.error, "report-worker-timeout");
     assert.equal(result.passed, false);
   });
 });
@@ -179,15 +188,26 @@ describe("bench usage", () => {
     const claude = usageOf([{ provider: "claude", id: "s1" }], 0, homes);
     assert.deepEqual(claude, { freshInput: 112, cachedInput: 50, output: 35, modelCalls: 2, startContext: 152, subagents: 1,
       models: ["claude-haiku-5-5", "claude-opus-5-6"], efforts: ["low", "medium"], cli: ["1.0.0"],
-      root: { models: ["claude-opus-5-6"], efforts: ["low"] }, helpers: { models: ["claude-haiku-5-5"], efforts: ["medium"] } });
+      root: { models: ["claude-opus-5-6"], efforts: ["low"], complete: true }, helpers: { models: ["claude-haiku-5-5"], efforts: ["medium"] } });
     const expected = { model: "claude-opus-5-6", effort: "low" };
     assert.equal(comparisonError(claude, expected), null);
     assert.equal(comparisonError(claude, { ...expected, effort: "medium" }), "model-or-effort-mismatch");
     assert.equal(comparisonError(null, expected), "unverified-model-or-effort");
+    put(path.join(homes.claude, "projects", "p", "partial.jsonl"), jsonl([
+      claudeRow("m1", usage(2, 0, 0, 1)), claudeRow("m2", usage(3, 0, 0, 2), { effort: undefined }),
+    ]));
+    const partial = usageOf([{ provider: "claude", id: "partial" }], 0, homes);
+    assert.equal(comparisonError(partial, expected), "unverified-model-or-effort");
     const codex = usageOf([{ provider: "codex", id: "c1" }], 0, homes);
     assert.deepEqual([codex.freshInput, codex.cachedInput, codex.output, codex.subagents], [80, 40, 11, 1]);
     assert.equal(usageOf([{ provider: "claude", id: "s1" }, { provider: "codex", id: "gone" }], 0, homes), null);
     assert.equal(usageOf([], 0, homes), null);
+  });
+
+  it("applies the T3 home override only to the harness side", () => {
+    const options = { homes: { codex: path.join(TMP, "instance") } };
+    assert.deepEqual(transcriptHomes("harness", options), options.homes);
+    assert.deepEqual(transcriptHomes("plain", options), {});
   });
 
   it("waits for a thread whose helper is still going", () => {
@@ -217,6 +237,19 @@ describe("bench report", () => {
     assert.equal(groups.parts.plain.passed, 3);
     assert.equal(median([4, 1]), 2.5);
     assert.equal(median([null]), null);
+  });
+
+  it("replaces only infrastructure failures on resume, preserving agent failures and other slots", () => {
+    const saved = structuredClone(runs);
+    Object.assign(saved[0], { passed: false, error: "timeout" });
+    Object.assign(saved[1], { passed: false, error: "no-routed-rules" });
+    Object.assign(saved[2], { passed: false, error: "compute-wait-timeout", batch: { error: "compute-wait-timeout" } });
+    saved[3].passed = false;
+    assert.deepEqual(remaining(config, "claude", saved).map(({ side, rep }) => [side, rep]), [["harness", 1], ["plain", 2]]);
+    const retried = withResult(withResult(saved, runs[1]), runs[2]);
+    assert.equal(retried.length, saved.length);
+    assert.deepEqual(remaining(config, "claude", retried), []);
+    assert.equal(retried.filter((r) => !r.passed).length, 2);
   });
 
   it("counts a run that did not finish as not passed, keeps it out of the medians, and says so", () => {

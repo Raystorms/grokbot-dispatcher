@@ -27,7 +27,7 @@ const selection = (calls) => ({
 /** Only the root is pinned. Helpers' calls still count in usage and their selections are reported separately. */
 export function comparisonError(usage, { model, effort }) {
   const root = usage?.root;
-  if (!root?.models.length || !root.efforts.length) return "unverified-model-or-effort";
+  if (!root?.complete) return "unverified-model-or-effort";
   return root.models.some((m) => m !== model) || root.efforts.some((e) => e !== effort) ? "model-or-effort-mismatch" : null;
 }
 
@@ -134,7 +134,7 @@ export function usageOf(sessions, sinceMs, homes = {}) {
     startContext: perFile[0][0]?.input ?? null,
     subagents: perFile.length - 1,
     ...selection(calls),
-    root: selection(perFile[0]),
+    root: { ...selection(perFile[0]), complete: perFile[0].length > 0 && perFile[0].every((call) => Boolean(call.model && call.effort)) },
     helpers: selection(perFile.slice(1).flat()),
     cli: names(calls.map((call) => call.version)),
   };

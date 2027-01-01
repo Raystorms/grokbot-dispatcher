@@ -6,7 +6,7 @@ Measures what the harness costs and gains against the coding CLIs as they come. 
 npm run bench -- --label routed
 ```
 
-Use the same command on macOS and Windows. It runs every task 3 times on each side for Claude and Codex (60 runs, the providers side by side) and writes `results/<label>.json` and `results/<label>.md` after every run. If it stops, `--resume` does only the runs still missing. `npm run bench -- --help` lists the options. `--dry-run` checks the setup without launching anything, so it cannot confirm live hook delivery.
+Use the same command on macOS and Windows. It runs every task 3 times on each side for Claude and Codex (60 runs, the providers side by side) and writes `results/<label>.json` and `results/<label>.md` after every run. After fixing a setup problem, `--resume` retries missing runs, launch or routing errors, unverified or mismatched selections and batch infrastructure failures. It replaces those attempts and keeps agent timeouts and incorrect answers. `npm run bench -- --help` lists the options. `--dry-run` checks the setup without launching anything, so it cannot confirm live hook delivery.
 
 The first results are in [results/before.md](results/before.md).
 
@@ -23,7 +23,7 @@ Install the [harness hooks](../docs/harness.md#install-it-on-a-device) on both d
 1. Makes throwaway repos from [`fixture/`](fixture/) in the temp folder (`--work-dir`), one for each side. The harness's also gets [`harness-rules/`](harness-rules/).
 2. For each run, makes a new worktree and gives the agent the task's `prompt.md` from [`tasks/`](tasks/). The plain side runs `claude -p` or `codex exec` without the user's settings, instructions, skills, plugins or MCP servers. The harness side runs `grokbot-dispatcher launch --worktree --review off --wait`.
 3. Runs the task's `check.mjs`, which the agent never sees, and the repo's own tests. Both must pass.
-4. Counts tokens from the CLIs' own session files, subagents included, the same way for both sides.
+4. Counts tokens from the CLIs' own session files, subagents included. `--codex-home` points to a separate T3 instance's sessions. Plain Codex always uses its own home.
 5. Settles the thread and removes the worktree.
 
 Both sides run with full access, since nobody is there to approve anything.
@@ -40,7 +40,7 @@ Both sides get exactly the task prompt. The harness repo alone has [rules.json](
 
 The root session's `context.ruleBytes` counts UTF-8 bytes of unique fixture rule texts delivered since the last clear or compaction, compared with `allRuleBytes`. Rules still waiting for room are excluded. The hook's `contextBytes` counter includes framing, notes and fleet rules across the entire root session. It is unavailable on older installs and simultaneous hook writes can undercount. These figures are separate from first-call tokens. `beforeMs` and `afterMs` split the overhead on either side of the T3 turn.
 
-The two providers run in parallel. A batch can add load during the other provider's turn. Use `--providers codex` or `--providers claude` for separate measurements. A queue timeout after 11 minutes is an infrastructure error and excludes the run from the medians.
+The two providers run in parallel. A batch can add load during the other provider's turn. Use `--providers codex` or `--providers claude` for separate measurements. A queue timeout after 11 minutes or a report worker timeout after 60 seconds is an infrastructure error and excludes the run from the medians.
 
 After `report-last-day`, two monthly reports each process five million orders through the edited code. Both sides submit the same jobs together. Plain runs them directly. Harness uses the device's compute queue with one shared report output reservation, so the jobs still contend after the queue learns their durations. Passing requires correct totals, and on the harness side a wait for that reservation with no execution overlap. The batch is timed separately from the agent comparison. The JSON includes each job's start, end and wait in milliseconds. The workload changes the tasks hash, so use a fresh label and baseline.
 
