@@ -9,7 +9,8 @@
   "scripts": {
     "test": "node --test --test-timeout=60000 test/**/*.test.js",
     "setup-hooks": "git config core.hooksPath .githooks",
-    "privacy-scan": "node scripts/privacy-scan.mjs --all"
+    "privacy-scan": "node scripts/privacy-scan.mjs --all",
+    "bench": "node bench/run.mjs"
   },
   "engines": {
     "node": ">=22"

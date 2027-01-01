@@ -1,0 +1,1 @@
+Splitting an amount between people loses money: 100.00 split between 3 people gives 33.33 each, and the last cent is gone. The shares must always add up to the amount that was split. When it doesn't divide evenly, the first people in the list pay one cent more, so 100.00 between 3 is 33.34, 33.33, 33.33.
