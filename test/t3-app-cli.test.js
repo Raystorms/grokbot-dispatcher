@@ -102,8 +102,8 @@ describe("t3CliLaunch with the T3 app's own CLI (Windows)", () => {
   });
 
   it("reads a path with a % or one that isn't ASCII as the launcher means it", () => {
-    const exe = "C:\\Users\\mé\\100% apps\\T3 Code.exe";
-    const entry = "C:\\Users\\mé\\100% apps\\resources\\app.asar\\apps\\server\\dist\\bin.mjs";
+    const exe = "C:\\Users\\me\\é 100% apps\\T3 Code.exe";
+    const entry = "C:\\Users\\me\\é 100% apps\\resources\\app.asar\\apps\\server\\dist\\bin.mjs";
     const escaped = (p) => p.replaceAll("%", "%%");
     const files = { [LAUNCHER]: windowsLauncher(escaped(exe), escaped(entry), { utf8: true }) };
     const launch = t3CliLaunch(args, machine({ platform: "win32", files, present: [exe] }));
