@@ -1,0 +1,10 @@
+{
+  "name": "shopkit",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Order, stock and report helpers for a small shop.",
+  "type": "module",
+  "bin": { "shopkit": "./src/cli.js" },
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22" }
+}

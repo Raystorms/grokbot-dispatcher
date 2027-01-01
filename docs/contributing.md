@@ -12,6 +12,10 @@ Pull requests and pushes to `main` also run a public check (`scripts/privacy-sca
 
 `npm test` runs the whole suite. What the tests cover and how is in [Tests](reference.md#tests) in the reference.
 
+## Benchmark
+
+`npm run bench -- --label <name>` measures the harness against the plain Claude Code and Codex CLIs on a few small tasks. It spends real usage. See [the benchmark's README](../bench/README.md).
+
 ## Conventions
 
 - Coding agents working on the repo should read [AGENTS.md](../AGENTS.md).

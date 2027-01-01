@@ -1,0 +1,1 @@
+The sales report leaves out orders from its last day. An order placed on 2024-03-31 at 15:00 UTC is missing from the report for 2024-03-01 to 2024-03-31. Both the first and the last day should count in full, and nothing from the day after should get in.

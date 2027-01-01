@@ -1,0 +1,24 @@
+[
+  {
+    "id": "A-1",
+    "customer": "Alex",
+    "placedAt": "2024-03-01T09:12:00Z",
+    "lines": [{ "sku": "MUG-1", "name": "Mug, blue", "quantity": 2, "price": 1250 }]
+  },
+  {
+    "id": "A-2",
+    "customer": "Sam",
+    "placedAt": "2024-03-14T16:40:00Z",
+    "discount": "WELCOME10",
+    "lines": [
+      { "sku": "TEA-3", "name": "Green tea", "quantity": 1, "price": 899 },
+      { "sku": "POT-2", "name": "Teapot", "quantity": 1, "price": 3400 }
+    ]
+  },
+  {
+    "id": "A-3",
+    "customer": "Kim",
+    "placedAt": "2024-04-02T11:05:00Z",
+    "lines": [{ "sku": "MUG-2", "name": "Mug, red", "quantity": 1, "price": 1250 }]
+  }
+]
