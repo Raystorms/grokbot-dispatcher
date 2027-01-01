@@ -4,7 +4,7 @@ A lead's rules usually travel in the brief: every new thread, subagent and revie
 
 - **Rules** are text. They never stop anything; a rule marked `before` holds its first call once so the text is read in time.
 - **Guards** stop an action, say why and what to do instead, and give the command that lets it through when it is really meant.
-- Each is given once a session, and again after the context was compacted, since the thread has lost it by then.
+- Each is given once a session, and again after the context was compacted, since the thread has lost it by then. When more apply at once than one message holds (about 6,000 characters), the rest come with the thread's next prompt or call.
 
 It works in every thread of both CLIs on macOS and Windows: ones T3 Code runs, their subagents and delegated tasks, and ones you open yourself.
 
@@ -18,7 +18,7 @@ grokbot-dispatcher harness install --trust
 grokbot-dispatcher harness status
 ```
 
-It finds the config folder of every Claude Code and Codex account T3 Code runs on this device (or `~/.claude` and `~/.codex` without T3) and adds its hooks to each: `settings.json` for Claude Code, `hooks.json` for Codex. An account switched off in T3 is left out and named. `--home <folder>` does one folder only.
+It finds the config folder of every Claude Code and Codex account T3 Code runs on this device, and the CLIs' own `~/.claude` and `~/.codex`, and adds its hooks to each: `settings.json` for Claude Code, `hooks.json` for Codex. An account switched off in T3 is left out and named. `--home <folder>` does one folder only.
 
 Your own settings stay as they are. The hooks go after yours, `uninstall` takes out only its own, a copy of the file from before is kept in `~/.grokbot-dispatcher/harness/backups/`, and a file that isn't valid JSON is left alone and reported.
 

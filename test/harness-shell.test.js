@@ -57,6 +57,29 @@ describe("reading a posix shell line", () => {
     assert.equal(run('cd "$SOMEWHERE" && git stash').at(-1).dir, null, "a folder only known at run time is unknown, not guessed");
   });
 
+  it("starts each subshell in its parent's folder, not in the one before it", () => {
+    const other = path.resolve(cwd, "../other");
+    const dirs = (text, shell) => run(text, shell).filter((c) => c.program === "git").map((c) => c.dir);
+    assert.deepEqual(dirs("(cd ../other && git log); (git stash)"), [other, cwd]);
+    assert.deepEqual(dirs("X=$(cd ../other && git log) && (git stash) && git diff"), [other, cwd, cwd]);
+    assert.deepEqual(dirs("bash -c 'cd ../other; git log'; bash -c 'git stash'"), [other, cwd]);
+    assert.deepEqual(dirs("cd ../other; (cd sub; (git log); git log); (git stash)"), [path.join(other, "sub"), path.join(other, "sub"), other]);
+    assert.deepEqual(dirs("if (Test-Path x) { Set-Location ../other }; git stash", "powershell"), [other], "PowerShell has one folder for all of them");
+  });
+
+  it("goes back with popd and cd -", () => {
+    const other = path.resolve(cwd, "../other");
+    const last = (text, shell) => run(text, shell).at(-1).dir;
+    assert.equal(last("pushd ../other && npm i && popd && git stash"), cwd);
+    assert.equal(last("pushd ../other; pushd sub; popd; ls"), other);
+    assert.equal(last("pushd ../other; pushd; ls"), cwd, "without a folder it changes places");
+    assert.equal(last("popd; ls"), cwd);
+    assert.equal(last("(pushd ../other); popd; ls"), cwd);
+    assert.equal(last("cd ../other && make && cd - && git stash"), cwd);
+    assert.equal(last("Push-Location ../other; npm i; Pop-Location; git stash", "powershell"), cwd);
+    assert.equal(last("Push-Location; cd ../other; Pop-Location; git stash", "powershell"), cwd);
+  });
+
   it("lists the files a redirect writes", () => {
     assert.deepEqual(run("echo a > x.txt 2>/dev/null; echo b >> y.txt").map((c) => c.writes), [["x.txt", "/dev/null"], ["y.txt"]]);
   });
@@ -74,7 +97,7 @@ describe("Git Bash on Windows", () => {
     assert.equal(win("cd /cygdrive/d/work && ls").at(-1).dir, "d:\\work");
     assert.equal(win("cd sub && ls").at(-1).dir, "C:\\Users\\me\\app\\sub");
     assert.equal(win("cd 'D:\\work' && ls").at(-1).dir, "D:\\work");
-    assert.equal(gitCall(win("git -C /c/repos/app status")[0], "win32").dir, "c:\\repos\\app");
+    assert.equal(win("git -C /c/repos/app status").map(gitCall)[0].dir, "c:\\repos\\app");
   });
 });
 

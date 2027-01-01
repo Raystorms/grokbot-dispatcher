@@ -371,7 +371,7 @@ What is free is decided as for a launch (`worktree --explain`), with three diffe
 
 `action` is `reuse`, `resume` or `create`. `keptBranch`: the branch the checkout was on, still in the repository. `existingBranch: true` stands in for `base` when the branch existed. `skipped`: checkouts that were free but couldn't be switched, with why. `warnings`: among others, less than 20 GB free on the disk a new one was made on.
 
-The checkout is free again when the worker is done (the hooks note when a delegated task's turn ends with nothing left running, or a subagent stops), when the T3 thread it ran in is settled, after 24 hours without a sign of it, or with `worktree --worker --release <path>`. Nothing in it changes then.
+The checkout is free again when the worker is done (the hooks note when a delegated task's turn ends with nothing left running, or a subagent stops), when the T3 thread it ran in is settled, after 24 hours without a sign of it (a T3 thread that asked for it itself, without a `--ticket`, keeps it until it is settled), or with `worktree --worker --release <path>`. Nothing in it changes then, and a launch that takes it later never reverts what the worker left uncommitted. Once a launch or another worker has it, it is no longer that worker's: a follow-up to it is told to ask for another.
 
 ### Landing a PR: `gate`, `sync`, `merge`
 

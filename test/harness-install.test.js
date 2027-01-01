@@ -188,8 +188,22 @@ describe("where the hooks go", () => {
     });
     // T3's folder and `~` are the home's: read with it set.
     const { on, off } = await homes(d);
-    assert.deepEqual(on, [["claude", ".claude", ["claudeAgent"]], ["codex", ".codex-work", ["codexA", "codexB"]]]);
+    assert.deepEqual(on, [["claude", ".claude", ["claudeAgent"]], ["codex", ".codex-work", ["codexA", "codexB"]], ["codex", ".codex", ["codex"]]]);
     assert.deepEqual(off, [[".claude-two", "switched off in T3 Code"], [".codex-gone", "no such folder"]]);
+  });
+
+  it("has T3's built-in accounts, which its settings only list once they are changed", async () => {
+    const extra = { claude_work: { driver: "claudeAgent", config: { homePath: "~/.claude-work" } } };
+    const d = device({ ...t3(extra), ".claude-work/keep": "" });
+    assert.deepEqual((await homes(d)).on, [["claude", ".claude-work", ["claude_work"]], ["claude", ".claude", ["claudeAgent"]], ["codex", ".codex", ["codex"]]]);
+    const off = device({ ...t3({ ...extra, claudeAgent: { driver: "claudeAgent", enabled: false } }), ".claude-work/keep": "" });
+    const found = await homes(off);
+    assert.deepEqual(found.on.map((h) => h[1]), [".claude-work", ".codex"]);
+    assert.deepEqual(found.off, [[".claude", "switched off in T3 Code"]]);
+    // T3 without settings of the user's.
+    const bare = device();
+    await bare.harness(["install"]);
+    assert.equal(await withHome(bare.home, () => hooksReady({ providerInstanceId: "claudeAgent" }, { env: {}, userHome: bare.home })), true);
   });
 
   it("is the CLIs' own folders without T3, and the one their variables name", async () => {

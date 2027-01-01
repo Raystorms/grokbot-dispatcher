@@ -41,7 +41,15 @@ describe("fleet guards", () => {
     assert.match((await t.command("git clean -fd")).text, /1 uncommitted change this would throw away \(new\.txt\)/, "it leaves the changed file alone");
     await check(t, "discard-changes", { stopped: ["git clean -fd .", "git clean -fd -e keep.txt"], passed: ["git clean -fd build", "git clean -fdx build/out"] });
     writeFiles(where.wt, { "a.txt": "changed\n" });
-    await check(t, "discard-changes", { stopped: [`git worktree remove --force "${where.wt}"`], passed: [`git worktree remove "${where.wt}"`] });
+    await check(t, "discard-changes", {
+      stopped: [`git worktree remove --force "${where.wt}"`, "git worktree remove -f ../app-wt-CoreBot-1/", "git worktree remove --force app-wt-CoreBot-1", `cd "$SOMEWHERE" && git worktree remove --force "${where.wt}"`],
+      passed: [`git worktree remove "${where.wt}"`, "git worktree remove --force CoreBot-1"],
+    });
+    const inHome = path.join(where.home, "wt2");
+    gitIn(where.app, "worktree", "add", "-q", "-b", "other", inHome);
+    await check(t, "discard-changes", { passed: ["git worktree remove --force ~/wt2"] });
+    writeFiles(inHome, { "a.txt": "changed\n" });
+    await check(t, "discard-changes", { stopped: ["git worktree remove --force ~/wt2"] });
   });
 
   it("shared-stash: a stash another worktree's thread could pop, where there are several", async () => {
@@ -66,6 +74,11 @@ describe("fleet guards", () => {
     assert.match(text, /worktree --worker --repo-path \S*app --branch fix\/a --base origin\/main/);
     assert.match((await t.command("git worktree add --detach ../x abc123")).text, /--repo-path \S*app --base abc123/);
     assert.match((await t.command("git worktree add ../x feature")).text, /--branch feature`? /);
+    gitIn(PLAIN.app, "update-ref", "refs/remotes/origin/theirs", "HEAD");
+    const flags = async (words) => / --repo-path \S+ (.*?)(?:`| and work)/.exec((await t.command(`git worktree add ../x ${words}`)).text)[1];
+    assert.equal(await flags("theirs"), "--branch theirs", "only origin has it: git makes the branch that tracks it");
+    assert.equal(await flags("origin/theirs"), "--base origin/theirs", "a remote branch is where to start, not a name for a branch here");
+    assert.equal(await flags("HEAD~0"), '--base "HEAD~0"');
     assert.equal((await session(PLAIN, { cwd: PLAIN.root }).command("git worktree add ../x")).denied, false, "outside a repository there is nothing to reuse");
   });
 
@@ -94,12 +107,12 @@ describe("fleet guards", () => {
 
   it("kill-by-name: the processes every thread runs on", async () => {
     await check(session(PLAIN), "kill-by-name", {
-      stopped: ["killall node", "pkill node", "pkill -9 -x claude", "pkill -f codex", "taskkill /F /IM node.exe", "taskkill //F //IM node.exe", "pgrep node | xargs kill -9", "kill $(pgrep -x node)"],
-      passed: ["kill 1234", "pgrep node; kill 1234", "pgrep -f my-server | xargs kill", "ps aux | grep node", 'pkill -f "node server.js"', "killall Unity", "taskkill /PID 1234 /F", "pgrep node"],
+      stopped: ["killall node", "pkill node", "pkill -9 -x claude", "pkill -f codex", "taskkill /F /IM node.exe", "taskkill //F //IM node.exe", "pgrep node | xargs kill -9", "kill $(pgrep -x node)", "ps aux | grep node | awk '{print $2}' | xargs kill -9", "kill -9 $(ps aux | grep '[n]ode' | grep -v grep | awk '{print $2}')", "ps -ef | awk '/claude/{print $2}' | xargs kill", "ps aux | grep -E 'vite|node' | awk '{print $2}' | xargs kill"],
+      passed: ["kill 1234", "pgrep node; kill 1234", "pgrep -f my-server | xargs kill", "ps aux | grep node", "ps aux | grep node | grep my-server | awk '{print $2}' | xargs kill", "ps aux | grep -v node | grep vite | awk '{print $2}' | xargs kill", "ps aux | grep node; kill 1234", 'pkill -f "node server.js"', "killall Unity", "taskkill /PID 1234 /F", "pgrep node"],
     });
     const ps = async (command) => (await session(PLAIN).tool("PowerShell", { command })).denied;
-    for (const line of ["Get-Process; Stop-Process -Name node -Force", "Stop-Process -Name unity,node", "Get-Process node | Stop-Process -Force", "Get-Process -Name claude | Stop-Process"]) assert.ok(await ps(line), line);
-    for (const line of ["Stop-Process -Id 1234", "Get-Process node", "Get-Process Unity | Stop-Process", "Get-Process node; Stop-Process -Id 1234"]) assert.equal(await ps(line), false, line);
+    for (const line of ["Get-Process; Stop-Process -Name node -Force", "Stop-Process -Name unity,node", "Get-Process node | Stop-Process -Force", "Get-Process -Name claude | Stop-Process", "Get-Process | Where-Object { $_.Name -eq 'node' } | Stop-Process -Force", "Get-Process | ? ProcessName -like node* | Stop-Process"]) assert.ok(await ps(line), line);
+    for (const line of ["Stop-Process -Id 1234", "Get-Process node", "Get-Process Unity | Stop-Process", "Get-Process | Where-Object { $_.Name -eq 'Unity' } | Stop-Process", "Get-Process node; Stop-Process -Id 1234"]) assert.equal(await ps(line), false, line);
   });
 
   it("machine-power: shutting down or restarting", async () => {
@@ -153,9 +166,10 @@ describe("lead-merges", () => {
 
   it("reads the brief sentence by sentence, and the last word counts", () => {
     const says = {
-      true: ["Don't merge it until I say so.", "Merge nothing yet: the lead will merge it.", "Merge it? No, never merge your own PR.", "Stop at PR ready. Not to merge the PR.", "The maintainer merges.", "Do not self-merge the PR."],
-      false: ["Never merge the PR.\nActually, go ahead and merge it.", "Open a PR, then merge it."],
-      null: ["Should I merge it?", "Don't merge it until the tests pass.", "When a user merges two carts, keep both.", "Never merge to main.", "Who merges the PR?", "Fix the merge button."],
+      true: ["Don't merge it until I say so.", "Merge nothing yet: the lead will merge it.", "Merge it? No, never merge your own PR.", "Stop at PR ready. Not to merge the PR.", "The maintainer merges.", "Do not self-merge the PR.",
+        "Open a PR, don't merge.", "Do not merge.", "Never merge.", "Don't self-merge.", "Do not push or merge.", "Don't merge or close the PR.", "Branch from origin/main and open a PR, but don't merge yet.", "**Do not merge**", "Open the PR - do not merge - and report.", "Don't merge until I say so.", "Don't merge this."],
+      false: ["Never merge the PR.\nActually, go ahead and merge it.", "Open a PR, then merge it.", "Never merge the PR.\nLooks good, merge.", "Merge it yourself."],
+      null: ["Should I merge it?", "Don't merge it until the tests pass.", "When a user merges two carts, keep both.", "Never merge to main.", "Who merges the PR?", "Fix the merge button.", "Don't merge, rebase onto main.", "Never merge with conflicts.", "Don't merge this branch into yours.", "Don't wait, just start.", "Fetch main and merge."],
     };
     for (const [want, prompts] of Object.entries(says)) for (const p of prompts) assert.equal(String(leadMerges(p)), want, p);
   });
@@ -191,6 +205,15 @@ describe("going on past a guard", () => {
     assert.match((await t.command(push)).text, /^Held once/);
     assert.equal((await t.command(push)).denied, false);
     assert.match((await t.command(push)).text, /guard "force-push"/);
+  });
+
+  it("is for every guard of its name, also a repository's own", async () => {
+    const both = makeApp({ worktree: true, rules: { guards: [{ id: "force-push", command: ["git push"], args: ["--force"], reason: "this repository never rewrites" }] } });
+    const t = session(both);
+    assert.match((await t.command(push)).text, /the fleet's guard "force-push"[\s\S]*the repository's guard "force-push"/);
+    await withHome(both.home, () => giveGrant({ session: CLAUDE_SESSION_UUID, guard: "force-push", reason: "Alex asked" }));
+    assert.equal((await t.command(push)).denied, false);
+    assert.ok((await t.command(push)).denied, "once");
   });
 
   it("runs out, and one for some minutes is good for every call until then", async () => {
@@ -231,6 +254,13 @@ describe("a repository's own guards, and the fleet's switched off", () => {
     const t = session(makeApp({ worktree: true, fleet: { off: ["shared-stash"] } }));
     assert.equal((await t.command("git stash")).denied, false);
     assert.ok((await t.command("git push --force")).denied);
+  });
+
+  it("one whose words can't be read still stops the call, and so does the fleet's next to it", async () => {
+    const odd = { rules: [], off: [], guards: [{ id: "odd", command: ["git push"], reason: 7 }] };
+    const { denied, text } = await session(PLAIN, { deps: { fleet: [odd] } }).command("git push --force");
+    assert.ok(denied);
+    assert.match(text, /"force-push", "odd"/);
   });
 
   it("a guard that breaks is logged and stops nothing, and the others still work", async () => {

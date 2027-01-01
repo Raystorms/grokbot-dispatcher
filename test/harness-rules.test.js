@@ -101,10 +101,44 @@ describe("what a rule's conditions look at", () => {
     assert.equal((await t.command("make")).raw, null);
   });
 
+  it("is each repository's own, also where two use one id", async () => {
+    const rules = (text) => ({ rules: [{ id: "base", command: ["make"], text }, { id: "before-pr", command: ["gh pr create"], before: true, text }] });
+    const [a, b] = [makeApp({ rules: rules("Rule of A.") }), makeApp({ rules: rules("Rule of B.") })];
+    const t = session(a);
+    const inB = (line) => t.command(`cd "${b.app}" && ${line}`);
+    assert.match((await t.command("make")).text, /Rule of A/);
+    assert.match((await inB("make")).text, /Rule of B/);
+    assert.equal((await inB("make")).raw, null);
+    assert.ok((await t.command("gh pr create")).denied);
+    assert.ok((await inB("gh pr create")).denied);
+    assert.equal((await inB("gh pr create")).denied, false);
+  });
+
   it("is the platform", () => {
     const { rules, problems } = parseRules(JSON.stringify({ rules: [{ id: "on-windows", start: true, platform: "windows", text: "x" }, { id: "on-vax", start: true, platform: "vax", text: "x" }] }));
     assert.deepEqual(rules.map((r) => r.platform), [["win32"]]);
     assert.match(problems[0], /on-vax.*windows, mac or linux/);
+  });
+});
+
+describe("more rules than one event can carry", () => {
+  const text = (n) => `Rule ${n}. ${"x".repeat(900)}`;
+  const where = makeApp({ rules: { rules: Array.from({ length: 12 }, (_, n) => ({ id: `r${n}`, start: true, text: text(n) })) } });
+  const given = (out) => [...out.text.matchAll(/^- Rule (\d+)\./gm)].map((m) => Number(m[1]));
+
+  it("come whole, the rest with the next events, each once", async () => {
+    const t = session(where);
+    const got = [given(await t.start()), given(await t.prompt("Go on.")), given(await t.command("ls"))];
+    assert.ok(got[0].length > 1 && got[0].length < 12);
+    assert.deepEqual(got.flat(), Array.from({ length: 12 }, (_, n) => n));
+    assert.equal((await t.command("ls")).raw, null);
+    assert.ok(!(await t.start("compact")).text.includes("…"), "none is cut");
+  });
+
+  it("one longer than that is cut, not held back for good", async () => {
+    const t = session(makeApp({ rules: { rules: [{ id: "long", start: true, text: "y".repeat(7_000) }, { id: "next", start: true, text: "Short." }] } }));
+    assert.match((await t.start()).text, /y…$/);
+    assert.match((await t.prompt("Go on.")).text, /Short\./);
   });
 });
 
@@ -152,13 +186,13 @@ describe("a rules file with mistakes", () => {
           "text",
           { id: "args-alone", start: true, args: ["x"], text: "x" },
         ],
-        guards: [{ id: "no-reason", command: ["ls"] }, { id: "h1", command: ["ls"], reason: "x", allow: "anyone" }, { id: "h2", prompt: ["x"], reason: "x" }, { id: "fine", command: ["ls"], reason: "x" }],
+        guards: [{ id: "no-reason", command: ["ls"] }, { id: "h1", command: ["ls"], reason: "x", allow: "anyone" }, { id: "h2", prompt: ["x"], reason: "x" }, { id: "h3", command: ["ls"], reason: "x", instead: ["a", "b"] }, { id: "h4", command: ["ls"], reason: "x", instead: " " }, { id: "fine", command: ["ls"], reason: "x" }],
         merge: "anyone",
       }),
     );
     assert.deepEqual(rules.map((r) => r.id), ["good"]);
     assert.deepEqual(guards.map((g) => g.id), ["fine"]);
-    for (const re of [/unknown field `rule`/, /repeats an `id`/, /no-trigger.*needs a trigger/, /typo.*`comand`/, /bad-re.*not a regular expression/, /needs an `id`/, /is not an object/, /args-alone.*need a `command`/, /needs a `reason`/, /self or owner/, /h2.*unknown field `prompt`/, /`merge` takes only/]) {
+    for (const re of [/unknown field `rule`/, /repeats an `id`/, /no-trigger.*needs a trigger/, /typo.*`comand`/, /bad-re.*not a regular expression/, /needs an `id`/, /is not an object/, /args-alone.*need a `command`/, /needs a `reason`/, /self or owner/, /h2.*unknown field `prompt`/, /h3.*`instead` takes a text/, /h4.*`instead` takes a text/, /`merge` takes only/]) {
       assert.ok(problems.some((p) => re.test(p)), `${re} in ${problems.join(" | ")}`);
     }
     assert.match(parseRules("{ nope").problems[0], /not valid JSON/);

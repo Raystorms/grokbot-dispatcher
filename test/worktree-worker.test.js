@@ -216,6 +216,31 @@ describe("worktree --worker", () => {
     });
   });
 
+  it("stays a thread's that asked for it and is silent for days, until that is settled", async () => {
+    const days = { nowMs: Date.now() + 3 * 24 * 60 * 60_000 };
+    const held = (holds) => workerOver([{ id: THREAD_ID, path: r.app, holds }]);
+    const one = await ask(r, {}, { worker: held(true), env: { T3CODE_THREAD_ID: THREAD_ID } });
+    assert.notEqual((await ask(r, { threadHolds: true }, { worker: held(true), ...days })).path, one.path);
+    assert.equal((await ask(r, {}, { worker: held(false), ...days })).path, one.path);
+    // One of a delegated task ends with its turn; a day without a sign of it means it is gone.
+    const task = await ask(r, { ticket: "w0000000c" }, { worker: held(true), env: { T3CODE_THREAD_ID: THREAD_ID } });
+    assert.equal((await ask(r, {}, { worker: held(true), ...days })).path, task.path);
+  });
+
+  it("is no longer the worker's once a launch or a thread has it", async () => {
+    const records = () => withHome(r.home, () => listWorkerCheckouts().map((c) => c.branch));
+    const one = await ask(r);
+    gitIn(one.path, "switch", "-q", "--detach", "origin/main");
+    await done(r, one.path);
+    const launched = await withHome(r.home, () => runWorktreeCommand({ botId: "worker", repoPath: r.app, branch: "lead/one" }, { upstream: null }));
+    assert.equal(launched.path, one.path);
+    assert.deepEqual(await records(), []);
+    const two = await ask(r);
+    await done(r, two.path);
+    assert.equal((await ask(r, { threadHolds: true })).path, two.path);
+    assert.deepEqual(await records(), []);
+  });
+
   it("gives a worker that asks again with its branch the checkout it has, and refuses it to another", async () => {
     const one = await ask(r, { branch: "fix/it", ticket: "w00000001" });
     writeFileSync(path.join(one.path, "draft.txt"), "going on\n");

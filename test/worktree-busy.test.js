@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -10,6 +11,7 @@ import {
   worktreeHolders,
 } from "../lib/backend/t3/worktree-busy.js";
 import { normalizePathNative } from "../lib/fs-paths.js";
+import { markWorkerCheckout, recordWorkerCheckout } from "../lib/state/worker-checkouts.js";
 import { threadSummary } from "../lib/backend/t3/backend.js";
 import { ARCHIVED_NOTE, DELETED_NOTE, settleThreads, upsertThread } from "../lib/state/thread-store.js";
 
@@ -58,6 +60,37 @@ describe("worktree busy resolution", () => {
     const asked = await resolveBusyWorktreePaths("grok", { ...deps, token: "tok", getShellSnapshot: async () => ({ threads: [], archivedThreads: [] }) });
     assert.deepEqual([...asked.heldPaths], []);
     assert.equal(asked.releasedPaths.has(normalizePathNative("C:\\dev\\myrepo-wt-grok-2")), false, "released for reuse, never its leftovers discarded");
+  });
+
+  it("a second checkout a thread asked for stays its own until it is settled, though silent for days", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const at = (n) => join(dir, `myrepo-wt-grok-${n}`);
+    const old = { dir, nowMs: Date.now() - 3 * 24 * 60 * 60_000 };
+    recordWorkerCheckout({ path: at(1), repo: dir, branch: "a", bot: "grok", threadId: "th_open" }, old);
+    recordWorkerCheckout({ path: at(2), repo: dir, branch: "b", bot: "grok", threadId: "th_settled" }, old);
+    recordWorkerCheckout({ path: at(3), repo: dir, branch: "c", bot: "grok", threadId: "th_open", ticket: "w00000001" }, old);
+    const deps = { dir, claimsFile: join(dir, "grok.worktree-claims.json") };
+    const shell = { threads: [{ id: "th_open", status: "idle" }, { id: "th_settled", status: "idle", settledAt: "2020-01-01T00:00:00.000Z" }], archivedThreads: [] };
+    const asked = await resolveBusyWorktreePaths("grok", { ...deps, token: "tok", getShellSnapshot: async () => shell });
+    assert.deepEqual([...asked.heldPaths], [normalizePathNative(at(1))]);
+    for (const unasked of [deps, { ...deps, token: "tok", getShellSnapshot: async () => { throw new Error("network down"); } }]) {
+      assert.deepEqual([...(await resolveBusyWorktreePaths("grok", unasked)).heldPaths], [at(1), at(2)].map(normalizePathNative), "neither can be shown settled");
+    }
+  });
+
+  it("what a worker left uncommitted in a settled thread's worktree is never for a launch to discard", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    const wt = join(dir, "myrepo-wt-grok-1");
+    execFileSync("git", ["init", "-q", wt]);
+    const shell = { threads: [{ id: "th_done", worktreePath: wt, status: "idle", settledAt: "2020-01-01T00:00:00.000Z" }], archivedThreads: [] };
+    const released = async () => [...(await resolveBusyWorktreePaths("grok", { dir, claimsFile: join(dir, "c.json"), token: "tok", getShellSnapshot: async () => shell })).releasedPaths];
+    writeFileSync(join(wt, "draft.txt"), "not committed\n");
+    assert.deepEqual(await released(), [normalizePathNative(wt)], "the settled thread's own leftovers");
+    recordWorkerCheckout({ path: wt, repo: dir, branch: "a", bot: "grok", ticket: "w00000001" }, { dir });
+    markWorkerCheckout(() => true, { done: true }, { dir });
+    assert.deepEqual(await released(), []);
+    rmSync(join(wt, "draft.txt"));
+    assert.deepEqual(await released(), [normalizePathNative(wt)], "a clean one is as free as before");
   });
 
   it("when T3 can't be asked, only Active logged threads hold a checkout (worktreeHolders)", async () => {

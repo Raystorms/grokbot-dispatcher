@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorktree, releaseWorktree } from "../lib/harness/worktree-hook.js";
 import { readHarnessLog } from "../lib/harness/log.js";
-import { isWorkerActive, listWorkerCheckouts, recordWorkerCheckout } from "../lib/state/worker-checkouts.js";
+import { dropWorkerCheckout, isWorkerActive, listWorkerCheckouts, recordWorkerCheckout } from "../lib/state/worker-checkouts.js";
 import { cliEnv, withHome } from "./cli-env.js";
 import { CLAUDE_SESSION_UUID, OTHER_CLAUDE_SESSION_UUID, OTHER_PROJECT_UUID, PROJECT_UUID, THREAD_ID } from "./fixtures.js";
 import { makeApp, session, writeFiles } from "./harness-helpers.js";
@@ -159,6 +159,20 @@ describe("a delegated task that wants its own checkout", () => {
     assert.match((await worker.prompt("And another.")).text, /was given to another task/);
   });
 
+  it("leaves its checkout to a launch that took it since", async () => {
+    const { input } = await delegate(session(where, { deps: { env } }), {});
+    const ticket = /--ticket (w\w+)/.exec(input.task)[1];
+    const worker = session(where, { id: "late" });
+    await worker.prompt(input.task);
+    const own = path.join(where.root, "app-wt-worker-9");
+    gitIn(where.app, "worktree", "add", "-q", "-b", "worker/late", own);
+    await withHome(where.home, () => recordWorkerCheckout({ path: own, repo: where.app, branch: "worker/late", bot: "worker", ticket }));
+    await worker.stop();
+    await withHome(where.home, () => dropWorkerCheckout(own));
+    assert.match((await worker.prompt("One more thing.")).text, /was given to another task/);
+    assert.ok((await worker.edit(path.join(own, "a.txt"))).denied, "another thread is in it now");
+  });
+
   it("is told by its first prompt only, so a brief that quotes the note later changes nothing", async () => {
     const t = session(where, { id: CLAUDE_SESSION_UUID });
     await t.prompt("Look at the worker flow.");
@@ -211,6 +225,43 @@ describe("Claude Code's own worktrees", () => {
     assert.equal(await active(), 1, "another subagent that looked around in it doesn't free it");
     await session(where, { cwd: at, agent: "1" }).send("SubagentStop", {});
     assert.equal(await active(), 0);
+  });
+
+  it("are a subagent's again when it is continued, unless someone else has them", async () => {
+    const where = makeApp({ worktree: true });
+    const record = () => recordWorkerCheckout({ path: where.wt, repo: where.app, branch: "feature", bot: "worker", sessionId: CLAUDE_SESSION_UUID, agentId: "a1" });
+    await withHome(where.home, record);
+    const agent = session(where, { cwd: where.wt, agent: "a1" });
+    const active = () => withHome(where.home, () => listWorkerCheckouts().some((c) => isWorkerActive(c)));
+    await agent.command("ls");
+    await agent.send("SubagentStop", {});
+    assert.equal(await active(), false);
+    assert.equal((await agent.edit("a.txt")).denied, false);
+    assert.equal(await active(), true);
+    await agent.send("SubagentStop", {});
+    await withHome(where.home, () => dropWorkerCheckout(where.wt));
+    const { denied, text } = await agent.edit("a.txt");
+    assert.ok(denied);
+    assert.match(text, /given to someone else after this subagent stopped; its branch feature is kept[\s\S]*--branch feature/);
+    assert.equal((await agent.command("git log")).denied, false, "it may still read");
+    assert.equal((await session(where, { cwd: where.wt, agent: "a2" }).edit("a.txt")).denied, false, "one that had none is no part of this");
+  });
+
+  it("a session has a second one it works in by path as long as it is about", async () => {
+    const where = makeApp({ worktree: true });
+    const day = 24 * 60 * 60_000;
+    const seen = (fields = {}) => recordWorkerCheckout({ path: where.wt, repo: where.app, branch: "feature", bot: "worker", sessionId: CLAUDE_SESSION_UUID, ...fields }, { nowMs: Date.now() - 23 * 60 * 60_000 });
+    const tomorrow = () => withHome(where.home, () => isWorkerActive(listWorkerCheckouts()[0], { nowMs: Date.now() + day / 2 }));
+    await withHome(where.home, () => seen());
+    assert.equal(await tomorrow(), false);
+    await session(where).prompt("Go on.");
+    assert.equal(await tomorrow(), true);
+    await withHome(where.home, () => seen());
+    await session(where).stop();
+    assert.equal(await tomorrow(), true);
+    await withHome(where.home, () => seen());
+    await session(where, { id: OTHER_CLAUDE_SESSION_UUID }).prompt("Go on.");
+    assert.equal(await tomorrow(), false, "another session's turns say nothing of it");
   });
 
   it("are opened again by their name, wherever they are", async () => {
