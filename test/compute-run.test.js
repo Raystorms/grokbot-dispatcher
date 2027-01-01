@@ -1,17 +1,19 @@
 // `compute run`, `status` and `clean` through the real CLI, each test in a home of its own: a job's output and exit
 // code, turns taken by real processes, a benchmark's exclusivity, places kept and given up.
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { buildJob } from "../lib/compute/job.js";
 import { queueConfig } from "../lib/compute/kinds.js";
 import { withTurn } from "../lib/compute/queue.js";
+import { runQueued } from "../lib/compute/run.js";
 import { readComputeQueue, updateComputeQueue } from "../lib/state/compute-store.js";
 import { BIN, cliEnv, runCli } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
-import { exited } from "./helpers/process.js";
+import { alive, exited } from "./helpers/process.js";
 import { tempHome } from "./helpers/temp.js";
 import { gitIn, makeRepos } from "./repo-helpers.js";
 
@@ -128,12 +130,37 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const child = spawn(process.execPath, [BIN, "compute", "run", "--kind", "benchmark", "--", ...noted(log, "killed", 20_000)], { env: cliEnv(home), stdio: "ignore" });
-    await until("it runs", () => notes(log).length === 1 && Object.values(queueOf(home).jobs)[0]?.childPid);
+    await until("it runs", () => notes(log).length === 1 && Object.values(queueOf(home).jobs)[0]?.childPids);
     child.kill("SIGTERM");
     await exited(child);
     const next = await compute(home, ["run", "--kind", "tests", "--", ...noted(log, "next")]);
     assert.equal(next.code, 0);
     assert.deepEqual(notes(log), ["start killed", "start next", "end next"]);
+  });
+
+  it("stops what a killed job's command started too, not only the command", async () => {
+    const home = queueHome();
+    const log = path.join(home, "log");
+    const started = path.join(home, "pid");
+    // A build script: the program it starts is the one that matters.
+    const script = `const c=require('child_process').spawn(process.execPath,${JSON.stringify(noted(log, "editor", 20_000).slice(1))});require('fs').writeFileSync(${JSON.stringify(started)},String(c.pid));setTimeout(()=>{},20_000)`;
+    const child = spawn(process.execPath, [BIN, "compute", "run", "--kind", "unity", "--disk", "0", "--", process.execPath, "-e", script], { env: cliEnv(home), stdio: "ignore" });
+    await until("the editor runs", () => notes(log).length === 1 && Object.values(queueOf(home).jobs)[0]?.childPids);
+    child.kill("SIGTERM");
+    await exited(child);
+    await until("the editor is gone", () => !alive(Number(readFileSync(started, "utf8"))));
+  });
+
+  it("runs the command below normal priority and leaves its own process as it was", async () => {
+    const home = queueHome();
+    const out = path.join(home, "priority");
+    const before = os.getPriority();
+    const settings = { watchMachine: false };
+    const run = (kind) => runQueued({ argv: [process.execPath, "-e", `setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(out)},String(require('os').getPriority())),100)`], cwd: home, kind }, { settings, stdio: "ignore" }, { computeFile: computeFile(home), env: {} });
+    await run("tests");
+    assert.equal(Number(readFileSync(out, "utf8")), os.constants.priority.PRIORITY_BELOW_NORMAL);
+    await run("benchmark");
+    assert.deepEqual([Number(readFileSync(out, "utf8")), os.getPriority()], [before, before]);
   });
 
   it("remembers how long a command took, for the next time it is asked for", async () => {
@@ -157,6 +184,57 @@ describe("compute run", () => {
     const home = queueHome({ enabled: false });
     updateComputeQueue((q) => (q.jobs.job_x = { id: "job_x", state: "running", kind: "benchmark", label: "x", exclusive: true, locks: [], cpu: 100, gpu: 0, ramGb: 1, pid: process.pid, cwd: home, estimateMs: 1e6, joinedAtMs: Date.now(), startedAtMs: Date.now(), heartbeatMs: Date.now() }), { computeFile: computeFile(home) });
     assert.equal((await compute(home, ["run", "--max-wait", "0", "--", process.execPath, "-e", "0"])).code, 0);
+  });
+});
+
+describe("a place in the queue, on a made-up clock", () => {
+  /** A job of `kind` taken through the queue in this process; `tick(seconds)` runs at every look it takes. */
+  function turn(kind, { machine = {}, tick = () => {}, ...more } = {}) {
+    let now = Date.now();
+    const from = now;
+    const file = computeFile(tempHome("gd-compute-"));
+    const deps = {
+      computeFile: file,
+      env: {},
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+        tick((now - from) / 1000, file);
+      },
+      readMachine: async () => ({ atMs: now, cpuPercent: 5, ramTotalGb: 64, ramFreeGb: 50, ownerIdleMs: 3_600_000, outside: {}, ...machine }),
+      ...more,
+    };
+    const job = buildJob({ argv: ["work"], cwd: path.dirname(file), kind }, {}, deps);
+    return { file, done: withTurn(job, async () => ({ ok: true }), { config: queueConfig() }, deps) };
+  }
+
+  it("is given to a job on a computer that never has the memory it asks for, after a while", async () => {
+    const r = await turn("tests", { machine: { ramTotalGb: 16, ramFreeGb: 3 } }).done;
+    assert.ok(r.waitedMs >= 10 * 60_000 && r.waitedMs < 11 * 60_000, String(r.waitedMs));
+  });
+
+  it("is still its own after another process took it for gone", async () => {
+    const suspended = (seconds, file) => seconds === 5 && updateComputeQueue((q) => Object.values(q.jobs).forEach((j) => Object.assign(j, { state: "left", leftAtMs: Date.now() })), { computeFile: file });
+    const r = await turn("tests", { machine: { ramTotalGb: 16, ramFreeGb: 3 }, tick: suspended }).done;
+    assert.equal(r.result.ok, true);
+  });
+
+  it("is given up for good when a job ends: a heartbeat due while its result is put together doesn't bring it back", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    try {
+      let looks = 0;
+      const readMachine = async () => {
+        // The second look is the one for the benchmark's result.
+        if (++looks === 2) mock.timers.tick(60_000);
+        return null;
+      };
+      const r = turn("benchmark", { readMachine });
+      await r.done;
+      assert.equal(looks, 2);
+      assert.deepEqual(readComputeQueue({ computeFile: r.file }).jobs, {});
+    } finally {
+      mock.timers.reset();
+    }
   });
 });
 

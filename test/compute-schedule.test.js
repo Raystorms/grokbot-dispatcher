@@ -3,7 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { kindsFor, queueConfig } from "../lib/compute/kinds.js";
-import { decide, explain, inOrder, isLong, QUIET_WAIT_MS } from "../lib/compute/schedule.js";
+import { decide, explain, inOrder, isLong, LOAD_WAIT_MS, QUIET_WAIT_MS } from "../lib/compute/schedule.js";
 
 const MIN = 60_000;
 const NOW = 1_000 * MIN;
@@ -114,7 +114,7 @@ describe("compute queue: benchmarks run alone", () => {
     assert.deepEqual(starts(jobs(), busy), []);
     assert.deepEqual(whyNot("bench", jobs(), busy), ["not-quiet"]);
     assert.deepEqual(whyNot("unit", jobs(), busy), ["reserved"]);
-    assert.deepEqual(starts(jobs({ quietSinceMs: NOW - QUIET_WAIT_MS }), busy), ["bench"]);
+    assert.deepEqual(starts(jobs({ loadSinceMs: NOW - QUIET_WAIT_MS }), busy), ["bench"]);
   });
 
   it("never lets two benchmarks, or a benchmark and anything else, overlap over a whole day of jobs", () => {
@@ -155,6 +155,19 @@ describe("compute queue: the machine and its owner", () => {
     const small = idle({ ramTotalGb: 24, ramFreeGb: 12 });
     const jobs = [job("player", "unity-build", { started: 0.2 }), job("suite", "tests", { minutes: 2 })];
     assert.deepEqual(whyNot("suite", jobs, { machine: small }), ["ram-busy"]);
+  });
+
+  it("waits for memory or CPU that never comes free only for a while, then starts once no long job of the queue adds to it", () => {
+    const small = { machine: idle({ ramTotalGb: 16, ramFreeGb: 3, cpuPercent: 95 }) };
+    const suite = (held) => job("suite", "tests", { joined: 30, loadSinceMs: NOW - held });
+    assert.deepEqual(whyNot("suite", [suite(LOAD_WAIT_MS - MIN)], small), ["ram-busy", "cpu-busy"]);
+    assert.deepEqual(starts([suite(LOAD_WAIT_MS)], small), ["suite"]);
+    // A long one runs: it goes next, and no other long job takes the place before it. Short ones still pass.
+    const busy = { machine: idle({ cpuPercent: 95 }) };
+    const jobs = [job("import", "install", { minutes: 20, started: 5 }), suite(LOAD_WAIT_MS), job("later", "other", { minutes: 20 }), job("unit", "other", { minutes: 1 })];
+    assert.deepEqual(starts(jobs, busy), ["unit"]);
+    assert.deepEqual(whyNot("later", jobs, { machine: idle({ cpuPercent: 84 }) }), ["cpu"]);
+    assert.ok(whyNot("suite", jobs, busy).includes("cpu-busy"));
   });
 
   it("while the owner is at the machine: GPU work waits for a while, benchmarks until they leave, long jobs go one at a time", () => {

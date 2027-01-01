@@ -144,7 +144,7 @@ describe("compute: jobs that are over", () => {
   const alive = (...pids) => ({ now: NOW, pidAlive: (pid) => pids.includes(pid) });
 
   it("drops a running job once its process and its command are both gone, and keeps one whose command goes on", () => {
-    const q = queue({ id: "gone", state: "running", pid: 1, childPid: 2 }, { id: "orphan", state: "running", pid: 1, childPid: 3 }, { id: "fine", state: "running", pid: 4 });
+    const q = queue({ id: "gone", state: "running", pid: 1, childPids: [2] }, { id: "orphan", state: "running", pid: 1, childPids: [2, 3] }, { id: "fine", state: "running", pid: 4 });
     assert.equal(prune(q, alive(3, 4)), true);
     assert.deepEqual(Object.keys(q.jobs), ["orphan", "fine"]);
   });
@@ -160,7 +160,7 @@ describe("compute: jobs that are over", () => {
   });
 
   it("takes a live pid that stays silent for another program's, but not right after the machine slept", () => {
-    const old = { id: "r", state: "running", pid: 1, childPid: 2, heartbeatMs: NOW - 3_600_000 };
+    const old = { id: "r", state: "running", pid: 1, childPids: [2], heartbeatMs: NOW - 3_600_000 };
     const q = queue(old);
     assert.equal(prune(q, alive(1)), false);
     assert.equal(prune(q, { ...alive(1), canJudgeSilence: true }), true);
