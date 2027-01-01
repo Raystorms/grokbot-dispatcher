@@ -156,7 +156,7 @@ const FILE_CEILINGS = {
   "lib/watcher/core/holds-jobs.js": 450,
   "lib/watcher/core/index.js": 448,
   "lib/watcher/core/snapshot.js": 443,
-  "lib/watcher/lane.js": 457,
+  "lib/watcher/lane.js": 451,
   "lib/watcher/merge-watch.js": 511,
   "lib/watcher/supervisor.js": 475,
   "lib/worktree/git-runner.js": 613,
