@@ -8,6 +8,7 @@ import { run } from "../lib/cli/commands/harness.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
 import { hooksFor } from "../lib/harness/install/hooks.js";
 import { installState, withHooks } from "../lib/harness/install/merge.js";
+import { hooksReady } from "../lib/harness/install/ready.js";
 import { stableNode } from "../lib/harness/install/index.js";
 import { findGrant } from "../lib/state/harness-grants.js";
 import { withHome } from "./cli-env.js";
@@ -104,6 +105,18 @@ describe("harness install", () => {
     assert.match(byCli(await odd.harness(["install"])).claude.error, /`hooks\.Stop` is not a list/);
   });
 
+  it("doesn't take a settings file it can't open for an empty one", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+    const d = device({ ".claude/settings.json": { model: "opus" } });
+    const file = path.join(d.home, ".claude", "settings.json");
+    chmodSync(file, 0o000);
+    assert.match(byCli(await d.harness(["install"])).claude.error, /can't be read \(EACCES\)/);
+    chmodSync(file, 0o600);
+    assert.deepEqual(d.read(".claude/settings.json"), { model: "opus" });
+    const gone = device();
+    symlinkSync(path.join(gone.home, "not-mounted", "claude.json"), path.join(gone.home, ".claude", "settings.json"));
+    assert.match(byCli(await gone.harness(["install"])).claude.error, /a link to a file that isn't there/);
+  });
+
   it("changes nothing with --dry-run, and refuses to point hooks into a worktree", async () => {
     const d = device();
     assert.equal(byCli(await d.harness(["install", "--dry-run"])).claude.action, "installed");
@@ -193,6 +206,32 @@ describe("where the hooks go", () => {
     assert.equal((await refusal(() => d.harness(["install", "--home", path.join(d.home, "stuff")]))).code, "harness-home-unknown");
   });
 
+  it("says which accounts run the hooks, for a task sent to one", async () => {
+    const d = device({
+      ...t3({ claudeAgent: { driver: "claudeAgent" }, claudeTwo: { driver: "claudeAgent", config: { homePath: "~/.claude-two" } }, codexA: { driver: "codex" }, other: { driver: "antigravity" } }),
+      ".claude-two/keep": "",
+    });
+    const ready = (target) => withHome(d.home, () => hooksReady(target, { env: {}, userHome: d.home }));
+    assert.equal(await ready({ providerInstanceId: "claudeAgent" }), false, "not installed yet");
+    await d.harness(["install", "--home", path.join(d.home, ".claude")]);
+    await d.harness(["install", "--home", path.join(d.home, ".codex")]);
+    assert.equal(await ready({ providerInstanceId: "claudeAgent" }), true);
+    assert.equal(await ready({ providerInstanceId: "claudeTwo" }), false);
+    assert.equal(await ready({ driverKind: "claudeAgent" }), false, "it may be the account without them");
+    for (const target of [{ providerInstanceId: "other" }, { providerInstanceId: "nobody" }, { driverKind: "antigravity" }]) assert.equal(await ready(target), false);
+
+    assert.equal(await ready({ providerInstanceId: "codexA" }), false, "Codex runs none before the user trusts them");
+    const key = `${path.join(d.home, ".codex", "hooks.json")}:pre_tool_use:0:0`;
+    const config = (more) => writeFiles(d.home, { ".codex/config.toml": `${more}\n[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "abc"\n` });
+    config("");
+    assert.equal(await ready({ providerInstanceId: "codexA" }), true);
+    assert.equal(await ready({ driverKind: "codex" }), true);
+    config("[features]\nhooks = false");
+    assert.equal(await ready({ providerInstanceId: "codexA" }), false);
+    writeFiles(d.home, { ".claude/settings.json": { ...d.read(".claude/settings.json"), disableAllHooks: true } });
+    assert.equal(await ready({ providerInstanceId: "claudeAgent" }), false);
+  });
+
   it("runs the node on PATH that leads to this one, which an upgrade keeps", { skip: process.platform === "win32" }, () => {
     const d = device({ "bin/keep": "" });
     const link = path.join(d.home, "bin", path.basename(process.execPath));
@@ -210,6 +249,11 @@ describe("the hooks themselves", () => {
     assert.ok(tools.every((g) => g.matcher), "no PreToolUse hook runs for every tool");
     const reads = tools.find((g) => g.matcher === "Read");
     assert.ok(reads.hooks.every((h) => /^Read\(\/\/\*\*\//.test(h.if)), "a Read starts one only for a file that may hold a credential");
+    // As Claude Code matches them, like a .gitignore: `**` takes folders with a dot too.
+    const globs = reads.hooks.map((h) => new RegExp(`^${h.if.slice("Read(//".length, -1).replace(/\./g, "\\.").replace(/\*\*\/?/g, ".*")}$`));
+    for (const secret of [".git-credentials", ".netrc", ".claude-work/.credentials.json", ".codex/auth.json", ".t3/userdata/secrets/key", ".grokbot-dispatcher/notify.json", ".grokbot-dispatcher/a.token", "app/.lfsconfig"]) {
+      assert.ok(globs.some((re) => re.test(`home/me/${secret}`)), `every file the guard knows starts it: ${secret}`);
+    }
   });
 
   it("match Codex's tools under either name of T3's server, and quote paths with spaces", () => {

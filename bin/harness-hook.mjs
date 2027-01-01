@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -32,6 +33,10 @@ function plainWorktree({ cwd, name }) {
   const git = (...args) => spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
   const common = git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout?.trim();
   const at = path.join(path.dirname(common || cwd), ".claude", "worktrees", name);
+  // A name used before: the worktree that has its branch, wherever it is.
+  const has = git("worktree", "list", "--porcelain").stdout?.split(/\r?\n\r?\n/).find((entry) => entry.split(/\r?\n/).includes(`branch refs/heads/worktree-${name}`));
+  const there = has && path.resolve(/^worktree (.+)$/m.exec(has)[1].trim());
+  if (there && existsSync(there) && there !== path.dirname(path.resolve(common))) return there;
   const made = git("worktree", "add", "-b", `worktree-${name}`, at, "HEAD");
   const again = made.status === 0 ? made : git("worktree", "add", at, `worktree-${name}`);
   if (again.status !== 0) throw new Error(made.stderr || "git worktree add failed");

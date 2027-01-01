@@ -90,10 +90,11 @@ describe("a delegated task that wants its own checkout", () => {
 
   for (const cli of ["claude", "codex"]) {
     it(`starts shared, with the command that gets it one from the pool (${cli})`, async () => {
-      const t = session(where, { cli, deps: { env } });
-      const { input, raw, text } = await delegate(t, { target: { instanceId: "x" }, title: "Cart" });
+      const t = session(where, { cli, deps: { env, ready: () => true } });
+      const target = { providerInstanceId: "x", model: "y" };
+      const { input, raw, text } = await delegate(t, { target, title: "Cart" });
       assert.equal(input.isolation, "shared");
-      assert.deepEqual([input.target, input.title], [{ instanceId: "x" }, "Cart"], "the rest of the call is as it was");
+      assert.deepEqual([input.target, input.title], [target, "Cart"], "the rest of the call is as it was");
       assert.match(input.task, /^This task has its own checkout, apart from its parent's\. Get it first:\n {2}node ".*grokbot-dispatcher\.mjs" worktree --worker --ticket w[0-9a-f]{8} --repo-path \S+ --base \w+\n/);
       assert.ok(input.task.includes(`--base ${head}`), "from the parent's own commit");
       assert.ok(input.task.endsWith("\n\nFix the cart."));
@@ -108,6 +109,18 @@ describe("a delegated task that wants its own checkout", () => {
     assert.equal((await delegate(t, { target: { environmentId: "other" } })).raw, null);
     assert.equal((await delegate(t, { target: { projectId: OTHER_PROJECT_UUID } })).raw, null);
     assert.ok((await delegate(t, { target: { projectId: PROJECT_UUID } })).input);
+  });
+
+  it("keeps T3's own worktree when it is for an account without these hooks", async () => {
+    const asked = [];
+    const t = session(where, { deps: { env, ready: (target) => (asked.push(target), false) } });
+    assert.equal((await delegate(t, { target: { providerInstanceId: "x", model: "y" } })).raw, null);
+    assert.equal((await delegate(t, { target: { driverKind: "codex" } })).raw, null);
+    assert.deepEqual(asked.map((a) => a.providerInstanceId ?? a.driverKind), ["x", "codex"]);
+    assert.ok((await delegate(t, { target: { model: "y" } })).input, "one that names none runs on its parent's");
+    assert.equal(asked.length, 2);
+    const real = session(where, { deps: { env } });
+    assert.equal((await delegate(real, { target: { providerInstanceId: "nobody" } })).raw, null);
   });
 
   it("can't change its parent's checkout, before or after it has its own", async () => {
@@ -126,8 +139,19 @@ describe("a delegated task that wants its own checkout", () => {
     assert.equal((await worker.edit(path.join(own, "a.txt"))).denied, false);
     assert.equal((await worker.command(`cd "${own}" && git commit -am x`)).denied, false);
 
-    await worker.stop();
+    const helper = session(where, { id: OTHER_CLAUDE_SESSION_UUID, agent: "h1" });
+    assert.match((await helper.edit("a.txt")).text, /this task's own is/, "nor can a subagent of it");
+    assert.equal((await helper.edit(path.join(own, "a.txt"))).denied, false);
+    const given = path.join(where.root, "app-wt-worker-2");
+    gitIn(where.app, "worktree", "add", "-q", "-b", "worker/h", given);
+    await withHome(where.home, () => recordWorkerCheckout({ path: given, repo: where.app, branch: "worker/h", bot: "worker", sessionId: OTHER_CLAUDE_SESSION_UUID, agentId: "h1" }));
+    assert.equal((await helper.edit(path.join(given, "a.txt"))).denied, false, "except in one it was given itself");
+    await helper.send("SubagentStop", {});
+
     const active = () => withHome(where.home, () => listWorkerCheckouts().filter((c) => isWorkerActive(c)).length);
+    await worker.send("Stop", { background_tasks: [{ id: "b1", type: "shell", status: "running" }] });
+    assert.equal(await active(), 1, "its own while something of it still runs");
+    await worker.stop();
     assert.equal(await active(), 0, "free once the task's turn ends");
     await worker.prompt("One more thing.");
     assert.equal(await active(), 1, "and its again for a follow-up");
@@ -183,8 +207,23 @@ describe("Claude Code's own worktrees", () => {
     const active = () => withHome(where.home, () => listWorkerCheckouts().filter((c) => isWorkerActive(c)).length);
     await session(where, { cwd: at }).stop();
     assert.equal(await active(), 1, "a session someone opened in it keeps it between turns");
+    await session(where, { cwd: at, agent: "2" }).send("SubagentStop", {});
+    assert.equal(await active(), 1, "another subagent that looked around in it doesn't free it");
     await session(where, { cwd: at, agent: "1" }).send("SubagentStop", {});
     assert.equal(await active(), 0);
+  });
+
+  it("are opened again by their name, wherever they are", async () => {
+    const env = { GROKBOT_DISPATCHER_BACKEND: "claude" };
+    const pool = makeApp();
+    const open = async (where, name, more = env) => (await runEntry(where, create(where, { name }), { env: more })).stdout.trim();
+    const first = await open(pool, "feature-x");
+    writeFiles(first, { "a.txt": "half done\n" });
+    assert.equal(await open(pool, "feature-x"), first);
+    assert.equal(await open(pool, "feature-x", { GROKBOT_DISPATCHER_BACKEND: "no-such-backend" }), first, "also when the pool can't be used");
+    const old = path.join(pool.app, ".claude", "worktrees", "feature-y");
+    gitIn(pool.app, "worktree", "add", "-q", "-b", "worktree-feature-y", old);
+    assert.equal(await open(pool, "feature-y"), old, "one Claude Code made before the hooks");
   });
 
   it("start where worktree.baseRef says", async () => {
@@ -220,5 +259,20 @@ describe("Claude Code's own worktrees", () => {
       assert.equal(isWorkerActive(listWorkerCheckouts()[0]), false);
     });
     assert.ok(existsSync(path.join(where.wt, "a.txt")));
+  });
+
+  it("are removed when Claude Code made them itself, unless there is something in them", async () => {
+    const where = makeApp({ worktree: true });
+    const made = (name) => {
+      const at = path.join(where.app, ".claude", "worktrees", name);
+      gitIn(where.app, "worktree", "add", "-q", "-b", `worktree-${name}`, at);
+      return at;
+    };
+    const [clean, dirty] = [made("clean"), made("dirty")];
+    writeFiles(dirty, { "a.txt": "changed\n" });
+    const remove = (at) => withHome(where.home, () => releaseWorktree({ hook_event_name: "WorktreeRemove", worktree_path: at }));
+    for (const at of [clean, dirty, where.wt, where.app]) await remove(at);
+    assert.deepEqual([clean, dirty, where.wt, where.app].map((at) => existsSync(path.join(at, "a.txt"))), [false, true, true, true], "a worktree anywhere else isn't Claude Code's to remove");
+    assert.match(gitIn(where.app, "branch", "--list", "worktree-clean"), /worktree-clean/, "its branch stays");
   });
 });

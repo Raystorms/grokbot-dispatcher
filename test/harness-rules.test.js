@@ -78,6 +78,17 @@ describe("what a rule's conditions look at", () => {
     const t = session(where);
     assert.equal((await t.command("git commit -m x")).raw, null);
     assert.match((await t.command("git add shot.png && git commit -m x")).text, /Media stays out/);
+    const fresh = async (line) => {
+      const s = session(where);
+      await s.start("compact");
+      return (await s.command(line)).text;
+    };
+    writeFiles(where.app, { "art/a.png": "x", "docs/notes.md": "n" });
+    gitIn(where.app, "add", "-N", "art/a.png");
+    assert.match(await fresh("git commit -m x art/a.png"), /Media/, "a path given to the commit itself");
+    assert.match(await fresh("cd art && git add a.png && git commit -m x"), /Media/, "a path from the folder it is run in");
+    assert.match(await fresh("git add -A && git commit -m x"), /Media/);
+    for (const line of ["git add -A docs && git commit -m x", 'git commit -m "art/a.png"', "git commit -m x b.txt"]) assert.equal(await fresh(line), "", line);
     const noGit = session(where, { id: OTHER_CLAUDE_SESSION_UUID, deps: { git: () => assert.fail("git was started") } });
     await noGit.command("ls && npm test");
     await noGit.edit("src/a.ts");

@@ -3,6 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { leadMerges } from "../lib/harness/brief.js";
 import { GUARDS } from "../lib/harness/guards/index.js";
 import { readHarnessLog } from "../lib/harness/log.js";
 import { giveGrant, GRANT_MS } from "../lib/state/harness-grants.js";
@@ -37,6 +38,8 @@ describe("fleet guards", () => {
       passed: ["git reset --soft HEAD~1", "git reset a.txt", "git checkout -- a.txt", "git restore a.txt", "git restore --staged .", "git clean -nd", "git checkout -b next", "git status"],
     });
     assert.match((await t.command("git reset --hard")).text, /1 uncommitted change this would throw away \(a\.txt\)/);
+    assert.match((await t.command("git clean -fd")).text, /1 uncommitted change this would throw away \(new\.txt\)/, "it leaves the changed file alone");
+    await check(t, "discard-changes", { stopped: ["git clean -fd .", "git clean -fd -e keep.txt"], passed: ["git clean -fd build", "git clean -fdx build/out"] });
     writeFiles(where.wt, { "a.txt": "changed\n" });
     await check(t, "discard-changes", { stopped: [`git worktree remove --force "${where.wt}"`], passed: [`git worktree remove "${where.wt}"`] });
   });
@@ -80,16 +83,23 @@ describe("fleet guards", () => {
     const open = session(makeApp({ files: { ".lfsconfig": lfs("https://lfs.example.com/app") } }));
     await check(open, "credential-print", { passed: ["cat .lfsconfig", "git config lfs.url"] });
     assert.equal((await open.tool("Read", { file_path: path.join(where.app, "a.txt") })).denied, false);
+    // From another folder it is the file named that counts, and git's own folder for its config.
+    const away = path.relative(PLAIN.app, where.app);
+    await check(session(PLAIN), "credential-print", {
+      stopped: [`cat "${where.app}/.lfsconfig"`, `cat ${away}/.lfsconfig`, `cd "${where.app}" && cat .lfsconfig`, `git -C "${where.app}" config lfs.url`, "cd ~/.codex && cat auth.json"],
+      passed: ["cat .lfsconfig", "cat auth.json"],
+    });
+    assert.ok((await session(PLAIN).tool("Read", { file_path: path.join(where.app, ".lfsconfig") })).denied);
   });
 
   it("kill-by-name: the processes every thread runs on", async () => {
     await check(session(PLAIN), "kill-by-name", {
-      stopped: ["killall node", "pkill node", "pkill -9 -x claude", "pkill -f codex", "taskkill /F /IM node.exe"],
-      passed: ["kill 1234", 'pkill -f "node server.js"', "killall Unity", "taskkill /PID 1234 /F", "pgrep node"],
+      stopped: ["killall node", "pkill node", "pkill -9 -x claude", "pkill -f codex", "taskkill /F /IM node.exe", "taskkill //F //IM node.exe", "pgrep node | xargs kill -9", "kill $(pgrep -x node)"],
+      passed: ["kill 1234", "pgrep node; kill 1234", "pgrep -f my-server | xargs kill", "ps aux | grep node", 'pkill -f "node server.js"', "killall Unity", "taskkill /PID 1234 /F", "pgrep node"],
     });
-    const ps = await session(PLAIN).tool("PowerShell", { command: "Get-Process; Stop-Process -Name node -Force" });
-    assert.ok(ps.denied);
-    assert.equal((await session(PLAIN).tool("PowerShell", { command: "Stop-Process -Id 1234" })).denied, false);
+    const ps = async (command) => (await session(PLAIN).tool("PowerShell", { command })).denied;
+    for (const line of ["Get-Process; Stop-Process -Name node -Force", "Stop-Process -Name unity,node", "Get-Process node | Stop-Process -Force", "Get-Process -Name claude | Stop-Process"]) assert.ok(await ps(line), line);
+    for (const line of ["Stop-Process -Id 1234", "Get-Process node", "Get-Process Unity | Stop-Process", "Get-Process node; Stop-Process -Id 1234"]) assert.equal(await ps(line), false, line);
   });
 
   it("machine-power: shutting down or restarting", async () => {
@@ -134,6 +144,22 @@ describe("lead-merges", () => {
     }
   });
 
+  it("holds its subagents to the brief too", async () => {
+    const where = makeApp();
+    await session(where).prompt("Fix the login page. Never merge the PR.");
+    assert.ok((await session(where, { agent: "a1" }).command(merges[0])).denied);
+    assert.equal((await session(where, { id: OTHER_CLAUDE_SESSION_UUID, agent: "a1" }).command(merges[0])).denied, false, "another thread's subagent has its own");
+  });
+
+  it("reads the brief sentence by sentence, and the last word counts", () => {
+    const says = {
+      true: ["Don't merge it until I say so.", "Merge nothing yet: the lead will merge it.", "Merge it? No, never merge your own PR.", "Stop at PR ready. Not to merge the PR.", "The maintainer merges.", "Do not self-merge the PR."],
+      false: ["Never merge the PR.\nActually, go ahead and merge it.", "Open a PR, then merge it."],
+      null: ["Should I merge it?", "Don't merge it until the tests pass.", "When a user merges two carts, keep both.", "Never merge to main.", "Who merges the PR?", "Fix the merge button."],
+    };
+    for (const [want, prompts] of Object.entries(says)) for (const p of prompts) assert.equal(String(leadMerges(p)), want, p);
+  });
+
   it("doesn't take talk about branches for it", async () => {
     for (const brief of ["Never merge to main; base on origin/development.", "Merge origin/main into your branch.", "Resolve the merge conflicts."]) {
       const t = session(makeApp());
@@ -156,6 +182,15 @@ describe("going on past a guard", () => {
     assert.ok((await t.command(`${push}; git stash`)).denied, "and not used up by a call that is stopped anyway");
     assert.equal((await t.command(push)).denied, false);
     assert.ok((await t.command(push)).denied);
+  });
+
+  it("isn't used up by a call a `before` rule holds", async () => {
+    const held = makeApp({ worktree: true, rules: { rules: [{ id: "push", command: ["git push"], before: true, text: "Check the remote." }] } });
+    await withHome(held.home, () => giveGrant({ session: CLAUDE_SESSION_UUID, guard: "force-push", reason: "Alex asked" }));
+    const t = session(held);
+    assert.match((await t.command(push)).text, /^Held once/);
+    assert.equal((await t.command(push)).denied, false);
+    assert.match((await t.command(push)).text, /guard "force-push"/);
   });
 
   it("runs out, and one for some minutes is good for every call until then", async () => {

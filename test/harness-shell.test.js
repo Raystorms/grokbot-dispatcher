@@ -29,6 +29,16 @@ describe("reading a posix shell line", () => {
     assert.ok(lines("sh <<'EOF'\ngit stash\nEOF").includes("git stash"), "a heredoc is the script when a shell reads it");
   });
 
+  it("isn't thrown off by quotes in text inside a substitution", () => {
+    const subs = (text) => run(text).map(gitCall).filter(Boolean).map((c) => c.sub);
+    const message = "git commit -m \"$(cat <<'EOF'\nDon't stop (here\nEOF\n)\" && git push --force";
+    assert.deepEqual(subs(message), ["commit", "push"]);
+    assert.deepEqual(subs("echo \"$(cat <<EOF\nit's 5 o'clock\nEOF\n)\"; git stash"), ["stash"]);
+    assert.deepEqual(subs("echo \"$(grep \")\" a.txt)\"; git stash"), ["stash"]);
+    assert.deepEqual(subs("echo $(cat <<< \"it's )\"); git stash"), ["stash"]);
+    assert.deepEqual(subs("echo $(ls # don't )\n); git stash"), ["stash"]);
+  });
+
   it("takes wrappers, assignments and keywords off", () => {
     assert.deepEqual(lines("FOO=1 sudo -u me env BAR=2 timeout 30 nice -n 5 git push --force"), ["git push --force"]);
     assert.deepEqual(lines("if true; then git stash; fi").filter((l) => l.startsWith("git")), ["git stash"]);
@@ -53,6 +63,18 @@ describe("reading a posix shell line", () => {
 
   it("reads anything without throwing", () => {
     for (const text of ["", "   ", "'", '"', "$(", "`", "<<", "a <<EOF", "((", "))", "|||", "\\", "cat <<<", "${", "a\0b", "&&&&", "bash -c"]) assert.doesNotThrow(() => run(text), text);
+  });
+});
+
+describe("Git Bash on Windows", () => {
+  const win = (text) => commandsIn(text, { shell: "posix", cwd: "C:\\Users\\me\\app", platform: "win32" });
+
+  it("has its drives as /c/", () => {
+    assert.equal(win("cd /d/work/app && git stash").at(-1).dir, "d:\\work\\app");
+    assert.equal(win("cd /cygdrive/d/work && ls").at(-1).dir, "d:\\work");
+    assert.equal(win("cd sub && ls").at(-1).dir, "C:\\Users\\me\\app\\sub");
+    assert.equal(win("cd 'D:\\work' && ls").at(-1).dir, "D:\\work");
+    assert.equal(gitCall(win("git -C /c/repos/app status")[0], "win32").dir, "c:\\repos\\app");
   });
 });
 

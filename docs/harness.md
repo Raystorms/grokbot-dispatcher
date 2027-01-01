@@ -96,7 +96,7 @@ They hold everywhere. `harness status` lists them with what they stopped last.
 
 | Guard | Stops | Instead |
 |-------|-------|---------|
-| `discard-changes` | `git reset --hard`, `checkout .`, `restore .`, `clean -f`, `worktree remove --force`, while there is uncommitted work to lose; `clean -x` always | putting back files by path |
+| `discard-changes` | `git reset --hard`, `checkout .`, `restore .`, `clean -f`, `worktree remove --force`, while there is uncommitted work to lose; `clean -x` of a whole checkout always | putting back or deleting files by path |
 | `shared-stash` | a plain `git stash`, `pop`, `clear` or `drop` in a repository with several worktrees, which share one stash | `git checkout -- <paths>`, or a WIP commit |
 | `force-push` | `git push --force`, `+branch`, `--mirror` | `--force-with-lease` |
 | `new-worktree` | `git worktree add` | `worktree --worker`, which reuses a free one |
@@ -118,11 +118,11 @@ A subagent or delegated task that needs a checkout of its own used to get a fres
 | How the worker is started | What happens |
 |---------------------------|--------------|
 | Claude Code subagent with `isolation: "worktree"`, `claude --worktree`, EnterWorktree | a hook gives Claude Code the checkout in place of a new one |
-| T3 `delegate_task` with `isolation: "worktree"` | the task starts with the command that gets its checkout, and can't change its parent's |
+| T3 `delegate_task` with `isolation: "worktree"` | the task starts with the command that gets its checkout, and can't change its parent's. One for another account goes this way only if that account has these hooks; otherwise it keeps T3's own worktree, as nothing would keep it out of its parent's |
 | T3 `t3_thread_launch` with a new worktree | the thread is started in a checkout from the pool |
 | `git worktree add` in a shell (also Codex subagents) | stopped, with the command that reuses one |
 
-All of them end in [`worktree --worker`](reference.md#worktree---worker---repo-path-path---branch-name---base-ref---skip-lfs---bot-id---ticket-id). It takes a clean checkout nobody is in, the warmest first (one that already has its Unity `Library`, `node_modules` and the like), and makes a new one only when none is free. It never reverts or cleans anything, never deletes a branch, and leaves T3's own worktree folder alone. A checkout is free again when the worker's turn ends; the next one finds its branch untouched in the repository.
+All of them end in [`worktree --worker`](reference.md#worktree---worker---repo-path-path---branch-name---base-ref---skip-lfs---bot-id---ticket-id). It takes a clean checkout nobody is in, the warmest first (one that already has its Unity `Library`, `node_modules` and the like), and makes a new one only when none is free. It never reverts or cleans anything, never deletes a branch, and leaves T3's own worktree folder alone. A checkout is free again when the worker is done (a delegated task's turn ended with nothing left running, a subagent stopped, Claude Code removed its worktree); its branch stays untouched in the repository. A name used again (`claude --worktree feature-x`) opens the worktree it had. Worktrees Claude Code made itself in `.claude/worktrees/` are still removed when it is done with them, but only without uncommitted changes.
 
 A launch to another machine, or for another project, is left as it is. So is one whose checkout can't be prepared: it goes ahead the way T3 or Claude Code does it.
 
