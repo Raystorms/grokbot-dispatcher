@@ -65,6 +65,10 @@ Your bot runs short `grokbot-dispatcher` commands on your computer. Each prints 
 - A thread that stops on a usage limit is resumed by T3 when the limit resets (auto-resume, on by default, can be turned off per thread).
 - Graceful pause (on by default at **10%** left on the 5-hour window and **2%** on the weekly one, for every bot, each configurable dispatcher-wide or per bot/thread: `--pause-at` and `--pause-at-weekly`; `off` disables either, and `--no-pause` both, for one thread): when the usage left on one of the thread's model windows drops below its threshold, a running thread—or an idle thread whose main turn completed while active background subagents or tasks are still running—is asked once to wrap up at a safe point, then compacted and resumed after the reset. Nothing is force-stopped, and a thread that finishes on its own first is reported as finished, as usual.
 
+**Rules and guards in the threads themselves**
+- [Harness rules and guards](harness.md): hooks in Claude Code and Codex give a thread a rule when it applies (it edits that folder, opens a pull request) instead of every brief carrying the whole list, and stop the actions that do damage: throwing away uncommitted work, a force push, printing a credential, killing every Node process. Each stop says why and how to go on when it was meant. Every repository owns its rules in `.grokbot-dispatcher/rules.json`.
+- Subagents and delegated tasks that need a checkout of their own get a free, warm worktree from the same pool launches use, and a new one only when none is free ([workers' checkouts](harness.md#workers-checkouts)).
+
 **Attachments**
 - Pass screenshots, logs or other files to `launch` and `send` as real T3 attachments, from a path on your computer or an `https://` link (downloaded first, size and type checked, and removed afterwards; never an address on your own machine or network). Files are checked first, so a bad file fails the command before any message goes out.
 

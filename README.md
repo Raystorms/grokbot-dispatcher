@@ -67,6 +67,7 @@ Each rule can be tuned per bot; see [Features](docs/features.md) and the [Refere
 - **Its own worktree per job.** Each job gets a worktree and branch. Free ones are reused, and nothing is ever force-cleaned or reset.
 - **Landing pull requests.** A built-in review loop stops at "PR ready, review clean". The bot can then merge after a read-only gate, or have the watcher merge once GitHub checks pass.
 - **Hand over a thread you started.** Tell your bot to claim a T3 thread and it follows it from there, woken like for its own.
+- **Rules reach a thread when they apply.** Hooks in Claude Code and Codex give it a repository's rules as it touches that part, so your briefs stay short, and stop the actions that lose work or leak a secret. See [Harness rules and guards](docs/harness.md).
 - **You stay in charge.** Open, read, type into or take over any thread, and the bot backs off until you hand it back. Secrets are never printed or passed on the command line.
 - **More than T3.** It works with T3 Code, Claude Code and Codex, on Windows and macOS.
 

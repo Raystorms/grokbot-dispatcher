@@ -88,6 +88,10 @@ The watcher can wake an OpenBot agent through a webhook routine. The wake is del
 
 What the event looks like, how it is signed, which answers are retried and the 64 KiB limit are in [the `openbot` connector](reference.md#the-openbot-connector).
 
+## Rules and guards in the threads (optional)
+
+`grokbot-dispatcher harness install --trust` adds hooks to Claude Code and Codex on this computer that give threads each repository's rules when they apply and stop the dangerous actions, next to your own hooks. What they do and how to take them out again is in [Harness rules and guards](harness.md).
+
 ## Where things are kept
 
 The tool keeps its own state in `~/.grokbot-dispatcher` (or the folder in `GROKBOT_DISPATCHER_HOME`). Details are in [Install details](reference.md#install-details) in the reference.
@@ -108,6 +112,7 @@ grokbot-dispatcher setup ui --open    # the local setup page, in your browser
 
 ## Next
 
+- [Harness rules and guards](harness.md): rules a thread gets when they apply, and guards.
 - [Features](features.md): what the bot can do, and how a wake works.
 - [Backends](backends.md): T3 Code, Claude Code and Codex, and how to watch or take over a session on each.
 - [Reference](reference.md): every command, flag and wake field.

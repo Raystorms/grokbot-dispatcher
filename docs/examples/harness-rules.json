@@ -1,0 +1,20 @@
+{
+  "about": "An example for docs/harness.md: the rules of a made-up game repository.",
+  "rules": [
+    { "id": "base", "start": true, "text": "Branch from origin/development and open pull requests against it; main only takes releases." },
+    { "id": "epic-tests", "command": ["npm test", "npm run test"], "argsNot": ["--target"], "branch": ["epic/*"], "text": "On an epic branch run the tests of what you changed (`npm test -- --target <area>`), with lint and typecheck. The full suite runs once, when the epic lands." },
+    { "id": "strings", "edit": ["src/**/*.{ts,tsx}"], "text": "No hardcoded user-facing strings: add a key to `locales/en.json` and use it. The other languages are filled in later." },
+    { "id": "art", "edit": ["game/Assets/**/*.{cs,prefab,unity}"], "text": "Build scenes from the asset packs in `game/Assets/Packs`. No primitives made in code, no flat placeholder materials, no overlay stuck on top of something that is wrong underneath." },
+    { "id": "culling", "edit": ["game/ProjectSettings/**"], "text": "Keep GPU Resident Drawer and GPU occlusion culling on, and leave QualitySettings as they are: the owner tunes them by hand." },
+    { "id": "stale-meta", "command": ["Unity"], "args": ["-runTests"], "before": true, "text": "Before a test run delete the untracked `game/Assets/Game/Editor/Enemy*.meta` files, or the import fails half an hour in." },
+    { "id": "media", "commit": ["*.{png,mp4,wav,fbx,blend}"], "text": "No renders, captures or downloaded models in git. Attach proof to the pull request instead (`gh pr create --attach`)." },
+    { "id": "proof", "command": ["gh pr create"], "before": true, "text": "A change you can see needs proof from Play Mode: screenshots or a short sRGB mp4, attached with `gh pr create --attach`. Say what each one shows." },
+    { "id": "renders", "command": ["blender"], "text": "Outputs go in `D:\\Renders\\<branch>`, never on C:. Check CPU, memory and GPU first and wait while any is at 85% or more. Delete the PNG frames once the video is made." },
+    { "id": "live-test", "prompt": ["\\blive[- ]test"], "text": "A live test runs against the dev server with mock channels, with the model key's spending capped at 1 dollar." },
+    { "id": "suite-once", "command": ["npm test", "npm run test", "Unity"], "args": ["^(?!.*--target)"], "text": "Wait for a long build or test in the same turn instead of ending it. Report the commit, the pass and fail counts, and which failures are also on development." }
+  ],
+  "guards": [
+    { "id": "owner-settings", "commit": ["game/ProjectSettings/QualitySettings.asset", "game/UserSettings/**"], "allow": "owner", "reason": "these are the owner's own settings on this machine and never go in a commit", "instead": "unstage them: `git restore --staged <path>`" }
+  ],
+  "merge": "lead"
+}
