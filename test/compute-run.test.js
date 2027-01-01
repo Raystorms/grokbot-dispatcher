@@ -36,6 +36,15 @@ const notes = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
 
 const compute = (home, args, opts) => runCli(["compute", ...args], { home, ...opts });
 
+// The CLI already bounds startup. A shorter polling deadline can abandon a still-starting worker on a busy machine.
+async function firstRunning(command, log) {
+  let finished = false;
+  const done = () => { finished = true; };
+  command.then(done, done);
+  while (!finished && !notes(log).length) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(!finished && notes(log).length === 1, "the first job must still be running");
+}
+
 async function until(what, check) {
   for (let i = 0; i < 400; i++) {
     if (await check()) return;
@@ -74,7 +83,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const long = compute(home, ["run", "--kind", "build", "--minutes", "30", "--label", "first", "--", ...noted(log, "first", 2500)]);
-    await until("the first runs", () => notes(log).length === 1);
+    await firstRunning(long, log);
     const second = compute(home, ["run", "--kind", "build", "--minutes", "20", "--label", "second", "--", ...noted(log, "second")]);
     await until("the second waits", () => Object.values(queueOf(home).jobs).some((j) => j.label === "second"));
     const short = await compute(home, ["run", "--kind", "tests", "--minutes", "1", "--", ...noted(log, "short")]);
@@ -92,7 +101,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const before = compute(home, ["run", "--kind", "tests", "--minutes", "1", "--", ...noted(log, "before", 1200)]);
-    await until("the first runs", () => notes(log).length === 1);
+    await firstRunning(before, log);
     const bench = compute(home, ["run", "--kind", "benchmark", "--minutes", "1", "--", ...noted(log, "bench", 1500)]);
     await until("the benchmark runs", () => notes(log).includes("start bench"));
     const after = ["a", "b"].map((name) => compute(home, ["run", "--kind", "tests", "--minutes", "0.1", "--", ...noted(log, name)]));
@@ -115,7 +124,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const long = compute(home, ["run", "--kind", "unity", "--minutes", "30", "--disk", "0", "--label", "import", "--", ...noted(log, "import", 2500)]);
-    await until("the import runs", () => notes(log).length === 1);
+    await firstRunning(long, log);
     const again = ["run", "--kind", "unity", "--minutes", "10", "--disk", "0", "--", ...noted(log, "tests")];
     const gaveUp = await compute(home, [...again.slice(0, 1), "--max-wait", "0", ...again.slice(1)]);
     assert.deepEqual([gaveUp.code, gaveUp.json.code], [1, "compute-wait-timeout"]);
