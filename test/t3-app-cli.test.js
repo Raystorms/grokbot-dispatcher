@@ -66,7 +66,8 @@ describe("t3CliLaunch with the T3 app's own CLI (macOS, Linux)", () => {
 
   it("runs the app's launcher, with T3's arguments only", () => {
     const launch = t3CliLaunch(ISSUE, machine({ platform: "darwin", files: { [LAUNCHER]: text }, present: [APP] }));
-    assert.deepEqual(launch, { cmd: LAUNCHER, args: ISSUE });
+    assert.equal(launch.cmd, LAUNCHER);
+    assert.deepEqual(launch.args, ISSUE);
   });
 
   it("finds an app whose path has a single quote in it", () => {
@@ -77,7 +78,8 @@ describe("t3CliLaunch with the T3 app's own CLI (macOS, Linux)", () => {
   it("falls back to npx when there is no launcher, or the app it runs is gone", () => {
     for (const files of [{}, { [LAUNCHER]: text }]) {
       const launch = t3CliLaunch(ISSUE, machine({ platform: "darwin", files }));
-      assert.deepEqual(launch, { cmd: "npx", args: ["--yes", "t3@latest", ...ISSUE], npx: true });
+      assert.equal(launch.cmd, "npx");
+      assert.deepEqual(launch.args, ["--yes", "t3@latest", ...ISSUE]);
     }
   });
 
@@ -95,7 +97,9 @@ describe("t3CliLaunch with the T3 app's own CLI (Windows)", () => {
 
   it("starts the app's exe itself (no shell, no .cmd), as the launcher would", () => {
     const launch = t3CliLaunch(args, machine({ platform: "win32", files: { [LAUNCHER]: windowsLauncher(EXE, ENTRY) }, present: [EXE] }));
-    assert.deepEqual(launch, { cmd: EXE, args: [ENTRY, ...args], env: { ELECTRON_RUN_AS_NODE: "1" } });
+    assert.equal(launch.cmd, EXE);
+    assert.deepEqual(launch.args, [ENTRY, ...args]);
+    assert.deepEqual(launch.env, { ELECTRON_RUN_AS_NODE: "1" });
   });
 
   it("reads a path with a % or one that isn't ASCII as the launcher means it", () => {

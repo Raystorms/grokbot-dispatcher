@@ -117,6 +117,7 @@ describe("auth keeper (watcher)", () => {
     assert.equal(t.told(), null);
 
     fail = true;
+    t.advance(AUTH_CHECK_MS);
     await t.keeper.check();
     await flush();
     assert.equal(t.alerts.length, 2, "a new failure");
@@ -141,6 +142,7 @@ describe("auth keeper (watcher)", () => {
     // A key T3 revoked isn't due for renewal: the check is fine, yet the refusal stands until a request works.
     const last = setup({ renewWith: () => ok(), told: next.told() });
     await last.keeper.check();
+    assert.equal(last.keeper.status().problem, null, "what was told once is not the state now");
     last.keeper.noteRequestFailed(Object.assign(new Error("T3 refused the shared T3 API key (401)"), { code: "auth-required" }));
     await flush();
     assert.deepEqual(last.alerts, []);
@@ -148,6 +150,28 @@ describe("auth keeper (watcher)", () => {
     await flush();
     assert.equal(last.keeper.status().problem, null);
     assert.equal(last.told(), null);
+  });
+
+  it("a refusal is told again after requests worked in between, though the renewal never did; at most hourly", async () => {
+    const t = setup({ renewWith: () => Promise.reject(renewFailed()) });
+    const refuse = async () => {
+      t.keeper.noteRequestFailed(Object.assign(new Error("T3 refused the shared T3 API key (401)"), { code: "auth-required" }));
+      await flush();
+    };
+    const work = async () => {
+      t.keeper.noteRequestOk();
+      await flush();
+    };
+    await refuse();
+    await work();
+    assert.equal(t.keeper.status().problem, "renew-failed");
+    await refuse();
+    await work();
+    assert.deepEqual(t.alerts.map((a) => a.problem), ["refused"], "a key that flaps is told once an hour at most");
+    t.advance(5 * DAY);
+    await refuse();
+    await refuse();
+    assert.deepEqual(t.alerts.map((a) => a.problem), ["refused", "refused"]);
   });
 
   it("an alert that reached no bot is made again, an hour later", async () => {
