@@ -6,7 +6,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, wri
 import path from "node:path";
 import { run } from "../lib/cli/commands/harness.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
-import { hooksFor } from "../lib/harness/install/hooks.js";
+import { hooksFor, runIn } from "../lib/harness/install/hooks.js";
 import { installState, withHooks } from "../lib/harness/install/merge.js";
 import { hooksReady } from "../lib/harness/install/ready.js";
 import { stableNode } from "../lib/harness/install/index.js";
@@ -304,8 +304,15 @@ describe("the hooks themselves", () => {
   });
 
   it("match Codex's tools under either name of T3's server, and quote paths with spaces", () => {
-    const codex = hooksFor("codex", { node: "C:\\Program Files\\nodejs\\node.exe", script: "C:\\Users\\me\\gd\\bin\\harness-hook.mjs" });
-    assert.equal(codex[0][1].hooks[0].command, '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\gd\\bin\\harness-hook.mjs" codex');
+    const where = { node: "C:\\Program Files\\nodejs\\node.exe", script: "C:\\Users\\me\\Alex's $app\\bin\\harness-hook.mjs" };
+    const codex = hooksFor("codex", { ...where, platform: "win32" });
+    assert.equal(codex[0][1].hooks[0].command, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\Alex''s $app\\bin\\harness-hook.mjs' codex");
+    const old = withHooks({}, hooksFor("codex", { ...where, platform: "darwin" })).settings;
+    assert.equal(old.hooks.Stop[0].hooks[0].command, `"${where.node}" "${where.script}" codex`);
+    assert.deepEqual(runIn(old), where);
+    const updated = withHooks(old, codex).settings;
+    assert.deepEqual(runIn(updated), where);
+    assert.equal(installState(updated, codex), "installed");
     const matches = (tool) => codex.some(([event, g]) => event === "PreToolUse" && new RegExp(g.matcher).test(tool));
     for (const tool of ["Bash", "apply_patch", "mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task", "mcp__t3-code__t3_thread_launch"]) assert.ok(matches(tool), tool);
     for (const tool of ["update_plan", "mcp__other__Bash", "mcp__t3-code__t3_thread_read"]) assert.ok(!matches(tool), tool);

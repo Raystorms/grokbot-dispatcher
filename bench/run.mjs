@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { readJsonSafe, writeJsonAtomic } from "../lib/json-store.js";
 import { t3UserdataDir } from "../lib/paths.js";
 import { judge } from "./lib/check.mjs";
+import { runBatch } from "./lib/batch.mjs";
 import { checkLaunch, ensureProject, runHarness, settle } from "./lib/harness.mjs";
 import { checkPlain, runPlain } from "./lib/plain.mjs";
 import { must } from "./lib/proc.mjs";
@@ -86,13 +87,20 @@ async function runStep(step, { comparison, repos, options, stamp }) {
   } else {
     result = await runHarness({ ...common, instance: options.instances[step.provider], repo: repos.harness, branch });
   }
+  const { context, beforeMs, afterMs } = result;
   const wallMs = (result.ended ?? Date.now()) - since;
+  const batch = result.dir && !result.error ? await runBatch(TASKS.find((task) => task.id === step.task), step.side, result.dir) : null;
   const verdict = result.dir ? await judge(step.task, result.dir) : { passed: false, failedChecks: [], ownTests: false, wroteTests: false };
   const usage = usageOf(result.sessions, since, options.homes);
-  if (usage && (!isSame(usage.models, [comparison.model]) || !isSame(usage.efforts, [comparison.effort]))) say(`  ran on ${usage.models.join("+")} ${usage.efforts.join("+")}, not only ${comparison.model} ${comparison.effort}`);
+  if (usage && (usage.models.some((m) => m !== comparison.model) || usage.efforts.some((e) => e !== comparison.effort))) {
+    say(`  ran on ${usage.models.join("+")} ${usage.efforts.join("+")}, expected ${comparison.model} ${comparison.effort}`);
+    result.error ??= "model-or-effort-mismatch";
+  }
   if (result.threadId) await settle(result.threadId);
   if (result.dir) await removeWorktree(repos[step.side], result.dir);
-  return { ...step, at: new Date(since).toISOString(), ...verdict, passed: verdict.passed && !result.error, error: result.error, wallMs, agentMs: result.agentMs ?? null, load, usage };
+  if (batch && !batch.passed) verdict.failedChecks.push("report batch or queue contention");
+  return { ...step, at: new Date(since).toISOString(), ...verdict, passed: verdict.passed && !result.error && !verdict.failedChecks.length,
+    error: result.error, wallMs, agentMs: result.agentMs ?? null, beforeMs, afterMs, context, batch, load, usage };
 }
 
 async function environmentOf() {
@@ -149,7 +157,7 @@ async function main(argv) {
   };
   const { problems, repos } = await prepare(config, options);
   if (problems.length) throw new Error(problems.join("; "));
-  const results = old ?? { schema: 1, label: values.label, config, environment: await environmentOf(), runs: [] };
+  const results = old ?? { schema: 2, label: values.label, config, environment: await environmentOf(), runs: [] };
   const plan = Object.fromEntries(config.comparisons.map(({ provider }) => [provider, planOf(config, provider).filter((step) => !isDone(results.runs, step))]));
   if (values["dry-run"]) return print({ ok: true, dryRun: true, runs: Object.values(plan).flat().length, workDir: options.workDir });
 

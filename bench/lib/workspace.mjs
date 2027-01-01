@@ -38,6 +38,8 @@ export async function prepareRepo(dir, { rules }) {
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, text);
   }
+  // A user's global excludes can hide dot folders even in a brand new repo.
+  if (rules) await git(repo, "add", "-f", ".grokbot-dispatcher/rules.json");
   await git(repo, "add", "-A");
   if (await git(repo, "status", "--porcelain")) await git(repo, "commit", "-qm", "shopkit");
   await git(repo, "push", "-q", "origin", "main");

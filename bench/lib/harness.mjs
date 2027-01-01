@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { cleanEnv, run } from "./proc.mjs";
-import { BENCH, withRules } from "./suite.mjs";
+import { readHarnessSession } from "../../lib/state/harness-sessions.js";
+import { readRulesFile, REPO_RULES } from "../../lib/harness/rules-file.js";
+import { BENCH, RULES } from "./suite.mjs";
 
 const DISPATCHER = path.join(BENCH, "..", "bin", "grokbot-dispatcher.mjs");
 
@@ -54,11 +56,20 @@ const launchArgs = ({ provider, instance, model, effort, repo, branch, timeoutMs
   "--title", `${provider} ${branch}`, "--worktree", "--repo-path", repo, "--branch", branch, "--review", "off", "--no-pause",
   "--runtime", "full-access", "--allow-full-access", "--prompt", "-", "--wait", "--timeout", String(Math.round(timeoutMs / 1000)),
 ];
-const promptFor = ({ provider, prompt }) => (provider === "claude" ? withRules(prompt) : prompt);
+
+/** Root session only. Count fixture texts separately so an older hook without a byte counter still gives evidence. */
+export function routedContext(sessionId) {
+  const { shown = {}, contextBytes = null } = readHarnessSession({ sessionId });
+  const keys = new Set(Object.keys(shown).map((key) => key.split("@")[0]));
+  const { rules } = readRulesFile(path.join(RULES, REPO_RULES));
+  const delivered = rules.filter((rule) => keys.has(`repo/${rule.id}`));
+  const bytes = (entries) => entries.reduce((sum, rule) => sum + Buffer.byteLength(rule.text), 0);
+  return { contextBytes, ruleBytes: bytes(delivered), allRuleBytes: bytes(rules), rules: delivered.map((rule) => rule.id) };
+}
 
 /** What a launch would be refused for, without launching (`--dry-run`). */
 export async function checkLaunch(options) {
-  const out = await dispatcher([...launchArgs(options), "--dry-run"], { input: promptFor(options) });
+  const out = await dispatcher([...launchArgs(options), "--dry-run"], { input: options.prompt });
   return out.ok ? [] : [out.error, ...(out.problems ?? []).map((problem) => problem.error)];
 }
 
@@ -68,8 +79,9 @@ export async function checkLaunch(options) {
  */
 export async function runHarness(options) {
   const { timeoutMs } = options;
-  const deadline = Date.now() + timeoutMs;
-  const out = await dispatcher(launchArgs(options), { input: promptFor(options), timeoutMs: timeoutMs + 60_000 });
+  const started = Date.now();
+  const deadline = started + timeoutMs;
+  const out = await dispatcher(launchArgs(options), { input: options.prompt, timeoutMs: timeoutMs + 60_000 });
   if (!out.ok || !out.threadId) {
     process.stderr.write(`launch failed: ${out.error ?? JSON.stringify(out).slice(0, 400)}\n`);
     return { error: out.held ? "held-for-usage" : "launch-failed", sessions: [] };
@@ -87,9 +99,15 @@ export async function runHarness(options) {
   if (stuck) await dispatcher(["interrupt", "--bot", BOT, "--thread", out.threadId]);
   const runs = [...projection.runs].sort((a, b) => a.ordinal - b.ordinal);
   const last = runs.at(-1);
-  const agentMs = last?.completedAt ? Date.parse(last.completedAt) - Date.parse(runs[0].requestedAt) : null;
+  const requested = Date.parse(runs[0]?.requestedAt);
+  const agentMs = last?.completedAt ? Date.parse(last.completedAt) - requested : null;
+  const beforeMs = Number.isFinite(requested) ? requested - started : null;
+  const afterMs = last?.completedAt ? ended - Date.parse(last.completedAt) : null;
   const error = stuck ? (asks() ? "asked-a-question" : "timeout") : last?.status === "completed" ? null : "turn-failed";
-  return { ...done, ended, agentMs, error, sessions: await sessionsOf(projection) };
+  const sessions = await sessionsOf(projection);
+  const root = projection.providerThreads.find((thread) => thread.nativeThreadRef?.nativeId);
+  const context = routedContext(root?.nativeThreadRef.nativeId);
+  return { ...done, ended, agentMs, beforeMs, afterMs, context, error: error ?? (context.rules.length ? null : "no-routed-rules"), sessions };
 }
 
 /** Settle a run's thread, so it leaves T3's list of open ones. */

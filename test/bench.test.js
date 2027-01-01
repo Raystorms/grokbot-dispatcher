@@ -6,10 +6,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { planOf } from "../bench/run.mjs";
 import { failedTests, judge, runCheck } from "../bench/lib/check.mjs";
-import { isBusy } from "../bench/lib/harness.mjs";
+import { isBusy, routedContext } from "../bench/lib/harness.mjs";
+import { runBatch } from "../bench/lib/batch.mjs";
+import { withHome } from "./cli-env.js";
+import { session } from "./harness-helpers.js";
 import { cleanEnv, findProgram, run, spawnPlan } from "../bench/lib/proc.mjs";
 import { median, renderReport, summarize } from "../bench/lib/report.mjs";
-import { BENCH, FIXTURE, TASKS, filesIn, promptOf, solutionOf, suiteHashes, withRules } from "../bench/lib/suite.mjs";
+import { BENCH, FIXTURE, TASKS, filesIn, promptOf, solutionOf, suiteHashes } from "../bench/lib/suite.mjs";
 import { claudeCalls, codexCalls, usageOf } from "../bench/lib/usage.mjs";
 import { addWorktree, checkWorkDir, prepareRepo, removeWorktree } from "../bench/lib/workspace.mjs";
 import { ROOT } from "./docs-helpers.js";
@@ -44,10 +47,17 @@ describe("bench tasks", () => {
     assert.match(suiteHashes().tasks, /^[0-9a-f]{12}$/);
   });
 
-  it("gives both sides the same task text, and Claude's harness the rules with it", () => {
-    const prompt = promptOf("csv-quotes");
-    assert.ok(withRules(prompt).startsWith(prompt));
-    assert.match(withRules(prompt), /Run `npm test` yourself/);
+  it("runs two monthly reports concurrently plain and makes the second wait in the real queue", async () => {
+    const task = TASKS.find((task) => task.batch);
+    const dir = path.join(TMP, "batch");
+    cpSync(FIXTURE, dir, { recursive: true });
+    cpSync(solutionOf(task.id), dir, { recursive: true });
+    const opts = { settings: { watchMachine: false }, deps: { computeFile: path.join(TMP, "queue.json"), pollMs: 50 } };
+    const plain = await runBatch(task, "plain", dir, opts);
+    assert.ok(plain.passed && plain.overlapMs > 0);
+    const queued = await runBatch(task, "harness", dir, opts);
+    assert.ok(queued.passed && queued.contended && queued.jobs.some((j) => j.waitedMs > 0));
+    assert.equal(queued.overlapMs, 0);
   });
 });
 
@@ -55,9 +65,18 @@ describe("bench workspace", () => {
   it("makes a repo, gives each run its own worktree, judges it and takes it away", async () => {
     const dir = path.join(TMP, "space");
     const repo = await prepareRepo(dir, { rules: true });
-    assert.ok(existsSync(path.join(repo, "AGENTS.md")));
+    assert.ok(!existsSync(path.join(repo, "AGENTS.md")));
     await prepareRepo(dir, { rules: true }); // a second benchmark uses it again
     const tree = await addWorktree(repo, "bench/x-1");
+    for (const cli of ["codex", "claude"]) {
+      const home = path.join(TMP, "home");
+      const events = session({ app: tree, home }, { cli, id: cli, deps: { fleet: [] } });
+      const texts = [await events.start(), await events.prompt(promptOf("report-last-day")), await events.edit("src/report.js")];
+      const context = await withHome(home, () => routedContext(cli));
+      assert.deepEqual(context.rules, ["scope", "money", "dates", "structure"]);
+      assert.ok(context.ruleBytes > 0 && context.ruleBytes < context.allRuleBytes);
+      assert.equal(context.contextBytes, Buffer.byteLength(texts.map((event) => event.text).join("")));
+    }
     assert.equal((await judge("split-remainder", tree)).passed, false);
     cpSync(solutionOf("split-remainder"), tree, { recursive: true });
     assert.deepEqual(await judge("split-remainder", tree), { passed: true, failedChecks: [], ownTests: true, wroteTests: false });
@@ -178,6 +197,19 @@ describe("bench report", () => {
 
   it("renders results that are still coming in", () => {
     assert.match(renderReport({ label: "x", config, environment, runs: runs.slice(0, 1) }), /\| one \| harness \| 0\/0 \| – \|/);
+  });
+
+  it("reports actual injection, missing hooks, queue waits and time on each side of the turn", () => {
+    const good = aRun("one", "harness", 1, 5000, {
+      agentMs: 2000, beforeMs: 2300, afterMs: 700,
+      context: { rules: ["dates"], ruleBytes: 42, allRuleBytes: 910, contextBytes: 70 },
+      batch: { contended: true, ms: 3000, jobs: [{ waitedMs: 0 }, { waitedMs: 1200 }] },
+    });
+    const missed = { ...good, rep: 2, passed: false, context: { ...good.context, rules: [] }, error: "no-routed-rules", batch: null };
+    const report = renderReport({ schema: 2, label: "x", config, environment, runs: [good, missed] });
+    assert.match(report, /1\/2 harness runs.*42 of 910.*70 bytes.*2\.3 s.*0\.7 s.*1\/1 harness runs.*1\.2 s/);
+    assert.match(report, /excluded \(no-routed-rules\)/);
+    assert.doesNotMatch(report, /AGENTS\.md/);
   });
 
   it("keeps every committed summary in step with its JSON", () => {

@@ -61,6 +61,25 @@ function ownTimeText(runs) {
   return own.length ? `The harness's own time around the agent's turn (launching, the worktree, noticing the end) was ${seconds(median(own))} per run at the median, ${rangeText(own, seconds)}.` : "";
 }
 
+function harnessText(runs) {
+  const live = runs.filter((r) => r.context);
+  if (!live.length) return "";
+  const routed = live.filter((r) => r.context.rules.length);
+  const mid = (fn) => median(routed.filter((r) => !r.error).map(fn));
+  const lines = [
+    `Routed fixture rules in ${routed.length}/${live.length} harness runs. Median injected rule text was ${count(mid((r) => r.context.ruleBytes))} of ${live[0].context.allRuleBytes} UTF-8 bytes. Total hook context per root session, including framing and fleet notes, was ${count(mid((r) => r.context.contextBytes))} bytes at the median (– when unavailable).`,
+    `Median time before the turn was ${seconds(mid((r) => r.beforeMs))} and after it was ${seconds(mid((r) => r.afterMs))}.`,
+  ];
+  const batches = runs.filter((r) => !r.error && r.batch);
+  if (batches.length) {
+    const on = (side) => batches.filter((r) => r.side === side).map((r) => r.batch);
+    const queued = on("harness");
+    const longest = queued.map((b) => Math.max(...b.jobs.map((j) => j.waitedMs ?? 0)));
+    lines.push(`Report batches (measured separately from wall time) contended in ${queued.filter((b) => b.contended).length}/${queued.length} harness runs. Median batch time was ${seconds(median(on("plain").map((b) => b.ms)))} plain and ${seconds(median(queued.map((b) => b.ms)))} queued. Median longest queue wait was ${seconds(median(longest))}.`);
+  }
+  return "\n\n" + lines.join(" ");
+}
+
 function comparisonText({ provider, model, effort }, { tasks, groups }, runs) {
   const groupRows = Object.entries(GROUPS).filter(([key]) => groups[key]).flatMap(([key, name]) => {
     const { plain, harness } = groups[key];
@@ -87,7 +106,7 @@ function comparisonText({ provider, model, effort }, { tasks, groups }, runs) {
 
 ${table(["Tasks", "Measure", "Plain", "Harness", "Harness ÷ plain"], groupRows)}
 
-Before doing anything, the agent's first model call held ${count(plain.startContext)} tokens on the plain side and ${count(harness.startContext)} on the harness side. ${ownTimeText(runs)}
+Before doing anything, the agent's first model call held ${count(plain.startContext)} tokens on the plain side and ${count(harness.startContext)} on the harness side. ${ownTimeText(runs)}${harnessText(runs)}
 
 ${table(["Task", "Side", "Passed", "Wall time, median (range)", "Calls", "Uncached input", "Cached input", "Output", "Wrote tests", "Used subagents"], taskRows)}
 `;
@@ -96,6 +115,7 @@ ${table(["Task", "Side", "Passed", "Wall time, median (range)", "Calls", "Uncach
 /** The markdown summary of a results file. */
 export function renderReport(results) {
   const { label, config, environment, runs } = results;
+  const routed = results.schema >= 2;
   const summary = summarize(results);
   const lost = runs.filter((run) => run.error);
   const noUsage = runs.filter((run) => !run.error && !run.usage).length;
@@ -113,7 +133,7 @@ ${config.comparisons.map((comparison) => comparisonText(comparison, summary[comp
 
 - ${config.tasks.length} tasks on a small throwaway Node repo, ${config.reps} runs of each on each side: ${config.tasks.map((task) => `\`${task.id}\`${task.parts > 1 ? ` (${task.parts} independent parts)` : ""}`).join(", ")}.
 - Every run starts in a new worktree and a new session. A run passes when a check the agent never sees and the repo's own tests both pass.
-- **Plain** is \`claude -p\` or \`codex exec\` without the user's settings, instructions, skills, plugins or MCP servers, on a repo with no rules file. **Harness** is \`grokbot-dispatcher launch --worktree --wait\` into T3 Code, with whatever the machine has installed, on the same repo with an \`AGENTS.md\`. Both have full access and get the same task text.
+- **Plain** is \`claude -p\` or \`codex exec\` without the user's settings, instructions, skills, plugins or MCP servers, on a repo with no rules file. **Harness** is \`grokbot-dispatcher launch --worktree --wait\` into T3 Code, with whatever the machine has installed, on the same repo with ${routed ? "rules in \`.grokbot-dispatcher/rules.json\`" : "an \`AGENTS.md\`"}. Both have full access and get the same task text.
 - Wall time runs from asking for the work to its end, the worktree included. Tokens come from each CLI's own session files, read the same way for both sides, subagents included.
 - The sides take turns going first. ${config.comparisons.length > 1 ? "The Claude and Codex runs go on at the same time, one run of each at a time." : "One run at a time."}
 
@@ -125,11 +145,11 @@ Environment: ${environment.platform} ${environment.arch}, ${environment.cores} c
 - The tasks are small, which is where fixed overhead shows most. Nothing here says how the two compare on long work.
 - The dispatcher's pull request and review loop is off (\`--review off\`), because the throwaway repo has no host. Real launches spend more time and tokens on it, and may catch more.
 - The harness side is this machine's own setup: another machine's skills, plugins and MCP servers give other numbers.
-- Claude Code loads a repo's \`AGENTS.md\` only in a repo the user has trusted, and the benchmark changes no settings, so the harness's Claude prompt carries the rules inline. Hooks and settings kept in the repo itself would be skipped the same way; ones installed for the user do run.
+- ${routed ? "Harness runs need evidence of routed rules to pass. The report case also requires both batch jobs to pass and the queue to serialize them." : "Claude Code loads a repo's \`AGENTS.md\` only in a repo the user has trusted, and the benchmark changes no settings, so the harness's Claude prompt carries the rules inline. Hooks and settings kept in the repo itself would be skipped the same way; ones installed for the user do run."}
 - The plain Codex side still sees the connectors and skills that come with its ChatGPT account.
 - Other work on the machine and the providers' own load are in the wall times.${load ? ` The load average at the start of a run went from ${load}, on ${environment.cores} cores. A busy machine slows the harness's own time most, as the plain side has nearly none.` : ""} T3's small calls for thread titles are not in the tokens.
 ${[
-  lost.length ? `- ${lost.length} of ${runs.length} runs did not finish their turn (${[...new Set(lost.map((run) => run.error))].join(", ")}). They count as not passed and are left out of the medians.\n` : "",
+  lost.length ? `- ${lost.length} of ${runs.length} runs ${routed ? "were excluded" : "did not finish their turn"} (${[...new Set(lost.map((run) => run.error))].join(", ")}). They count as not passed and are left out of the medians.\n` : "",
   noUsage ? `- ${noUsage} finished runs have no token figures, because their session file was not found.\n` : "",
 ].join("")}`;
 }
