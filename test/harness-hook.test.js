@@ -153,6 +153,9 @@ describe("a delegated task that wants its own checkout", () => {
     assert.equal(await active(), 1, "its own while something of it still runs");
     await worker.stop();
     assert.equal(await active(), 0, "free once the task's turn ends");
+    assert.equal((await worker.command("git status")).denied, false);
+    assert.equal(await active(), 1, "not when another Stop hook sent it back to work");
+    await worker.stop();
     await worker.prompt("One more thing.");
     assert.equal(await active(), 1, "and its again for a follow-up");
     await withHome(where.home, () => recordWorkerCheckout({ path: own, repo: where.app, branch: "worker/y", bot: "worker", ticket: "w99999999" }));
@@ -194,6 +197,18 @@ describe("a thread launched into a new worktree", () => {
     assert.equal(input.prompt, "Go.");
     assert.deepEqual([asked[0].branch, asked[0].base, asked[0].threadHolds], ["fix/a", "origin/main", true]);
     assert.match(text, /a free warm checkout, reused/);
+  });
+
+  it("starts from the repository the thread is of, also after it went into another", async () => {
+    const other = makeApp();
+    const asked = [];
+    const deps = { env: { T3CODE_THREAD_ID: THREAD_ID }, prepare: async (o) => (asked.push(o), { path: "/repos/x", branch: "b", reused: true }) };
+    await session(where, { id: "moves", deps }).start();
+    const there = session(where, { id: "moves", cwd: other.app, deps });
+    await there.tool("mcp__t3-code__t3_thread_launch", { prompt: "Go.", workspaceStrategy: { type: "worktree", branch: "b" } });
+    assert.deepEqual([asked[0].repoPath, asked[0].cwd], [where.app, where.app]);
+    const { input } = await there.tool("mcp__t3-code__delegate_task", { task: "Go.", isolation: "worktree" });
+    assert.ok(input.task.includes(`--repo-path ${where.app} `));
   });
 
   it("goes ahead as it was when that fails, or is for somewhere else", async () => {
@@ -302,12 +317,35 @@ describe("Claude Code's own worktrees", () => {
     assert.equal((await runEntry(where, create(where, { cwd: where.root, name: "x" }), { env })).code, 1);
   });
 
+  it("fail with git's words, without the login a remote's URL may have in them", async () => {
+    const where = makeApp();
+    const login = `alex:${"x".repeat(12)}`;
+    writeFileSync(path.join(where.app, ".git", "hooks", "post-checkout"), `#!/bin/sh\necho "cannot fetch https://${login}@lfs.example.com/app" >&2\nexit 1\n`, { mode: 0o755 });
+    const r = await runEntry(where, create(where), { env: { GROKBOT_DISPATCHER_BACKEND: "no-such-backend" } });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /cannot fetch .*lfs\.example\.com/);
+    assert.ok(!r.stderr.includes(login));
+  });
+
   it("stay when Claude Code is done with them, marked free", async () => {
     const where = makeApp({ worktree: true });
     await withHome(where.home, () => {
       recordWorkerCheckout({ path: where.wt, repo: where.app, branch: "feature", bot: "worker", sessionId: CLAUDE_SESSION_UUID });
-      releaseWorktree({ hook_event_name: "WorktreeRemove", worktree_path: where.wt });
+      releaseWorktree({ hook_event_name: "WorktreeRemove", session_id: CLAUDE_SESSION_UUID, worktree_path: where.wt });
       assert.equal(isWorkerActive(listWorkerCheckouts()[0]), false);
+    });
+    assert.ok(existsSync(path.join(where.wt, "a.txt")));
+  });
+
+  it("stay someone else's when the one before is only now done with them", async () => {
+    const where = makeApp({ worktree: true });
+    await withHome(where.home, () => {
+      const late = (session_id) => releaseWorktree({ hook_event_name: "WorktreeRemove", session_id, worktree_path: where.wt });
+      recordWorkerCheckout({ path: where.wt, repo: where.app, branch: "feature", bot: "worker", sessionId: OTHER_CLAUDE_SESSION_UUID, agentId: "b1" });
+      late(CLAUDE_SESSION_UUID);
+      assert.equal(isWorkerActive(listWorkerCheckouts()[0]), true);
+      late(OTHER_CLAUDE_SESSION_UUID);
+      assert.equal(isWorkerActive(listWorkerCheckouts()[0]), true, "a subagent's is free when that one stops");
     });
     assert.ok(existsSync(path.join(where.wt, "a.txt")));
   });

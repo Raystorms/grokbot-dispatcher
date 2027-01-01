@@ -2,7 +2,7 @@
 // harness.js): what a user's own settings look like after each, and which folders are theirs to change.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { run } from "../lib/cli/commands/harness.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
@@ -154,6 +154,35 @@ describe("harness update", () => {
     assert.equal(existsSync(path.join(d.home, ".codex", "hooks.json")), false);
   });
 
+  it("says so when the node or the script they run is gone", async () => {
+    const d = device({ "bin/node": "", "bin/harness-hook.mjs": "" });
+    const at = { node: path.join(d.home, "bin", "node"), script: path.join(d.home, "bin", "harness-hook.mjs") };
+    await d.harness(["install"], at);
+    const notes = async () => Object.values(byCli(await d.harness(["status"], at))).map((h) => (h.notes ?? []).filter((n) => /is gone/.test(n)).length);
+    assert.deepEqual(await notes(), [0, 0]);
+    rmSync(at.node);
+    assert.deepEqual(await notes(), [1, 1]);
+    rmSync(at.script);
+    assert.deepEqual(await notes(), [2, 2]);
+  });
+
+  it("and uninstall reach an account switched off in T3 since, where install adds none", async () => {
+    const d = device({ ".claude-two/keep": "" });
+    const t3 = (enabled) => writeFiles(d.home, { ".t3/userdata/settings.json": { providerInstances: { two: { driver: "claudeAgent", enabled, config: { homePath: "~/.claude-two" } } } } });
+    const has = () => existsSync(path.join(d.home, ".claude-two", "settings.json")) && JSON.stringify(d.read(".claude-two/settings.json")).includes("harness-hook");
+    t3(false);
+    await d.harness(["install"]);
+    assert.equal(has(), false);
+    t3(true);
+    await d.harness(["install"]);
+    assert.equal(has(), true);
+    t3(false);
+    const out = await d.harness(["uninstall"]);
+    assert.equal(has(), false);
+    assert.ok(out.homes.some((h) => h.home.endsWith(".claude-two") && h.action === "removed"));
+    assert.equal(out.skipped, undefined);
+  });
+
   it("says when a Codex hook of the user's own changed its place, as Codex then asks about it again", async () => {
     const wanted = hooksFor("codex", WHERE);
     const { settings } = withHooks({}, wanted);
@@ -252,6 +281,10 @@ describe("where the hooks go", () => {
     symlinkSync(process.execPath, link);
     assert.equal(stableNode({ env: { PATH: `/nowhere${path.delimiter}${path.dirname(link)}` } }), link);
     assert.equal(stableNode({ env: { PATH: "/nowhere" } }), process.execPath);
+    const shell = path.join(d.home, "fnm_multishells", "123_456", "bin");
+    writeFiles(shell, { keep: "" });
+    symlinkSync(process.execPath, path.join(shell, path.basename(process.execPath)));
+    assert.equal(stableNode({ env: { PATH: shell } }), process.execPath, "one a version manager makes for a shell goes with it");
   });
 });
 

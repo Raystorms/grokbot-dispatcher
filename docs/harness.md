@@ -109,7 +109,7 @@ They hold everywhere. `harness status` lists them with what they stopped last.
 
 **When it is really meant,** the message gives the command: `harness allow <guard> --session <id> --reason "<who asked, or why>"`. That lets one call through within 10 minutes; `--minutes 30` lets every matching call through for that long. Each allowance is logged with its reason in `~/.grokbot-dispatcher/harness/events.log`, and each stop without the command's text.
 
-A guard is there to catch mistakes, not to contain a thread that wants to get around it: it reads the command line, and a script can do anything.
+A guard is there to catch mistakes, not to contain a thread that wants to get around it: it reads the command line, and a script can do anything. A command whose folder is only known when it runs (`cd "$DIR" && …`) is judged as if it ran in the session's own checkout.
 
 ## Workers' checkouts
 
@@ -124,7 +124,7 @@ A subagent or delegated task that needs a checkout of its own used to get a fres
 
 All of them end in [`worktree --worker`](reference.md#worktree---worker---repo-path-path---branch-name---base-ref---skip-lfs---bot-id---ticket-id). It takes a clean checkout nobody is in, the warmest first (one that already has its Unity `Library`, `node_modules` and the like), and makes a new one only when none is free. It never reverts or cleans anything, never deletes a branch, and leaves T3's own worktree folder alone. A checkout is free again when the worker is done (a delegated task's turn ended with nothing left running, a subagent stopped, Claude Code removed its worktree); its branch stays untouched in the repository. A name used again (`claude --worktree feature-x`) opens the worktree it had. Worktrees Claude Code made itself in `.claude/worktrees/` are still removed when it is done with them, but only without uncommitted changes.
 
-A launch to another machine, or for another project, is left as it is. So is one whose checkout can't be prepared: it goes ahead the way T3 or Claude Code does it.
+A worker never gets the checkout its parent is in. A launch to another machine, or for another project, is left as it is. So is one whose checkout can't be prepared: it goes ahead the way T3 or Claude Code does it.
 
 ## What it saves
 

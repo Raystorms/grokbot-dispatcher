@@ -52,9 +52,19 @@ describe("fleet guards", () => {
     await check(t, "discard-changes", { stopped: ["git worktree remove --force ~/wt2"] });
   });
 
+  it("discard-changes: also where there is a great deal of it, or its folder is only known at run time", async () => {
+    const where = makeApp();
+    const dir = "a-folder-with-a-long-name/".repeat(4);
+    writeFiles(where.app, Object.fromEntries(Array.from({ length: 12_000 }, (_, n) => [`${dir}file-${n}.txt`, "x"])));
+    gitIn(where.app, "add", "-A");
+    const t = session(where);
+    assert.match((await t.command("git reset --hard")).text, /12000 uncommitted changes/);
+    await check(t, "discard-changes", { stopped: ['cd "$REPO" && git reset --hard', 'cd "$(git rev-parse --show-toplevel)" && git checkout .'] });
+  });
+
   it("shared-stash: a stash another worktree's thread could pop, where there are several", async () => {
     await check(session(PLAIN), "shared-stash", {
-      stopped: ["git stash", "git stash -u", "git stash push", "git stash pop", "git stash clear", "git stash drop"],
+      stopped: ['cd "$REPO" && git stash', "git stash", "git stash -u", "git stash push", "git stash pop", "git stash clear", "git stash drop"],
       passed: ["git stash list", "git stash push -u -m core-1", "git stash apply 1a2b3c", "git stash drop stash@{1}", "git stash show -p stash@{0}"],
     });
     assert.equal((await session(makeApp()).command("git stash")).denied, false, "a repository with one checkout has its stash to itself");
@@ -69,7 +79,7 @@ describe("fleet guards", () => {
 
   it("new-worktree: git worktree add, with the command that reuses one instead", async () => {
     const t = session(PLAIN);
-    await check(t, "new-worktree", { stopped: ["git worktree add ../x", "git -C . worktree add -b fix/a ../x origin/main"], passed: ["git worktree list", "git worktree prune"] });
+    await check(t, "new-worktree", { stopped: ['cd "$REPO" && git worktree add ../x', "git worktree add ../x", "git -C . worktree add -b fix/a ../x origin/main"], passed: ["git worktree list", "git worktree prune"] });
     const { text } = await t.command("git worktree add -b fix/a ../x origin/main");
     assert.match(text, /worktree --worker --repo-path \S*app --branch fix\/a --base origin\/main/);
     assert.match((await t.command("git worktree add --detach ../x abc123")).text, /--repo-path \S*app --base abc123/);
@@ -87,8 +97,8 @@ describe("fleet guards", () => {
     const where = makeApp({ files: { ".lfsconfig": lfs(`https://alex:${"x".repeat(12)}@lfs.example.com/app`) } });
     const t = session(where);
     await check(t, "credential-print", {
-      stopped: ["cat .lfsconfig", "head -3 ./.lfsconfig", "grep url .lfsconfig", "git config -f .lfsconfig --list", "git config lfs.url", "git show HEAD:.lfsconfig", "git lfs env", "GIT_CURL_VERBOSE=1 git lfs pull", "cat ~/.netrc", "cat ~/.git-credentials", "jq . ~/.codex/auth.json", "cat ~/.claude/.credentials.json", "type C:/Users/me/.claude-work/.credentials.json"],
-      passed: ["git config -f .lfsconfig --name-only --list", "grep -c url .lfsconfig", "git lfs pull", "git add .lfsconfig", "ls -la ~/.codex", "cat package.json", "git log --oneline"],
+      stopped: ["cat .lfsconfig", "head -3 ./.lfsconfig", "grep url .lfsconfig", "git config -f .lfsconfig --list", "git config lfs.url", "git config --get lfs.url", "git config get lfs.url", "git config -f .lfsconfig -l", "git show HEAD:.lfsconfig", "git lfs env", "GIT_CURL_VERBOSE=1 git lfs pull", "cat ~/.netrc", "cat ~/.git-credentials", "jq . ~/.codex/auth.json", "cat ~/.claude/.credentials.json", "type C:/Users/me/.claude-work/.credentials.json"],
+      passed: ["git config -f .lfsconfig lfs.url https://lfs.example.com/app", "git config lfs.locksverify true", "git config --unset lfs.url", "git config set lfs.url https://lfs.example.com/app", "git config -f .lfsconfig --remove-section lfs", "git config -f .lfsconfig --name-only --list", "grep -c url .lfsconfig", "git lfs pull", "git add .lfsconfig", "ls -la ~/.codex", "cat package.json", "git log --oneline"],
     });
     const { denied, text } = await t.tool("Read", { file_path: path.join(where.app, ".lfsconfig") });
     assert.ok(denied);
@@ -131,7 +141,7 @@ describe("fleet guards", () => {
 });
 
 describe("lead-merges", () => {
-  const merges = ["gh pr merge 7 --squash", "gh pr merge --auto", "gh api -X PUT repos/example/app/pulls/7/merge", "node bin/grokbot-dispatcher.mjs merge --pr 7", "grokbot-dispatcher merge-when-green --pr 7"];
+  const merges = ["gh pr merge 7 --squash", "gh pr -R example/app merge 7", "gh -R example/app pr merge 7", "gh pr --repo example/app merge 7", "gh pr merge --auto", "gh api -X PUT repos/example/app/pulls/7/merge", "node bin/grokbot-dispatcher.mjs merge --pr 7", "grokbot-dispatcher merge-when-green --pr 7"];
 
   it("lets a thread merge its own pull request where nothing says otherwise", async () => {
     const t = session(PLAIN);
@@ -167,9 +177,11 @@ describe("lead-merges", () => {
   it("reads the brief sentence by sentence, and the last word counts", () => {
     const says = {
       true: ["Don't merge it until I say so.", "Merge nothing yet: the lead will merge it.", "Merge it? No, never merge your own PR.", "Stop at PR ready. Not to merge the PR.", "The maintainer merges.", "Do not self-merge the PR.",
-        "Open a PR, don't merge.", "Do not merge.", "Never merge.", "Don't self-merge.", "Do not push or merge.", "Don't merge or close the PR.", "Branch from origin/main and open a PR, but don't merge yet.", "**Do not merge**", "Open the PR - do not merge - and report.", "Don't merge until I say so.", "Don't merge this."],
+        "Open a PR, don't merge.", "Do not merge.", "Never merge.", "Don't self-merge.", "Do not push or merge.", "Don't merge or close the PR.", "Branch from origin/main and open a PR, but don't merge yet.", "**Do not merge**", "Open the PR - do not merge - and report.", "Don't merge until I say so.", "Don't merge this.",
+        "Never merge this PR into main.", "Never squash-merge the PR.", "You may not merge the PR.", "Don't merge the PR to main yourself.", "Do not merge #12.", "You can't merge it.", "Never ever merge the PR.", "You are not allowed to merge the PR.", "Don't squash and merge the PR.", "Never merge PR #12 yourself.",
+        "Never merge the PR. Before you push, fetch origin/main and merge it.", "Never merge the PR. Then take main and merge it.", "Don't merge the PR. If there are conflicts, resolve them and merge it."],
       false: ["Never merge the PR.\nActually, go ahead and merge it.", "Open a PR, then merge it.", "Never merge the PR.\nLooks good, merge.", "Merge it yourself."],
-      null: ["Should I merge it?", "Don't merge it until the tests pass.", "When a user merges two carts, keep both.", "Never merge to main.", "Who merges the PR?", "Fix the merge button.", "Don't merge, rebase onto main.", "Never merge with conflicts.", "Don't merge this branch into yours.", "Don't wait, just start.", "Fetch main and merge."],
+      null: ["Should I merge it?", "Don't merge it until the tests pass.", "When a user merges two carts, keep both.", "Never merge to main.", "Who merges the PR?", "Fix the merge button.", "Don't merge, rebase onto main.", "Never merge with conflicts.", "Don't merge this branch into yours.", "Don't wait, just start.", "Fetch main and merge.", "Fetch origin/main and merge it.", "It may not merge cleanly."],
     };
     for (const [want, prompts] of Object.entries(says)) for (const p of prompts) assert.equal(String(leadMerges(p)), want, p);
   });

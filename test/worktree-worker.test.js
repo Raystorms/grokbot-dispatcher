@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { openWorker } from "../lib/backend/index.js";
+import { validateArgs } from "../lib/cli/commands/worktree.js";
+import { captureFailures } from "../lib/cli/output.js";
+import { parseArgv } from "../lib/cli/parse-args.js";
 import { createBusyWorktrees } from "../lib/sessions/busy-worktrees.js";
 import { updateBotEntry } from "../lib/state/bots.js";
 import { listBots } from "../lib/state/bot-migrate.js";
@@ -227,6 +230,35 @@ describe("worktree --worker", () => {
     assert.equal((await ask(r, {}, { worker: held(true), ...days })).path, task.path);
   });
 
+  it("is never the one the caller is in", async () => {
+    const one = await ask(r);
+    await done(r, one.path);
+    const mine = { repoPath: one.path, cwd: path.join(one.path, "deep", "down") };
+    mkdirSync(mine.cwd, { recursive: true });
+    assert.notEqual((await ask(r, mine)).path, one.path);
+    assert.equal(gitIn(one.path, "branch", "--show-current"), one.branch);
+    const e = await refusal(() => ask(r, { ...mine, branch: one.branch }));
+    assert.match(e.message, /which this runs in itself/);
+    // One that asks again from inside its own has it.
+    const own = await ask(r, { ticket: "w0000000d" });
+    assert.equal((await ask(r, { ticket: "w0000000d", repoPath: own.path, cwd: own.path })).action, "resume");
+  });
+
+  it("is never borrowed when the caller is in the idle one", async () => {
+    r = repos({ wt: true });
+    const idle = { index: 1, path: r.wt, branch: "feature", reusable: true, idle: { branch: "feature", threadIds: [THREAD_ID] }, reason: "idle" };
+    const prepare = async (opts) => (opts.explainOnly ? { worktrees: [idle] } : assert.fail("asked for an idle one"));
+    assert.equal((await ask(r, { repoPath: r.wt, cwd: r.wt }, { worker: workerOver([], { prepare }) })).action, "create");
+  });
+
+  it("is a launch's again that failed and is tried once more", async () => {
+    const launch = () => ask(r, { branch: "feat/x", threadHolds: true });
+    const one = await launch();
+    const two = await launch();
+    assert.deepEqual([two.action, two.path], ["resume", one.path]);
+    assert.equal((await refusal(() => ask(r, { branch: "feat/x" }))).code, "worktree-branch-checked-out", "not a worker's meanwhile");
+  });
+
   it("is no longer the worker's once a launch or a thread has it", async () => {
     const records = () => withHome(r.home, () => listWorkerCheckouts().map((c) => c.branch));
     const one = await ask(r);
@@ -296,6 +328,18 @@ describe("worktree --worker", () => {
       assert.deepEqual(listWorkerCheckouts(), []);
       assert.ok(createBusyWorktrees("worker").result().busyPaths.has(got.path));
     });
+  });
+});
+
+describe("the command's arguments", () => {
+  const checked = (...argv) => validateArgs(parseArgv(["worktree", ...argv]));
+
+  it("need no --bot or --repo-path for a worker, as a batch's dry run checks them too", async () => {
+    assert.equal(checked("--worker").repoPath, process.cwd());
+    assert.equal(checked("--worker", "--ticket", "w0000000e", "--branch", "fix/a").ticket, "w0000000e");
+    assert.deepEqual(checked("--worker", "--release", "/repos/app-wt-worker-1"), { release: "/repos/app-wt-worker-1" });
+    await assert.rejects(captureFailures(async () => checked("--worker", "--pr", "7")), /takes no --pr/);
+    await assert.rejects(captureFailures(async () => checked("--branch", "a")), /requires --bot/);
   });
 });
 

@@ -58,8 +58,17 @@ async function makeWorktree(input) {
   try {
     return plainWorktree(input);
   } catch (e) {
-    process.stderr.write(`${e.message}\n`);
+    process.stderr.write(`${await redacted(e.message)}\n`);
     process.exit(1);
+  }
+}
+
+/** git's own words may have a remote's URL in them, with a login. */
+async function redacted(text) {
+  try {
+    return (await import("../lib/redact.js")).redactSecrets(text);
+  } catch {
+    return "git could make no worktree";
   }
 }
 
