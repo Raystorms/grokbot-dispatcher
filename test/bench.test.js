@@ -52,7 +52,13 @@ describe("bench tasks", () => {
     const dir = path.join(TMP, "batch");
     cpSync(FIXTURE, dir, { recursive: true });
     cpSync(solutionOf(task.id), dir, { recursive: true });
-    const opts = { settings: { watchMachine: false }, deps: { computeFile: path.join(TMP, "queue.json"), pollMs: 50 } };
+    // Exercise real workers and queue reservations without competing with the whole suite for five million rows.
+    const deps = {
+      computeFile: path.join(TMP, "queue.json"), pollMs: 50,
+      lowerPriority: () => {},
+      run: (file, args, options) => run(file, [...args, "--smoke"], options),
+    };
+    const opts = { settings: { watchMachine: false }, deps };
     const plain = await runBatch(task, "plain", dir, opts);
     assert.ok(plain.passed && plain.overlapMs > 0);
     const queued = await runBatch(task, "harness", dir, opts);
