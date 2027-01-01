@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ensureSharedToken } from "../lib/backend/t3/auth.js";
-import { t3CliLaunch } from "../lib/backend/t3/cli-launch.js";
+import { t3CliLaunch as resolveLaunch } from "../lib/backend/t3/cli-launch.js";
 import { orchestrationHeaders } from "../lib/backend/t3/client.js";
 import { resolveToken } from "../lib/backend/t3/token-pick.js";
 import {
@@ -111,7 +111,10 @@ describe("token file validation", () => {
   });
 });
 
-describe("t3CliLaunch", () => {
+describe("t3CliLaunch without the T3 app's CLI", () => {
+  /** A T3 folder with no launcher in it, so a T3 app on the machine running the tests doesn't count. */
+  const t3CliLaunch = (args, deps) => resolveLaunch(args, { t3BaseDir: () => path.join(tmpdir(), "gd-no-t3-here"), ...deps });
+
   it("uses the GROKBOT_DISPATCHER_T3_CLI override when set", () => {
     const { cmd, args } = t3CliLaunch(["auth", "session", "issue"], {
       env: { GROKBOT_DISPATCHER_T3_CLI: "/usr/local/bin/my-t3-cli.js" },

@@ -50,7 +50,7 @@ If the user is on Windows and wants Codex, tell them it isn't available there ye
 | Check | Windows (PowerShell) | macOS / Linux | Install page if missing |
 |-------|----------------------|---------------|-------------------------|
 | Node 22 or newer | `node --version` | `node --version` | https://nodejs.org/ |
-| npx (comes with Node's npm) | `npx --version` | `npx --version` | https://nodejs.org/ |
+| npx (comes with Node's npm; for T3 Code, used only when the app's own CLI isn't there) | `npx --version` | `npx --version` | https://nodejs.org/ |
 | Git | `git --version` | `git --version` | https://git-scm.com/downloads |
 
 ### Check the backend
@@ -117,7 +117,7 @@ Then sign in to the backend the user chose, as yourself.
 grokbot-dispatcher auth
 ```
 
-This makes sure the one key all bots share exists (`~/.grokbot-dispatcher/t3-shared.token`, readable only by the user), minting one with T3's own CLI (`npx t3@latest auth session issue`, so npm fetches T3's CLI package the first time; that is part of the tool, not an app you install) if needed. It prints the file path and when the key expires (`expiresAt`), never the key; the watcher renews it before then. `--bot` is optional here. Then check that T3 answers (this is the first command that talks to the running T3; if it can't connect, ask the user to open T3 Code and wait):
+This makes sure the one key all bots share exists (`~/.grokbot-dispatcher/t3-shared.token`, readable only by the user), minting one with T3's own CLI if needed (the one in the installed T3 app; without it `npx t3@latest`, so npm fetches T3's CLI package the first time: that is part of the tool, not an app you install). It prints the file path and when the key expires (`expiresAt`), never the key; the watcher renews it before then. `--bot` is optional here. Then check that T3 answers (this is the first command that talks to the running T3; if it can't connect, ask the user to open T3 Code and wait):
 
 ```powershell
 grokbot-dispatcher projects --bot <bot-id>
