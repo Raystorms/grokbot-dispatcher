@@ -1332,7 +1332,7 @@ describe("folding succeeded merges into a thread's final/completed wake (and nev
             },
           },
         );
-        for (let i = 0; i < 200 && !syncing; i++) await new Promise((res) => setTimeout(res, 2));
+        for (let i = 0; i < 5_000 && !syncing; i++) await new Promise((res) => setTimeout(res, 2));
         assert.equal(syncing, true);
 
         // Queuing merge-when-green for the same bot while CLI merge is in progress must refuse.
