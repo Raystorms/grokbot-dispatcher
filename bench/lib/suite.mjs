@@ -10,7 +10,7 @@ export const RULES = path.join(BENCH, "harness-rules");
 /** The tasks in the order they run; `parts` is how many independent pieces each has. */
 export const TASKS = [
   { id: "split-remainder", parts: 1 },
-  { id: "report-last-day", parts: 1 },
+  { id: "report-last-day", parts: 1, batch: true },
   { id: "csv-quotes", parts: 1 },
   { id: "three-fixes", parts: 3 },
   { id: "three-features", parts: 3 },
@@ -36,9 +36,3 @@ const ENDING = "Leave the change uncommitted in the working tree; don't commit o
 export const promptOf = (task) => `${text(path.join(BENCH, "tasks", task, "prompt.md")).trim()}\n\n${ENDING}\n`;
 export const checkOf = (task) => path.join(BENCH, "tasks", task, "check.mjs");
 export const solutionOf = (task) => path.join(BENCH, "tasks", task, "solution");
-
-/**
- * The harness's prompt for Claude. Claude Code loads a repo's AGENTS.md only once the user has trusted the repo, which
- * is a setting this benchmark must not change, so the rules travel with the prompt. Codex loads the file itself.
- */
-export const withRules = (prompt) => `${prompt}\n<repo-instructions file="AGENTS.md">\n${text(path.join(RULES, "AGENTS.md")).trim()}\n</repo-instructions>\n`;

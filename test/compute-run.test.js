@@ -36,6 +36,30 @@ const notes = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
 
 const compute = (home, args, opts) => runCli(["compute", ...args], { home, ...opts });
 
+// Below-normal priority workers may take most of the CLI timeout to start during a full Windows run.
+// Stop waiting on exit, and bound even the jobs launched directly without runCli's timeout.
+async function firstRunning(command, log, ready = () => true) {
+  let finished = false;
+  const done = () => { finished = true; };
+  command.then(done, done);
+  const deadline = Date.now() + 30_000;
+  while (!finished && Date.now() < deadline) {
+    if (notes(log).length === 1 && ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(finished ? "job exited before it was ready" : "job did not start within 30 seconds");
+}
+
+async function killRunning(child, log, ready) {
+  const stopped = exited(child);
+  try {
+    await firstRunning(stopped, log, ready);
+  } finally {
+    child.kill("SIGTERM");
+    await stopped;
+  }
+}
+
 async function until(what, check) {
   for (let i = 0; i < 400; i++) {
     if (await check()) return;
@@ -74,7 +98,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const long = compute(home, ["run", "--kind", "build", "--minutes", "30", "--label", "first", "--", ...noted(log, "first", 2500)]);
-    await until("the first runs", () => notes(log).length === 1);
+    await firstRunning(long, log);
     const second = compute(home, ["run", "--kind", "build", "--minutes", "20", "--label", "second", "--", ...noted(log, "second")]);
     await until("the second waits", () => Object.values(queueOf(home).jobs).some((j) => j.label === "second"));
     const short = await compute(home, ["run", "--kind", "tests", "--minutes", "1", "--", ...noted(log, "short")]);
@@ -92,7 +116,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const before = compute(home, ["run", "--kind", "tests", "--minutes", "1", "--", ...noted(log, "before", 1200)]);
-    await until("the first runs", () => notes(log).length === 1);
+    await firstRunning(before, log);
     const bench = compute(home, ["run", "--kind", "benchmark", "--minutes", "1", "--", ...noted(log, "bench", 1500)]);
     await until("the benchmark runs", () => notes(log).includes("start bench"));
     const after = ["a", "b"].map((name) => compute(home, ["run", "--kind", "tests", "--minutes", "0.1", "--", ...noted(log, name)]));
@@ -115,7 +139,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const long = compute(home, ["run", "--kind", "unity", "--minutes", "30", "--disk", "0", "--label", "import", "--", ...noted(log, "import", 2500)]);
-    await until("the import runs", () => notes(log).length === 1);
+    await firstRunning(long, log);
     const again = ["run", "--kind", "unity", "--minutes", "10", "--disk", "0", "--", ...noted(log, "tests")];
     const gaveUp = await compute(home, [...again.slice(0, 1), "--max-wait", "0", ...again.slice(1)]);
     assert.deepEqual([gaveUp.code, gaveUp.json.code], [1, "compute-wait-timeout"]);
@@ -132,9 +156,7 @@ describe("compute run", () => {
     const home = queueHome();
     const log = path.join(home, "log");
     const child = spawn(process.execPath, [BIN, "compute", "run", "--kind", "benchmark", "--", ...noted(log, "killed", 20_000)], { env: cliEnv(home), stdio: "ignore" });
-    await until("it runs", () => notes(log).length === 1 && Object.values(queueOf(home).jobs)[0]?.childPids);
-    child.kill("SIGTERM");
-    await exited(child);
+    await killRunning(child, log, () => Object.values(queueOf(home).jobs)[0]?.childPids);
     const next = await compute(home, ["run", "--kind", "tests", "--", ...noted(log, "next")]);
     assert.equal(next.code, 0);
     assert.deepEqual(notes(log), ["start killed", "start next", "end next"]);
@@ -147,9 +169,7 @@ describe("compute run", () => {
     // A build script: the program it starts is the one that matters.
     const script = `const c=require('child_process').spawn(process.execPath,${JSON.stringify(noted(log, "editor", 20_000).slice(1))});require('fs').writeFileSync(${JSON.stringify(started)},String(c.pid));setTimeout(()=>{},20_000)`;
     const child = spawn(process.execPath, [BIN, "compute", "run", "--kind", "unity", "--disk", "0", "--", process.execPath, "-e", script], { env: cliEnv(home), stdio: "ignore" });
-    await until("the editor runs", () => notes(log).length === 1 && existsSync(started) && (!enabled || Object.values(queueOf(home).jobs)[0]?.childPids));
-    child.kill("SIGTERM");
-    await exited(child);
+    await killRunning(child, log, () => existsSync(started) && (!enabled || Object.values(queueOf(home).jobs)[0]?.childPids));
     await until("the editor is gone", () => !alive(Number(readFileSync(started, "utf8"))));
   });
 

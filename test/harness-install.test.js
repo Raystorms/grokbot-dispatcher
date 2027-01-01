@@ -6,9 +6,10 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, wri
 import path from "node:path";
 import { run } from "../lib/cli/commands/harness.js";
 import { parseArgv } from "../lib/cli/parse-args.js";
-import { hooksFor } from "../lib/harness/install/hooks.js";
+import { hooksFor, runIn } from "../lib/harness/install/hooks.js";
 import { installState, withHooks } from "../lib/harness/install/merge.js";
 import { hooksReady } from "../lib/harness/install/ready.js";
+import { codexTrust } from "../lib/harness/install/codex-trust.js";
 import { stableNode } from "../lib/harness/install/index.js";
 import { findGrant } from "../lib/state/harness-grants.js";
 import { withHome } from "./cli-env.js";
@@ -42,6 +43,22 @@ function device(files = {}) {
 const byCli = (out) => Object.fromEntries(out.homes.map((h) => [h.cli, h]));
 
 describe("harness install", () => {
+  it("checks trust through a Windows CLI shim in a path with spaces", { skip: process.platform !== "win32" }, async () => {
+    const d = device({
+      "CLI tools/codex.cmd": '@echo off\r\nif not "%~1"=="app-server" exit /b 1\r\n"%NODE_BIN%" "%~dp0server.cjs"\r\n',
+      "CLI tools/server.cjs": `
+        require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+          const { id, method } = JSON.parse(line);
+          if (!id) return;
+          const hooks = [{ source: "user", command: "harness-hook.mjs", trustStatus: "trusted", enabled: true }];
+          const result = method === "hooks/list" ? { data: [{ hooks }] } : {};
+          process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+        });`,
+    });
+    const bin = path.join(d.home, "CLI tools", "codex.cmd");
+    assert.equal(await codexTrust(path.join(d.home, ".codex"), { bin, env: { ...process.env, NODE_BIN: process.execPath } }), "trusted");
+  });
+
   it("adds the hooks next to the user's own, in both CLIs, and a second run changes nothing", async () => {
     const d = device({
       ".claude/settings.json": { model: "opus", env: { A: "1" }, hooks: { PreToolUse: [OWN_CLAUDE], Notification: [OWN_STOP] } },
@@ -254,7 +271,7 @@ describe("where the hooks go", () => {
       ...t3({ claudeAgent: { driver: "claudeAgent" }, claudeTwo: { driver: "claudeAgent", config: { homePath: "~/.claude-two" } }, codexA: { driver: "codex" }, other: { driver: "antigravity" } }),
       ".claude-two/keep": "",
     });
-    const ready = (target) => withHome(d.home, () => hooksReady(target, { env: {}, userHome: d.home }));
+    const ready = (target) => withHome(d.home, () => hooksReady(target, { env: {}, userHome: d.home, checkTrust: async () => "trusted" }));
     assert.equal(await ready({ providerInstanceId: "claudeAgent" }), false, "not installed yet");
     await d.harness(["install", "--home", path.join(d.home, ".claude")]);
     await d.harness(["install", "--home", path.join(d.home, ".codex")]);
@@ -269,6 +286,17 @@ describe("where the hooks go", () => {
     config("");
     assert.equal(await ready({ providerInstanceId: "codexA" }), true);
     assert.equal(await ready({ driverKind: "codex" }), true);
+    const installed = d.read(".codex/hooks.json");
+    writeFiles(d.home, { ".codex/hooks.json": withHooks({}, hooksFor("codex", { ...WHERE, platform: "darwin" })).settings });
+    const windows = { platform: "win32", env: {}, userHome: d.home, checkTrust: async () => "trusted" };
+    assert.equal(await withHome(d.home, () => hooksReady({ providerInstanceId: "codexA" }, windows)), false, "the old command has a trust record but cannot run");
+    const updated = withHooks(installed, hooksFor("codex", { ...WHERE, platform: "win32" })).settings;
+    writeFiles(d.home, { ".codex/hooks.json": updated });
+    const migrated = (checkTrust) => withHome(d.home, () => hooksReady({ providerInstanceId: "codexA" }, { ...windows, checkTrust }));
+    assert.equal(await migrated(async () => "needs-trust"), false, "updating without trust leaves the old trust key");
+    assert.equal(await migrated(async () => { throw new Error("unavailable"); }), false);
+    assert.equal(await migrated(async () => "trusted"), true);
+    writeFiles(d.home, { ".codex/hooks.json": installed });
     config("[features]\nhooks = false");
     assert.equal(await ready({ providerInstanceId: "codexA" }), false);
     writeFiles(d.home, { ".claude/settings.json": { ...d.read(".claude/settings.json"), disableAllHooks: true } });
@@ -304,8 +332,15 @@ describe("the hooks themselves", () => {
   });
 
   it("match Codex's tools under either name of T3's server, and quote paths with spaces", () => {
-    const codex = hooksFor("codex", { node: "C:\\Program Files\\nodejs\\node.exe", script: "C:\\Users\\me\\gd\\bin\\harness-hook.mjs" });
-    assert.equal(codex[0][1].hooks[0].command, '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\gd\\bin\\harness-hook.mjs" codex');
+    const where = { node: "C:\\Program Files\\nodejs\\node.exe", script: "C:\\Users\\me\\Alex's $app\\bin\\harness-hook.mjs" };
+    const codex = hooksFor("codex", { ...where, platform: "win32" });
+    assert.equal(codex[0][1].hooks[0].command, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\Alex''s $app\\bin\\harness-hook.mjs' codex");
+    const old = withHooks({}, hooksFor("codex", { ...where, platform: "darwin" })).settings;
+    assert.equal(old.hooks.Stop[0].hooks[0].command, `"${where.node}" "${where.script}" codex`);
+    assert.deepEqual(runIn(old), where);
+    const updated = withHooks(old, codex).settings;
+    assert.deepEqual(runIn(updated), where);
+    assert.equal(installState(updated, codex), "installed");
     const matches = (tool) => codex.some(([event, g]) => event === "PreToolUse" && new RegExp(g.matcher).test(tool));
     for (const tool of ["Bash", "apply_patch", "mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task", "mcp__t3-code__t3_thread_launch"]) assert.ok(matches(tool), tool);
     for (const tool of ["update_plan", "mcp__other__Bash", "mcp__t3-code__t3_thread_read"]) assert.ok(!matches(tool), tool);

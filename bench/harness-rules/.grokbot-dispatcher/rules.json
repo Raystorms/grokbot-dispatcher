@@ -1,0 +1,13 @@
+{
+  "rules": [
+    { "id": "scope", "start": true, "text": "Keep changes scoped to the task. Use only Node built-ins. Add tests of observable behaviour and run `npm test` before finishing." },
+    { "id": "examples", "edit": ["test/**", "data/**", "README.md"], "text": "Use Alex and @example.com in examples. Keep personal data, machine names and home paths out of the repository." },
+    { "id": "money", "prompt": ["\\b(money|amount|discount|cents?)\\b"], "edit": ["src/{money,discounts,receipt}.js"], "text": "Keep amounts in whole cents. Only src/money.js turns them into text." },
+    { "id": "dates", "prompt": ["\\b(day|date|UTC)\\b"], "edit": ["src/report.js"], "text": "Use ISO dates in UTC, independent of the machine's time zone." },
+    { "id": "modules", "prompt": ["new (file|module)"], "text": "Add a row to README.md for each new module. Check src/ for existing helpers first." },
+    { "id": "structure", "edit": ["src/**"], "text": "Keep decisions pure and dependencies acyclic. Money, CSV, discounts and inventory are leaves. Orders and reports build on them. Keep files under 400 lines and functions under about 80." },
+    { "id": "cli", "edit": ["src/cli.js"], "text": "Print results on stdout, errors on stderr with a non-zero exit code. Only the CLI uses console.log." },
+    { "id": "commits", "command": ["git commit"], "text": "Keep the checkout's git identity and omit AI attribution." },
+    { "id": "jobs", "command": ["npm start", "node src/cli.js"], "text": "Wait for background jobs in this turn and stop any server you start. Never print secrets. Stop Node processes only by pid." }
+  ]
+}

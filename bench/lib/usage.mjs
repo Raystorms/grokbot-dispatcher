@@ -19,6 +19,18 @@ function rowsOf(file) {
 const sum = (list, key) => list.reduce((total, item) => total + item[key], 0);
 const names = (values) => [...new Set(values.filter(Boolean))].sort();
 
+const selection = (calls) => ({
+  models: names(calls.map((call) => call.model)),
+  efforts: names(calls.map((call) => call.effort)),
+});
+
+/** Only the root is pinned. Helpers' calls still count in usage and their selections are reported separately. */
+export function comparisonError(usage, { model, effort }) {
+  const root = usage?.root;
+  if (!root?.complete) return "unverified-model-or-effort";
+  return root.models.some((m) => m !== model) || root.efforts.some((e) => e !== effort) ? "model-or-effort-mismatch" : null;
+}
+
 /**
  * One session's model calls, `{ input, cached, output, model, effort, version }` each: `input` is everything sent, with
  * what came from the prompt cache (`cached`) in it. Claude Code repeats a message's line as it streams; the last counts.
@@ -121,8 +133,9 @@ export function usageOf(sessions, sinceMs, homes = {}) {
     modelCalls: calls.length,
     startContext: perFile[0][0]?.input ?? null,
     subagents: perFile.length - 1,
-    models: names(calls.map((call) => call.model)),
-    efforts: names(calls.map((call) => call.effort)),
+    ...selection(calls),
+    root: { ...selection(perFile[0]), complete: perFile[0].length > 0 && perFile[0].every((call) => Boolean(call.model && call.effort)) },
+    helpers: selection(perFile.slice(1).flat()),
     cli: names(calls.map((call) => call.version)),
   };
 }

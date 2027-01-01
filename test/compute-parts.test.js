@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { cmdArgument, startOf } from "../lib/compute/child.js";
+import { cmdArgument, startOf } from "../lib/process-util.js";
 import { classifyCommand } from "../lib/compute/classify.js";
 import { assertDiskSpace, buildJob, checkoutOf } from "../lib/compute/job.js";
 import { countWatched, parseHidIdle, parseMacGpu, parsePs, parseWindowsPresence, readMachine, takeReading } from "../lib/compute/machine.js";
@@ -121,6 +121,8 @@ describe("compute: a command on Windows", () => {
 
   it("starts an .exe as it is, and a batch file through cmd.exe with its arguments escaped", () => {
     assert.deepEqual(startOf(["cargo", "build"], at(["C:\\bin\\cargo.EXE"])), { file: "C:\\bin\\cargo.EXE", args: ["build"] });
+    const bin = "C:\\Program Files\\Codex\\codex.exe";
+    assert.deepEqual(startOf([bin, "app-server"], at([bin])), { file: bin, args: ["app-server"] });
     const npm = startOf(["npm", "test", "--", "a b", "100%"], at(["C:\\node\\npm.CMD"]));
     assert.equal(npm.file, "C:\\Windows\\System32\\cmd.exe");
     assert.equal(npm.windowsVerbatimArguments, true);

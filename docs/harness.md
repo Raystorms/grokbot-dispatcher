@@ -26,6 +26,8 @@ Your own settings stay as they are. The hooks go after yours, `uninstall` takes 
 
 **Sessions already running:** Claude Code usually picks the hooks up by itself; a Codex session has them from its next start.
 
+On Windows, run `grokbot-dispatcher harness update --trust` once after upgrading from the old Codex command. PowerShell needs `&` to run a quoted executable. The old command could be trusted and still fail on every event. The [benchmark](../bench/README.md) checks for rules delivered in each live harness run.
+
 **Updating.** The hooks run this install's own code, so a new version needs nothing more. `harness status` says `outdated` when the hooks' definitions themselves changed or the install moved; `harness update` then rewrites them where they are. In Codex that asks for trust again.
 
 ## Add a rule to a repository

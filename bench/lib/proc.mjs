@@ -38,11 +38,12 @@ export function spawnPlan(file, args, platform = process.platform) {
 }
 
 /** Run a program to its end: `{ code, stdout, stderr, ms, timedOut }`. At `timeoutMs` it and all it started is stopped. */
-export function run(program, programArgs, { cwd, env = cleanEnv(), input = "", timeoutMs = 120_000 } = {}) {
+export function run(program, programArgs, { cwd, env = cleanEnv(), input = "", timeoutMs = 120_000, started: onStart } = {}) {
   const { file, args, shell } = spawnPlan(program, programArgs);
   return new Promise((resolve, reject) => {
     const started = performance.now();
     const child = spawn(file, args, { cwd, env, shell, windowsHide: true, detached: process.platform !== "win32" });
+    if (child.pid) onStart?.(child.pid);
     const out = { stdout: "", stderr: "" };
     for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", (text) => (out[name] += text));
     let stopKill = null;

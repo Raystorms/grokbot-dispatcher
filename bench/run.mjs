@@ -7,18 +7,19 @@ import { parseArgs } from "node:util";
 import { readJsonSafe, writeJsonAtomic } from "../lib/json-store.js";
 import { t3UserdataDir } from "../lib/paths.js";
 import { judge } from "./lib/check.mjs";
+import { runBatch } from "./lib/batch.mjs";
 import { checkLaunch, ensureProject, runHarness, settle } from "./lib/harness.mjs";
 import { checkPlain, runPlain } from "./lib/plain.mjs";
 import { must } from "./lib/proc.mjs";
 import { SIDES, renderReport } from "./lib/report.mjs";
 import { BENCH, TASKS, promptOf, suiteHashes } from "./lib/suite.mjs";
-import { usageOf } from "./lib/usage.mjs";
+import { comparisonError, usageOf } from "./lib/usage.mjs";
 import { addWorktree, checkWorkDir, prepareRepo, removeWorktree } from "./lib/workspace.mjs";
 
 const HELP = `npm run bench -- --label <name> [options]
 
   --label <name>       names the results: <out>/<name>.json and <name>.md
-  --resume             go on with that label's results: only the runs it doesn't have
+  --resume             retry missing runs and infrastructure errors under that label
   --reps <n>           runs of each task on each side (3)
   --tasks <a,b>        only these tasks (${TASKS.map((task) => task.id).join(", ")})
   --providers <a,b>    claude, codex (both)
@@ -71,7 +72,15 @@ export const planOf = (config, provider) =>
     config.tasks.flatMap(({ id }, at) => ((rep + at) % 2 ? SIDES : [...SIDES].reverse()).map((side) => ({ provider, task: id, side, rep }))),
   );
 
-const isDone = (runs, step) => runs.some((run) => ["provider", "task", "side", "rep"].every((key) => run[key] === step[key]));
+const sameStep = (run, step) => ["provider", "task", "side", "rep"].every((key) => run[key] === step[key]);
+
+// Keep wrong answers and agent timeouts. Replace a setup failure only once its retry ends.
+const RETRY = new Set(["launch-failed", "held-for-usage", "no-routed-rules", "unverified-model-or-effort", "model-or-effort-mismatch"]);
+export const remaining = (config, provider, runs) => planOf(config, provider).filter((step) =>
+  !runs.some((r) => sameStep(r, step) && !r.batch?.error && !RETRY.has(r.error)));
+export const withResult = (runs, run) => [...runs.filter((r) => !sameStep(r, run)), run];
+
+export const transcriptHomes = (side, options) => side === "harness" ? options.homes : {};
 
 /** One run: the work done by its side, then judged, its tokens counted, and its thread and worktree put away. */
 async function runStep(step, { comparison, repos, options, stamp }) {
@@ -86,13 +95,17 @@ async function runStep(step, { comparison, repos, options, stamp }) {
   } else {
     result = await runHarness({ ...common, instance: options.instances[step.provider], repo: repos.harness, branch });
   }
+  const { context, beforeMs, afterMs } = result;
   const wallMs = (result.ended ?? Date.now()) - since;
+  const batch = result.dir && !result.error ? await runBatch(TASKS.find((task) => task.id === step.task), step.side, result.dir) : null;
   const verdict = result.dir ? await judge(step.task, result.dir) : { passed: false, failedChecks: [], ownTests: false, wroteTests: false };
-  const usage = usageOf(result.sessions, since, options.homes);
-  if (usage && (!isSame(usage.models, [comparison.model]) || !isSame(usage.efforts, [comparison.effort]))) say(`  ran on ${usage.models.join("+")} ${usage.efforts.join("+")}, not only ${comparison.model} ${comparison.effort}`);
+  const usage = usageOf(result.sessions, since, transcriptHomes(step.side, options));
+  result.error ??= batch?.error ?? comparisonError(usage, comparison);
   if (result.threadId) await settle(result.threadId);
   if (result.dir) await removeWorktree(repos[step.side], result.dir);
-  return { ...step, at: new Date(since).toISOString(), ...verdict, passed: verdict.passed && !result.error, error: result.error, wallMs, agentMs: result.agentMs ?? null, load, usage };
+  if (batch && !batch.passed && !batch.error) verdict.failedChecks.push("report batch");
+  return { ...step, at: new Date(since).toISOString(), ...verdict, passed: verdict.passed && !result.error && !verdict.failedChecks.length,
+    error: result.error, wallMs, agentMs: result.agentMs ?? null, beforeMs, afterMs, context, batch, load, usage };
 }
 
 async function environmentOf() {
@@ -114,12 +127,13 @@ async function prepare(config, options) {
   const repos = {};
   for (const comparison of config.comparisons) {
     const { provider } = comparison;
-    problems.push(...(await checkPlain(comparison)));
     const dir = (side) => path.join(options.workDir, provider, side);
     repos[provider] = { plain: await prepareRepo(dir("plain"), { rules: false }), harness: await prepareRepo(dir("harness"), { rules: true }) };
     await ensureProject(repos[provider].harness, `harness-bench ${provider}`);
     const launch = { ...comparison, instance: options.instances[provider], repo: repos[provider].harness, branch: "bench/dry-run", prompt: promptOf(config.tasks[0].id), timeoutMs: options.timeoutMs };
-    problems.push(...(await checkLaunch(launch)));
+    const checked = await checkLaunch(launch);
+    if (checked.model) comparison.model = checked.model;
+    problems.push(...checked.problems, ...(await checkPlain(comparison)));
   }
   return { problems, repos };
 }
@@ -140,7 +154,6 @@ async function main(argv) {
   }
   const config = configOf(values);
   if (existsSync(files.json) && !values.resume) throw new Error(`There are results labelled ${values.label}: give another --label, or --resume to go on with them`);
-  if (old && !isSame(old.config, config)) throw new Error(`The ${values.label} results were made with other settings, tasks or rules: give another --label`);
   const options = {
     timeoutMs: wholeNumber("timeout", values.timeout) * 1000,
     instances: { claude: values["claude-instance"], codex: values["codex-instance"] },
@@ -149,8 +162,9 @@ async function main(argv) {
   };
   const { problems, repos } = await prepare(config, options);
   if (problems.length) throw new Error(problems.join("; "));
-  const results = old ?? { schema: 1, label: values.label, config, environment: await environmentOf(), runs: [] };
-  const plan = Object.fromEntries(config.comparisons.map(({ provider }) => [provider, planOf(config, provider).filter((step) => !isDone(results.runs, step))]));
+  if (old && !isSame(old.config, config)) throw new Error(`The ${values.label} results were made with other settings, tasks or rules: give another --label`);
+  const results = old ?? { schema: 2, label: values.label, config, environment: await environmentOf(), runs: [] };
+  const plan = Object.fromEntries(config.comparisons.map(({ provider }) => [provider, remaining(config, provider, results.runs)]));
   if (values["dry-run"]) return print({ ok: true, dryRun: true, runs: Object.values(plan).flat().length, workDir: options.workDir });
 
   mkdirSync(values.out, { recursive: true });
@@ -164,11 +178,11 @@ async function main(argv) {
     let lost = 0;
     for (const step of plan[comparison.provider]) {
       const run = await runStep(step, { comparison, repos: repos[comparison.provider], options, stamp });
-      results.runs.push(run);
+      results.runs = withResult(results.runs, run);
       save();
       say(`${step.provider} ${step.task} #${step.rep} ${step.side}: ${run.passed ? "passed" : `FAILED (${run.error ?? (run.failedChecks.join("; ") || "the repo's own tests")})`} in ${(run.wallMs / 1000).toFixed(1)} s`);
       lost = run.error ? lost + 1 : 0;
-      if (lost === MAX_LOST) throw new Error(`${step.provider}: ${MAX_LOST} runs in a row did not finish (${run.error}); fix that, then go on with --resume`);
+      if (lost === MAX_LOST) throw new Error(`${step.provider}: ${MAX_LOST} runs in a row were excluded (${run.error}); fix that, then go on with --resume`);
     }
   };
   const ended = await Promise.allSettled(config.comparisons.map(lane));

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -24,6 +24,27 @@ function writeThreadLog(file, threads) {
 }
 
 describe("worktree busy resolution", () => {
+  it("keeps aliases of held paths and project roots out of released paths, resolving afresh each time", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const root = join(dir, "real");
+    const alias = join(dir, "alias");
+    mkdirSync(root);
+    symlinkSync(root, alias, "junction");
+    const settled = ["held", "project", "free"].map((name) => ({
+      id: name, worktreePath: join(alias, name), settledAt: "2024-01-01T00:00:00Z",
+    }));
+    const shell = {
+      threads: [...settled, { id: "other", worktreePath: join(root, "held"), status: "running" }],
+      projects: [{ workspaceRoot: join(root, "project") }],
+    };
+    const read = () => resolveBusyWorktreePaths("CoreBot", { dir, token: "tok", shell });
+    assert.deepEqual([...(await read()).releasedPaths], [join(alias, "free")]);
+    rmSync(alias);
+    mkdirSync(alias);
+    assert.equal((await read()).releasedPaths.size, 3);
+  });
+
   it("a worktree this bot logged a thread on another backend for stays held: T3 can't tell whether it is settled", async () => {
     const dir = mkdtempSync(join(tmpdir(), "gd-busy-"));
     const logFile = join(dir, "grok.threads.json");

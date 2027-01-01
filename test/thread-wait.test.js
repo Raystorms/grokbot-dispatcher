@@ -52,6 +52,20 @@ describe("thread wait helpers", () => {
     assert.deepEqual(summary.pendingApproval, { id: "req-1", kind: "permission", type: "approval" });
   });
 
+  it("closes Windows poll sockets without changing the other platforms' requests", async () => {
+    for (const platform of ["win32", "darwin"]) {
+      const connections = [];
+      await waitForThreadSettled("tok", "th_1", {
+        platform, pollMs: 1, serverRuntime: { baseUrl: "http://t3.test" },
+        fetch: async (_, { headers }) => {
+          connections.push(new Headers(headers).get("connection"));
+          return Response.json({ runs: [{ status: connections.length === 1 ? "running" : "completed" }] });
+        },
+      });
+      assert.deepEqual(connections, platform === "win32" ? ["close", "close"] : [null, null]);
+    }
+  });
+
   it("--wait returns when the running turn is waiting on a question", async () => {
     let calls = 0;
     const summary = await waitForThreadSettled("tok", "t1", {
