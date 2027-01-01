@@ -314,6 +314,8 @@ describe("notify state files", () => {
     const first = readNotifyState({ stateFile });
     assert.equal(first.exists, false, "the first snapshot is still a baseline");
     assert.equal(first.state.authTold, "refused");
+    writeNotifyState({ ...first.state, authTold: undefined }, { stateFile });
+    assert.equal(readNotifyState({ stateFile }).exists, false, "nor once the problem is fixed");
     writeNotifyState({ ...first.state, lastSeenAt: "2026-10-28T00:01:00.000Z" }, { stateFile });
     assert.equal(readNotifyState({ stateFile }).exists, true);
   });

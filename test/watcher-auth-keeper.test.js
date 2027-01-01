@@ -174,6 +174,26 @@ describe("auth keeper (watcher)", () => {
     assert.deepEqual(t.alerts.map((a) => a.problem), ["refused", "refused"]);
   });
 
+  it("a renewal failure behind a refusal wake still on its way sends no second one", async () => {
+    let arrive;
+    const delivery = new Promise((r) => {
+      arrive = r;
+    });
+    const t = setup({ renewWith: () => Promise.reject(renewFailed()), reached: () => delivery });
+    t.keeper.noteRequestFailed(Object.assign(new Error("T3 refused the shared T3 API key (401)"), { code: "auth-required" }));
+    await flush();
+    t.keeper.noteRequestOk();
+    await flush();
+    assert.equal(t.keeper.status().problem, "renew-failed");
+    arrive(true);
+    await flush();
+    t.advance(AUTH_CHECK_MS);
+    await t.keeper.check();
+    await flush();
+    assert.deepEqual(t.alerts.map((a) => a.problem), ["refused"]);
+    assert.equal(t.told(), "renew-failed");
+  });
+
   it("an alert that reached no bot is made again, an hour later", async () => {
     let up = false;
     const t = setup({ renewWith: () => Promise.reject(renewFailed()), reached: () => up });

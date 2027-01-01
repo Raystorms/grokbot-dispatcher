@@ -218,7 +218,7 @@ describe("renewSharedToken", () => {
     const cli = fakeCli([], { fail: "auth: cannot open state database\n" });
     await assert.rejects(
       renewSharedToken({ reason: "refused", refusedToken: oldToken }, deps(fakeT3(), cli)),
-      (e) => e.code === "auth-renew-failed" && /t3 auth session issue failed: auth: cannot open state database/.test(e.message),
+      (e) => e.code === "auth-renew-failed" && /t3 auth session issue failed.*: auth: cannot open state database/.test(e.message),
     );
     assert.equal(readRenewRecord({ tokenPath }).failures, 1);
   });
@@ -231,10 +231,10 @@ describe("renewSharedToken", () => {
         (e) => e.message,
       );
     const home = path.dirname(tokenPath);
-    assert.match(await messageWith({ env: {}, t3BaseDir: () => path.join(home, "no-t3-here") }), /migration 190 \(run through npx t3@latest; if the T3 Code app is installed, open it once/);
+    assert.match(await messageWith({ env: {}, t3BaseDir: () => path.join(home, "no-t3-here") }), /issue failed \(run through npx t3@latest; if the T3 Code app is installed, open it once.*\): .*migration 190/);
     mkdirSync(path.join(home, "bin"));
     for (const name of ["t3", "t3.cmd"]) writeFileSync(path.join(home, "bin", name), `"${process.execPath}" "cli.mjs" %*\r\n`);
-    assert.match(await messageWith({ env: {}, t3BaseDir: () => home }), /migration 190 \(run with the installed T3 Code app's CLI\)/);
+    assert.match(await messageWith({ env: {}, t3BaseDir: () => home }), /issue failed \(run with the installed T3 Code app's CLI\): .*migration 190/);
   });
 
   it("expiring: nothing is done while more than the renewal window is left", async () => {
