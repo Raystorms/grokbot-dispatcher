@@ -139,6 +139,17 @@ describe("compute: a command on Windows", () => {
   });
 });
 
+describe("compute: the machine's reading", () => {
+  it("is taken anew when its file was damaged", async () => {
+    const machineFile = path.join(tempDir("gd-machine-"), "compute-machine.json");
+    writeFileSync(machineFile, "\0\0\0");
+    const reading = { atMs: Date.now(), cpuPercent: 12 };
+    const deps = { machineFile, takeReading: async () => reading };
+    assert.deepEqual(await readMachine(deps), reading);
+    assert.deepEqual(await readMachine({ ...deps, takeReading: () => assert.fail("the shared one still does") }), reading);
+  });
+});
+
 describe("compute: the queue's file", () => {
   it("is never taken for empty because it couldn't be read just then", () => {
     const computeFile = path.join(tempDir("gd-queue-"), "compute-queue.json");

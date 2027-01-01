@@ -2,14 +2,16 @@
 // the full suite once and where the repository runs it. Real git repositories, through the real CLI or runGate.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runGate } from "../lib/repo/gate.js";
 import { watchLeftovers } from "../lib/repo/leftovers.js";
 import { runProcess } from "../lib/repo/run.js";
+import { changesFrom } from "../lib/repo/same-code.js";
 import { testCounts } from "../lib/repo/test-counts.js";
 import { commandsFor, policyOnOrigin, runChecks, verify as verifyHere } from "../lib/repo/verify.js";
-import { fullRunsHere, parsePolicy, targetedChecks } from "../lib/repo/verify-policy.js";
+import { fullRunsHere, parsePolicy, targetedChecks, usesVerify } from "../lib/repo/verify-policy.js";
 import { readComputeQueue, updateComputeQueue } from "../lib/state/compute-store.js";
 import { runCli } from "./cli-env.js";
 import { guardChildProcesses } from "./helpers/child-guard.js";
@@ -168,6 +170,21 @@ describe("verify --full", () => {
     }
   });
 
+  it("runs where the work lands by the policy's own base, or the repository's default branch", async () => {
+    for (const base of [{ base: "main" }, {}]) {
+      const r = withPolicy((x) => ({ ...base, ...full("landing", { into: ["main"] })(x) }));
+      const out = await verify(r, "--full");
+      assert.deepEqual([out.json.deferred, ran(r)], [undefined, ["suite"]]);
+    }
+  });
+
+  it("starts anew with a damaged file of passes", async () => {
+    const r = withPolicy(full("final"));
+    writeFileSync(path.join(r.home, ".grokbot-dispatcher", "verify-results.json"), "{ half");
+    assert.equal((await verify(r, "--full")).json.checks[0].status, "pass");
+    assert.equal((await verify(r, "--full")).json.checks[0].reused, true);
+  });
+
   it("runs once when it is asked for twice at the same time", async () => {
     const r = withPolicy(full("final"));
     const queue = busyQueue(queueFile(r));
@@ -195,6 +212,9 @@ describe("verify --full", () => {
     assert.deepEqual([none.code, none.json.code], [1, "no-verify-policy"]);
     assert.match(none.json.hint, /repository's own instructions/);
     mkdirSync(path.join(r.wt, ".grokbot-dispatcher"));
+    writeFileSync(path.join(r.wt, ".grokbot-dispatcher", "verify.json"), '{"outputs":[{"path":"Builds/*","keep":1}]}');
+    const onlyOutputs = await verify(r, "--full");
+    assert.deepEqual([onlyOutputs.json.code, usesVerify(r.wt)], ["no-verify-policy", false]);
     writeFileSync(path.join(r.wt, ".grokbot-dispatcher", "verify.json"), '{"checks":{"a":{"run":"npm test"}}}');
     const broken = await verify(r);
     assert.equal(broken.json.code, "verify-policy-invalid");
@@ -211,6 +231,41 @@ describe("verify, in this process", () => {
     const out = await verifyHere({ repoPath: r.wt, full: true }, { settings: { enabled: false } }, { ...filesIn(r), run });
     assert.equal(out.ok, true);
     assert.match(out.warnings[0], /^Old output was not removed: .*ls-files/);
+  });
+
+  it("is a pass even when that can't be saved", async () => {
+    const r = withPolicy((x) => ({ checks: { suite: { run: noting(x, "suite") } }, full: { checks: ["suite"], when: "final" } }));
+    const verifyFile = path.join(r.root, "a-folder");
+    mkdirSync(verifyFile);
+    const out = await verifyHere({ repoPath: r.wt, full: true }, { settings: { enabled: false } }, { ...filesIn(r), verifyFile });
+    assert.deepEqual([out.ok, out.checks[0].status, typeof out.checks[0].notKept], [true, "pass", "string"]);
+  });
+
+  it("sees every changed file, however many", async () => {
+    const r = makeRepos();
+    const names = Array.from({ length: 4_000 }, (_, i) => `lib/${String(i).padStart(4, "0")}-${"x".repeat(80)}.js`);
+    const blob = gitIn(r.wt, "rev-parse", "HEAD:package.json");
+    execFileSync("git", ["update-index", "--index-info"], { cwd: r.wt, input: names.map((n) => `100644 ${blob}\t${n}\n`).join("") });
+    gitIn(r.wt, "commit", "-q", "-m", "many");
+    // None of them is in the working tree: each counts as deleted.
+    assert.deepEqual((await changesFrom("HEAD", r.wt)).tracked, names);
+  });
+
+  it("counts only this run's waiting against its limit, not that of an earlier one whose place it got back", async () => {
+    const r = makeRepos();
+    const MIN = 60_000;
+    let now = Date.now();
+    let freeAt = Infinity;
+    const deps = { ...filesIn(r), env: {}, now: () => now, pollMs: MIN, sleep: async (ms) => void (now += ms), readMachine: async () => ({ atMs: now, cpuPercent: 5, ramTotalGb: 64, ramFreeGb: 50, ownerIdleMs: 3_600_000, outside: now < freeAt ? { "unity-editor": 1 } : {} }) };
+    const check = (name) => ({ check: { name, run: noting(r, name), kind: "unity", needs: { diskGb: 0 }, rewrites: [] }, files: [] });
+    const state = { root: r.wt, commit: r.head, tree: r.head, branch: "feature", clean: false };
+    const run = () => runChecks([check("one"), check("two")], state, { maxWaitMs: 60 * MIN, onStart: () => (freeAt = now + 2 * MIN) }, deps);
+    await assert.rejects(run(), { code: "compute-wait-timeout" });
+    now += 10 * MIN;
+    freeAt = now + 2 * MIN;
+    const checks = await run();
+    assert.deepEqual(checks.map((c) => [c.name, c.status]), [["one", "pass"], ["two", "pass"]]);
+    assert.ok(checks[0].waitedMs >= 70 * MIN, "what it reports is all of it");
   });
 
   it("waits for its turns no longer than it may for all of them together", async () => {
@@ -305,6 +360,24 @@ describe("the gate by a repository's policy", () => {
     };
     const g = await gate(r, r.head, { computeSettings: { watchMachine: false }, onWait, scan: async () => running });
     assert.equal(g.checks.find((c) => c.name === "leftovers").status, "pass", JSON.stringify(g.checks));
+  });
+
+  it("runs npm test when the policy names no checks, only outputs", async () => {
+    const r = withPolicy(() => ({ outputs: [{ path: "Builds/*", keep: 1 }] }), { where: "main" });
+    const g = await gate(r);
+    assert.deepEqual([testsOf(g).status, testsOf(g).detail], ["pass", "3/3 passed, 0 failed"]);
+  });
+
+  it("names what one check's first command left behind, when its files need several", async () => {
+    const r = withPolicy((x) => ({ checks: { lint: { run: [...noting(x, "lint"), "{files}"] } }, otherwise: ["lint"] }), { where: "main" });
+    for (let i = 0; i < 80; i++) writeFileSync(path.join(r.wt, `${i}-${"x".repeat(100)}.js`), "1\n");
+    gitIn(r.wt, "add", "-A");
+    gitIn(r.wt, "commit", "-q", "-m", "many");
+    gitIn(r.wt, "push", "-q", "origin", "feature");
+    const scan = async () => (ran(r).length ? [{ pid: 4242, cmd: "node server.js", orphan: true }] : []);
+    const g = await gate(r, gitIn(r.wt, "rev-parse", "HEAD"), { scan });
+    assert.ok(ran(r).length > 1);
+    assert.match(g.checks.find((c) => c.name === "leftovers").detail, /still running: 4242 node server\.js/);
   });
 
   it("names what each of several checks left behind, and nothing started between them", async () => {

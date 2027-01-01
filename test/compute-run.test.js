@@ -316,6 +316,12 @@ describe("compute clean", () => {
     assert.deepEqual([out.json.removed.map((x) => x.path).sort(), out.json.kept.map((x) => x.path)], [["Builds/old", "Builds/older"], ["Builds/tracked"]]);
   });
 
+  it("keeps an output as long as one of the rules that name it does", async () => {
+    const r = builtWorktree([{ path: "Builds/*", keep: 1 }, { path: "Builds/old*", keep: 1 }]);
+    const out = await runCli(["compute", "clean", "--repo-path", r.wt], { home: r.home });
+    assert.deepEqual(out.json.removed.map((x) => x.path), ["Builds/older"]);
+  });
+
   it("asks git about many files in several calls, each short enough for a command line", async () => {
     const r = builtWorktree([]);
     mkdirSync(path.join(r.wt, "Logs"));

@@ -463,12 +463,12 @@ Removes the old build and log output the repository lists under [`outputs`](#ver
 
 ### `verify [--full] [--base <branch>] [--repo-path <path>] [--force] [--dry-run]`
 
-Checks the work in a checkout by **the repository's own policy**, `.grokbot-dispatcher/verify.json` in its root. Without the file there is no policy and nothing is assumed: `verify` fails with `no-verify-policy`, and the thread verifies as the repository's instructions say.
+Checks the work in a checkout by **the repository's own policy**, `.grokbot-dispatcher/verify.json` in its root. Without the file, or with one that names no checks (only `outputs`), there is no policy and nothing is assumed: `verify` fails with `no-verify-policy`, and the thread verifies as the repository's instructions say.
 
 - `verify`: the checks the changed files call for: everything changed since the work left its base branch, committed or not.
 - `verify --full`: the full suite, when this is where the repository runs it. Elsewhere it runs nothing and `deferred` says where the repository does.
 
-Each check goes through the [compute queue](#the-compute-queue-compute). **A check that passed on exactly this code is not run again**: on a clean checkout a pass is remembered by the commit's content, so the full suite runs once on the final commit, whether the thread, a second `verify --full` or the [gate](#gate---pr-n---repo-path-path---test-timeout-min) asks. Another commit, an uncommitted change or `--force` runs it again, and a failure is never reused. Asked for twice at the same time, the second one waits for the first and takes its pass. **Don't edit the checkout while a check waits or runs:** what it then says isn't about the commit, so the check gets `changed` (what did), its pass isn't kept, and the summary says to run it again.
+Each check goes through the [compute queue](#the-compute-queue-compute). **A check that passed on exactly this code is not run again**: on a clean checkout a pass is remembered by the commit's content, so the full suite runs once on the final commit, whether the thread, a second `verify --full` or the [gate](#gate---pr-n---repo-path-path---test-timeout-min) asks. Another commit, an uncommitted change or `--force` runs it again, and a failure is never reused. Asked for twice at the same time, the second one waits for the first and takes its pass. **Don't edit the checkout while a check waits or runs:** what it then says isn't about the commit, so the check gets `changed` (what did), its pass isn't kept, and the summary says to run it again. A pass that couldn't be saved is still one (`notKept` says why).
 
 ```json
 { "ok": true, "mode": "full", "commit": "9f3c…", "branch": "feature", "clean": true,
@@ -476,7 +476,7 @@ Each check goes through the [compute queue](#the-compute-queue-compute). **A che
   "summary": "Full suite passed at 9f3c2a1b7d4e: full pass (412/412 passed)" }
 ```
 
-A reused pass has `reused: true` with the `commit` and time it ran. When a check fails, the exit code is 1 and `code` is `verify-failed`, with the same object under `verify`; the failed check has its `exitCode` and the end of its output (`tail`), and the whole output is in its `log` (each run has its own, kept for two days). Counts are read from Node's runner, pytest, vitest, jest and cargo. `--base <branch>`: the branch the work goes into, when it isn't the policy's. `--dry-run`: only the commands it would run. When old output couldn't be removed afterwards, `warnings` says so. Codes: `no-verify-policy`, `verify-policy-invalid`, `verify-no-base`, `verify-no-commit`, `verify-failed`.
+A reused pass has `reused: true` with the `commit` and time it ran. When a check fails, the exit code is 1 and `code` is `verify-failed`, with the same object under `verify`; the failed check has its `exitCode` and the end of its output (`tail`), and the whole output is in its `log` (each run has its own, kept for two days). Counts are read from Node's runner, pytest, vitest, jest and cargo. `--base <branch>`: the branch the work goes into, when it isn't the policy's `base` (or, without one, origin's default branch). `--dry-run`: only the commands it would run. When old output couldn't be removed afterwards, `warnings` says so. Codes: `no-verify-policy`, `verify-policy-invalid`, `verify-no-base`, `verify-no-commit`, `verify-failed`.
 
 <a id="verify-policy"></a>
 
@@ -509,7 +509,7 @@ Commit `.grokbot-dispatcher/verify.json`. The repository decides all of it:
   - `"final"`: once on the final commit of each change.
   - `"landing"`: only on the branches in `branches` (`["release/*"]`) or for work going into those in `into` (`["main"]`). Everywhere else a change gets its targeted checks.
   - `"manual"`: only with `--force`.
-- `outputs`: build and log output to remove once newer output is there ([`compute clean`](#compute-clean---repo-path-path---dry-run)): `keep` the newest so many entries, or the newest that fit in `maxGb`.
+- `outputs`: build and log output to remove once newer output is there ([`compute clean`](#compute-clean---repo-path-path---dry-run)): `keep` the newest so many entries, or the newest that fit in `maxGb`. What several rules name stays while it is among the `keep` newest of one of them.
 
 The [gate](#gate---pr-n---repo-path-path---test-timeout-min), and so `merge`, follows the policy **the pull request's base branch has**, so a change can't loosen the rule it is judged by. In a worktree that has the file, the review loop a launch adds to its prompt asks for `verify --full` instead of "the full test suite".
 
