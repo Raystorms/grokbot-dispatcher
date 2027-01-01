@@ -105,7 +105,8 @@ describe("the review loop", () => {
     assert.match(text, /Create the PR/);
     assert.match(text, /Right before each review round, pick the reviewer: run `node "[^"]+grokbot-dispatcher\.mjs" pick --role review --force --compact`/);
     assert.match(text, /as its `reviewWith` says \(usage changes during a run, so pick again every round\)/);
-    assert.match(text, /at most 3 rounds/);
+    assert.match(text, /at most 2 rounds/);
+    assert.doesNotMatch(withReviewLoop("Fix it."), /\/simplify/);
     assert.match(text, /Stop early when a round flags only low-severity issues: fix those and don't review again/);
     assert.match(text, /right before calling the PR ready, run the full test suite once on the final commit and report the commit sha, the pass\/fail counts, and which failures are shared with main/);
     assert.match(text, /5\. Stop at "PR ready, review clean"/);
@@ -114,6 +115,8 @@ describe("the review loop", () => {
     const byPolicy = reviewInstruction({ verifyPolicy: true });
     assert.match(byPolicy, /right before calling the PR ready, run `node ".*grokbot-dispatcher\.mjs" verify --full` once on the final commit .* and report the commit sha/);
     assert.doesNotMatch(byPolicy, /run the full test suite once/);
+    assert.match(byPolicy, /at most 2 rounds/);
+    assert.doesNotMatch(byPolicy, /\/simplify/);
     assert.equal(withReviewLoop("Fix it.").startsWith("Fix it.\n\nWhen the code is done"), true);
   });
 
