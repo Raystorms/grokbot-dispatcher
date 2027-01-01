@@ -8,7 +8,7 @@ import { readJsonSafe, writeJsonAtomic } from "../lib/json-store.js";
 import { t3UserdataDir } from "../lib/paths.js";
 import { judge } from "./lib/check.mjs";
 import { checkLaunch, ensureProject, runHarness, settle } from "./lib/harness.mjs";
-import { plainProgram, runPlain } from "./lib/plain.mjs";
+import { checkPlain, runPlain } from "./lib/plain.mjs";
 import { must } from "./lib/proc.mjs";
 import { SIDES, renderReport } from "./lib/report.mjs";
 import { BENCH, TASKS, promptOf, suiteHashes } from "./lib/suite.mjs";
@@ -114,7 +114,7 @@ async function prepare(config, options) {
   const repos = {};
   for (const comparison of config.comparisons) {
     const { provider } = comparison;
-    if (!plainProgram(provider)) problems.push(`${provider} is not on PATH`);
+    problems.push(...(await checkPlain(comparison)));
     const dir = (side) => path.join(options.workDir, provider, side);
     repos[provider] = { plain: await prepareRepo(dir("plain"), { rules: false }), harness: await prepareRepo(dir("harness"), { rules: true }) };
     await ensureProject(repos[provider].harness, `harness-bench ${provider}`);

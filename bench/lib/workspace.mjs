@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { must, run } from "./proc.mjs";
 import { FIXTURE, RULES, filesIn } from "./suite.mjs";
 
@@ -51,10 +52,21 @@ export async function addWorktree(repo, branch) {
   return dir;
 }
 
-/** Take a run's worktree away again. A file still open on Windows can hold it: that is left, and said. */
+/**
+ * Take a run's worktree away again. On Windows a process still ending in it holds its folder: git empties it, and the
+ * empty folder is tried again for a few seconds. One that stays is left, and said.
+ */
 export async function removeWorktree(repo, dir) {
-  const result = await run("git", ["worktree", "remove", "--force", dir], { cwd: repo });
-  if (result.code !== 0) process.stderr.write(`Left a worktree behind in the work folder: ${path.basename(dir)}\n`);
+  await run("git", ["worktree", "remove", "--force", dir], { cwd: repo });
+  for (let tries = 0; existsSync(dir) && tries < 5; tries++) {
+    await sleep(1000);
+    try {
+      rmdirSync(dir); // only ever an empty folder
+    } catch {
+      /* still held, or not empty */
+    }
+  }
+  if (existsSync(dir)) process.stderr.write(`Left a worktree behind in the work folder: ${path.basename(dir)}\n`);
 }
 
 /** Files a run changed or added, committed or not. */

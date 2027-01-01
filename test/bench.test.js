@@ -88,7 +88,7 @@ describe("bench processes", () => {
   });
 
   it("runs a Windows .cmd through the shell, with plain arguments only", () => {
-    assert.deepEqual(spawnPlan("C:\\b c\\codex.cmd", ["exec", "-"], "win32"), { file: '"C:\\b c\\codex.cmd"', args: ["exec", "-"], shell: true });
+    assert.deepEqual(spawnPlan("C:\\b c\\codex.cmd", ["exec", "-"], "win32"), { file: '"C:\\b c\\codex.cmd" exec -', args: [], shell: true });
     assert.throws(() => spawnPlan("C:\\codex.cmd", ["a & b"], "win32"), /Can't pass/);
     assert.equal(spawnPlan("C:\\claude.exe", ["a & b"], "win32").shell, false);
   });

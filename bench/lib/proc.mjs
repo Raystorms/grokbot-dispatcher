@@ -34,7 +34,7 @@ export function spawnPlan(file, args, platform = process.platform) {
   if (platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return { file, args, shell: false };
   const odd = args.find((arg) => !/^[\w.,:/=-]+$/.test(arg));
   if (odd !== undefined) throw new Error(`Can't pass ${JSON.stringify(odd)} to a .cmd program`);
-  return { file: `"${file}"`, args, shell: true };
+  return { file: [`"${file}"`, ...args].join(" "), args: [], shell: true };
 }
 
 /** Run a program to its end: `{ code, stdout, stderr, ms, timedOut }`. At `timeoutMs` it and all it started is stopped. */

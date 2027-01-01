@@ -52,7 +52,16 @@ const table = (head, rows) => [head, head.map(() => "---"), ...rows].map((row) =
 
 const GROUPS = { all: "All tasks", single: "Single-edit fixes", parts: "Tasks with independent parts" };
 
-function comparisonText({ provider, model, effort }, { tasks, groups }) {
+/** The smallest and largest of `values`, shown by `show`, or null for none. */
+const rangeText = (values, show) => (values.length ? `${show(Math.min(...values))} to ${show(Math.max(...values))}` : null);
+
+/** What the harness adds around the agent's turn: launching, the worktree, and noticing the end. */
+function ownTimeText(runs) {
+  const own = runs.filter((run) => run.side === "harness" && !run.error && run.agentMs !== null).map((run) => run.wallMs - run.agentMs);
+  return own.length ? `The harness's own time around the agent's turn (launching, the worktree, noticing the end) was ${seconds(median(own))} per run at the median, ${rangeText(own, seconds)}.` : "";
+}
+
+function comparisonText({ provider, model, effort }, { tasks, groups }, runs) {
   const groupRows = Object.entries(GROUPS).filter(([key]) => groups[key]).flatMap(([key, name]) => {
     const { plain, harness } = groups[key];
     const row = (label, pick, show) => [name, label, show(pick(plain)), show(pick(harness)), change(pick(plain), pick(harness))];
@@ -78,7 +87,7 @@ function comparisonText({ provider, model, effort }, { tasks, groups }) {
 
 ${table(["Tasks", "Measure", "Plain", "Harness", "Harness ÷ plain"], groupRows)}
 
-Before doing anything, the agent's first model call held ${count(plain.startContext)} tokens on the plain side and ${count(harness.startContext)} on the harness side.
+Before doing anything, the agent's first model call held ${count(plain.startContext)} tokens on the plain side and ${count(harness.startContext)} on the harness side. ${ownTimeText(runs)}
 
 ${table(["Task", "Side", "Passed", "Wall time, median (range)", "Calls", "Uncached input", "Cached input", "Output", "Wrote tests", "Used subagents"], taskRows)}
 `;
@@ -91,6 +100,7 @@ export function renderReport(results) {
   const lost = runs.filter((run) => run.error);
   const noUsage = runs.filter((run) => !run.error && !run.usage).length;
   const days = [...new Set(runs.map((run) => run.at.slice(0, 10)))].sort().join(", ");
+  const load = rangeText(runs.map((run) => run.load).filter((value) => value !== null), (value) => value.toFixed(0));
   const list = (values) => (values.length ? values.join(", ") : "unknown");
   return `# Harness benchmark: ${label}
 
@@ -98,7 +108,7 @@ The harness (grokbot-dispatcher launching T3 Code threads, with the skills insta
 
 Below 1× the harness took less, above 1× it took more. Group figures add up the median of each task.
 
-${config.comparisons.map((comparison) => comparisonText(comparison, summary[comparison.provider])).join("\n")}
+${config.comparisons.map((comparison) => comparisonText(comparison, summary[comparison.provider], runs.filter((run) => run.provider === comparison.provider))).join("\n")}
 ## Method
 
 - ${config.tasks.length} tasks on a small throwaway Node repo, ${config.reps} runs of each on each side: ${config.tasks.map((task) => `\`${task.id}\`${task.parts > 1 ? ` (${task.parts} independent parts)` : ""}`).join(", ")}.
@@ -117,7 +127,7 @@ Environment: ${environment.platform} ${environment.arch}, ${environment.cores} c
 - The harness side is this machine's own setup: another machine's skills, plugins and MCP servers give other numbers.
 - Claude Code loads a repo's \`AGENTS.md\` only in a repo the user has trusted, and the benchmark changes no settings, so the harness's Claude prompt carries the rules inline. Hooks and settings kept in the repo itself would be skipped the same way; ones installed for the user do run.
 - The plain Codex side still sees the connectors and skills that come with its ChatGPT account.
-- Other work on the machine and the providers' own load are in the wall times. T3's small calls for thread titles are not in the tokens.
+- Other work on the machine and the providers' own load are in the wall times.${load ? ` The load average at the start of a run went from ${load}, on ${environment.cores} cores. A busy machine slows the harness's own time most, as the plain side has nearly none.` : ""} T3's small calls for thread titles are not in the tokens.
 ${[
   lost.length ? `- ${lost.length} of ${runs.length} runs did not finish their turn (${[...new Set(lost.map((run) => run.error))].join(", ")}). They count as not passed and are left out of the medians.\n` : "",
   noUsage ? `- ${noUsage} finished runs have no token figures, because their session file was not found.\n` : "",

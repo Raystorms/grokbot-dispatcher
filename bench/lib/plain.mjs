@@ -2,7 +2,7 @@ import { findProgram, run } from "./proc.mjs";
 
 /**
  * The plain CLIs, headless, as they come: none of the user's own settings, instructions, skills, plugins or MCP servers.
- * The prompt goes in on stdin, so no shell ever quotes it. Full access matches what the harness's threads run with.
+ * The effort is a config key for Codex: `codex exec` has `--effort` only from 0.180. The prompt goes in on stdin, so no shell ever quotes it. Full access matches what the harness's threads run with.
  */
 const CLIS = {
   claude: {
@@ -13,7 +13,7 @@ const CLIS = {
     },
   },
   codex: {
-    args: ({ model, effort }) => ["exec", "--json", "--ignore-user-config", "-m", model, "--effort", effort, "--dangerously-bypass-approvals-and-sandbox", "-"],
+    args: ({ model, effort }) => ["exec", "--json", "--ignore-user-config", "-m", model, "-c", `model_reasoning_effort=${effort}`, "--dangerously-bypass-approvals-and-sandbox", "-"],
     session(stdout) {
       const events = stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
       return { id: events.find((event) => event.type === "thread.started")?.thread_id, ok: events.some((event) => event.type === "turn.completed") };
@@ -22,6 +22,15 @@ const CLIS = {
 };
 
 export const plainProgram = (provider) => findProgram(provider);
+
+/** What stands in the way of a plain run: no such program, or a version that refuses the arguments (`--help` ends it before any turn). */
+export async function checkPlain({ provider, model, effort }) {
+  const program = plainProgram(provider);
+  if (!program) return [`${provider} is not on PATH`];
+  const args = CLIS[provider].args({ model, effort }).filter((arg) => arg !== "-");
+  const result = await run(program, [...args, "--help"]);
+  return result.code === 0 ? [] : [`${provider} refused its arguments: ${(result.stderr || result.stdout).trim().split("\n")[0]}`];
+}
 
 /** One run of a plain CLI in `dir`: `{ error, agentMs, sessions }`, `error` null when its turn finished. */
 export async function runPlain({ provider, model, effort, prompt, dir, timeoutMs }) {
