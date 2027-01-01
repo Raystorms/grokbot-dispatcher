@@ -72,6 +72,12 @@ describe("lazy watcher start", () => {
 });
 
 describe("error text", () => {
+  it("never repeats a login a URL has in it, and leaves the rest of the URL", () => {
+    assert.equal(redactSecrets("cannot fetch https://alex:hunter2@lfs.example.com/app: 403"), "cannot fetch https://[redacted]@lfs.example.com/app: 403");
+    assert.equal(redactSecrets("https://x-access-token:abc@example.com/a.git"), "https://[redacted]@example.com/a.git");
+    for (const plain of ["http://localhost:4173/?a=1", "git@example.com:app.git", "https://example.com/@alex"]) assert.equal(redactSecrets(plain), plain);
+  });
+
   it("redacts tokens and keys but keeps ids, instance names and error tags readable", () => {
     const id = THREAD_ID;
     const text = redactSecrets(

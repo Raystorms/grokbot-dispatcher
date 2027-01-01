@@ -1,0 +1,47 @@
+{
+  "about": "The generic rules every fleet gets (docs/harness.md). A fleet's own go in ~/.grokbot-dispatcher/harness-rules.json, a repository's in its .grokbot-dispatcher/rules.json.",
+  "rules": [
+    {
+      "id": "unity-background",
+      "command": [
+        "Unity",
+        "Unity-Editor",
+        "unity-editor"
+      ],
+      "repoHas": [
+        "*/ProjectSettings/ProjectVersion.txt"
+      ],
+      "text": "Unity runs in the background only (-batchmode, closed when done), one editor at a time on a machine: put `grokbot-dispatcher compute run --` in front of the command, which waits for its turn. Builds go to one output folder that is reused (`--output <dir>`, which also checks the free disk space)."
+    },
+    {
+      "id": "unity-churn",
+      "command": [
+        "git add",
+        "git commit"
+      ],
+      "repoHas": [
+        "*/ProjectSettings/ProjectVersion.txt"
+      ],
+      "text": "Stage only the files you changed. Undo what Unity rewrote by itself (soundbanks, font atlases, materials, line endings in generated code) with `git checkout -- <paths>`, never with a stash, and leave project or quality settings someone else changed as they are."
+    }
+  ],
+  "guards": [
+    {
+      "id": "unity-focus",
+      "command": [
+        "Unity",
+        "Unity-Editor",
+        "unity-editor"
+      ],
+      "argsNot": [
+        "-batch[mM]ode\\b"
+      ],
+      "repoHas": [
+        "*/ProjectSettings/ProjectVersion.txt"
+      ],
+      "allow": "owner",
+      "reason": "without -batchmode this opens the Unity editor window, which takes the focus from whoever is at the machine.",
+      "instead": "add `-batchmode` (and `-quit`, or close it when done)"
+    }
+  ]
+}

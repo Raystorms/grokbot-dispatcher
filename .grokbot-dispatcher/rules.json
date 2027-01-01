@@ -1,0 +1,22 @@
+{
+  "about": "This repository's rules for the threads that work on it, given when they apply (docs/harness.md). AGENTS.md has the rest.",
+  "rules": [
+    {
+      "id": "before-pr",
+      "command": ["gh pr create"],
+      "before": true,
+      "text": "Before the pull request: merge the latest `origin/main`, run `npm test`, and run `node scripts/privacy-scan.mjs --base origin/main --head HEAD`. CI is off here, so these are the only checks. Leave AI attribution out of the text."
+    },
+    {
+      "id": "fixtures",
+      "edit": ["test/**/*.js"],
+      "text": "Ids, secrets and URLs in tests come from `test/fixtures.js`. Assert on what the module exports, not on how its state file looks."
+    },
+    {
+      "id": "docs-first",
+      "edit": ["README.md", "docs/features.md", "docs/install.md", "docs/backends.md", "docs/bot-setup.md", "skills/**"],
+      "text": "`docs/reference.md` is changed first, then the other pages that mention the feature. Skills stay generic."
+    }
+  ],
+  "merge": "lead"
+}

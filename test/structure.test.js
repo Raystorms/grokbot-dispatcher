@@ -26,6 +26,7 @@ import { PROVIDERS } from "../lib/usage/providers.js";
 import { KINDS } from "../lib/wake/kinds/index.js";
 import { STAGES } from "../lib/cli/launch/stages/index.js";
 import { GATES } from "../lib/watcher/core/gates/index.js";
+import { GUARDS } from "../lib/harness/guards/index.js";
 import { COMMAND_MODULES } from "../lib/cli/commands/index.js";
 import { commandHelp } from "../lib/cli/help.js";
 import { dynamicImportsIn, loadsIn } from "./import-scan.js";
@@ -93,7 +94,7 @@ const LAYERS = [
   // The services. They reach a backend only through its contract (lib/backend/index.js), which sits above them; the
   // tray is the watcher's tray icon, a service like the connectors, stats reads the machine, and compute is its queue for
   // heavy jobs.
-  ...["worktree", "repo", "sessions", "notifiers", "tray", "stats", "compute"].map((name) => ({ name, rank: 3, match: under(`lib/${name}/`), mayUse: ["backend contract"] })),
+  ...["worktree", "repo", "sessions", "notifiers", "tray", "stats", "compute", "harness"].map((name) => ({ name, rank: 3, match: under(`lib/${name}/`), mayUse: ["backend contract"] })),
   { name: "backend", rank: 4, match: (rel) => /^lib\/backend\/[^/]+\//.test(rel) },
   // The contract registers every backend, so it sits above them (builtins.js: each built-in one's descriptor, which
   // loads it); status.js is its health read for doctor and setup.
@@ -172,7 +173,7 @@ const FUNCTION_CEILINGS = {
   "lib/setup-ui/page-client.js#initStatusMode": 671,
   "lib/tray/index.js#startTray": 153,
   "lib/watcher/runtime.js#runWatcher": 308,
-  "lib/worktree/prepare.js#runWorktreeCommand": 254, // PR 15
+  "lib/worktree/prepare.js#runWorktreeCommand": 244, // PR 15
 };
 
 /**
@@ -400,6 +401,20 @@ describe("structure: the command registry", () => {
 
   it("loads every row's module, with run and help, its help in --help and its command in docs/reference.md", () => {
     assert.deepEqual(commandRegistryProblems(COMMAND_ROWS, { files: COMMAND_FILES, helpText: commandHelp(), reference }), []);
+  });
+});
+
+describe("structure: the fleet-guard registry", () => {
+  const files = FILES.filter((f) => f.rel.startsWith("lib/harness/guards/") && f.rel !== "lib/harness/guards/index.js");
+
+  it("gives every guard its contract fields, a file of its own and a row in the guard table", () => {
+    const harness = readFileSync(path.join(root, "docs/harness.md"), "utf8");
+    assert.deepEqual(files.map((f) => path.basename(f.rel, ".js")).sort(), GUARDS.map((g) => g.id).sort());
+    for (const g of GUARDS) {
+      assert.deepEqual(Object.keys(g).sort(), ["about", "allow", "check", "id"], g.id);
+      assert.ok(["self", "owner"].includes(g.allow) && typeof g.check === "function" && typeof g.about === "string", g.id);
+      assert.ok(harness.includes(`| \`${g.id}\` |`), `${g.id} has a row in docs/harness.md`);
+    }
   });
 });
 
