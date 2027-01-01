@@ -1,0 +1,192 @@
+import { after, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { planOf } from "../bench/run.mjs";
+import { failedTests, judge, runCheck } from "../bench/lib/check.mjs";
+import { isBusy } from "../bench/lib/harness.mjs";
+import { cleanEnv, findProgram, run, spawnPlan } from "../bench/lib/proc.mjs";
+import { median, renderReport, summarize } from "../bench/lib/report.mjs";
+import { BENCH, FIXTURE, TASKS, filesIn, promptOf, solutionOf, suiteHashes, withRules } from "../bench/lib/suite.mjs";
+import { claudeCalls, codexCalls, usageOf } from "../bench/lib/usage.mjs";
+import { addWorktree, checkWorkDir, prepareRepo, removeWorktree } from "../bench/lib/workspace.mjs";
+import { ROOT } from "./docs-helpers.js";
+
+const TMP = mkdtempSync(path.join(tmpdir(), "bench-test-"));
+after(() => rmSync(TMP, { recursive: true, force: true, maxRetries: 5 }));
+
+const jsonl = (rows) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
+const put = (file, text) => {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+};
+
+describe("bench tasks", () => {
+  for (const { id } of TASKS) {
+    it(`${id}: the check fails on the fixture and passes on the solution`, async () => {
+      const dir = path.join(TMP, `task-${id}`);
+      cpSync(FIXTURE, dir, { recursive: true });
+      const before = await runCheck(id, dir);
+      assert.ok(before.length > 0 && !before.includes("the check could not run"), JSON.stringify(before));
+      cpSync(solutionOf(id), dir, { recursive: true });
+      assert.deepEqual(await runCheck(id, dir), []);
+      const own = await run(process.execPath, ["--test"], { cwd: dir });
+      assert.equal(own.code, 0, own.stdout);
+    });
+  }
+
+  it("has a row for every task folder, and the same hash whatever the line endings", () => {
+    assert.deepEqual(readdirSync(path.join(BENCH, "tasks")).sort(), TASKS.map((task) => task.id).sort());
+    put(path.join(TMP, "crlf", "a.txt"), "one\r\ntwo\r\n");
+    assert.deepEqual(filesIn(path.join(TMP, "crlf")), { "a.txt": "one\ntwo\n" });
+    assert.match(suiteHashes().tasks, /^[0-9a-f]{12}$/);
+  });
+
+  it("gives both sides the same task text, and Claude's harness the rules with it", () => {
+    const prompt = promptOf("csv-quotes");
+    assert.ok(withRules(prompt).startsWith(prompt));
+    assert.match(withRules(prompt), /Run `npm test` yourself/);
+  });
+});
+
+describe("bench workspace", () => {
+  it("makes a repo, gives each run its own worktree, judges it and takes it away", async () => {
+    const dir = path.join(TMP, "space");
+    const repo = await prepareRepo(dir, { rules: true });
+    assert.ok(existsSync(path.join(repo, "AGENTS.md")));
+    await prepareRepo(dir, { rules: true }); // a second benchmark uses it again
+    const tree = await addWorktree(repo, "bench/x-1");
+    assert.equal((await judge("split-remainder", tree)).passed, false);
+    cpSync(solutionOf("split-remainder"), tree, { recursive: true });
+    assert.deepEqual(await judge("split-remainder", tree), { passed: true, failedChecks: [], ownTests: true, wroteTests: false });
+    put(path.join(tree, "test", "extra.test.js"), 'throw new Error("broken");\n');
+    const broken = await judge("split-remainder", tree);
+    assert.deepEqual([broken.passed, broken.ownTests, broken.wroteTests], [false, false, true]);
+    await removeWorktree(repo, tree);
+    assert.equal(existsSync(tree), false);
+  });
+
+  it("refuses a work folder whose parents hold instructions for agents", () => {
+    put(path.join(TMP, "ruled", "AGENTS.md"), "# Rules\n");
+    assert.throws(() => checkWorkDir(path.join(TMP, "ruled", "work")), /AGENTS\.md/);
+  });
+});
+
+describe("bench processes", () => {
+  it("drops what a parent agent session set and keeps where the CLIs sign in", () => {
+    const env = { PATH: "p", CLAUDECODE: "1", CLAUDE_EFFORT: "max", T3CODE_THREAD_ID: "th_1", CODEX_HOME: "h", CLAUDE_CONFIG_DIR: "c", GROKBOT_DISPATCHER_THREAD: "th_1", GROKBOT_DISPATCHER_HOME: "d" };
+    assert.deepEqual(cleanEnv(env), { PATH: "p", CODEX_HOME: "h", CLAUDE_CONFIG_DIR: "c", GROKBOT_DISPATCHER_HOME: "d" });
+  });
+
+  it("finds a program the way each platform names it", () => {
+    const only = (wanted) => (file) => file === wanted;
+    assert.equal(findProgram("codex", { platform: "win32", env: { Path: "C:\\a;C:\\b c" }, exists: only("C:\\b c\\codex.cmd") }), "C:\\b c\\codex.cmd");
+    assert.equal(findProgram("codex", { platform: "darwin", env: { PATH: "/a:/b" }, exists: only("/b/codex") }), "/b/codex");
+    assert.equal(findProgram("codex", { platform: "darwin", env: { PATH: "/a" }, exists: () => false }), null);
+  });
+
+  it("runs a Windows .cmd through the shell, with plain arguments only", () => {
+    assert.deepEqual(spawnPlan("C:\\b c\\codex.cmd", ["exec", "-"], "win32"), { file: '"C:\\b c\\codex.cmd"', args: ["exec", "-"], shell: true });
+    assert.throws(() => spawnPlan("C:\\codex.cmd", ["a & b"], "win32"), /Can't pass/);
+    assert.equal(spawnPlan("C:\\claude.exe", ["a & b"], "win32").shell, false);
+  });
+
+  it("stops a program at its timeout", async () => {
+    const result = await run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 300 });
+    assert.equal(result.timedOut, true);
+  });
+
+  it("names failed tests and says why the command line was refused", async () => {
+    assert.deepEqual(failedTests("TAP version 13\nok 1 - a\nnot ok 2 - b c\n  ---\n"), ["b c"]);
+    const cli = (...args) => new Promise((resolve) => execFile(process.execPath, [path.join(BENCH, "run.mjs"), ...args], (error, stdout) => resolve({ code: error?.code ?? 0, ...JSON.parse(stdout) })));
+    const [noLabel, badTask] = await Promise.all([cli(), cli("--label", "x", "--tasks", "nope", "--out", TMP)]);
+    assert.deepEqual([noLabel.ok, noLabel.code], [false, 1]);
+    assert.match(badTask.error, /No task nope/);
+  });
+});
+
+describe("bench usage", () => {
+  const claudeRow = (id, usage, extra = {}) => ({ type: "assistant", effort: "low", version: "1.0.0", message: { id, model: "claude-opus-5-6", usage }, ...extra });
+  const usage = (input, write, read, output) => ({ input_tokens: input, cache_creation_input_tokens: write, cache_read_input_tokens: read, output_tokens: output });
+  const total = (input, cached, output) => ({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output } } } });
+  const meta = (id, parent) => ({ type: "session_meta", payload: { id, cli_version: "2.0.0", source: parent ? { subagent: { thread_spawn: { parent_thread_id: parent } } } : "exec" } });
+  const turn = { type: "turn_context", payload: { model: "gpt-6.3-astra", effort: "medium" } };
+
+  it("counts a Claude message once, by its last line", () => {
+    const calls = claudeCalls([claudeRow("m1", usage(2, 100, 50, 1)), claudeRow("m1", usage(2, 100, 50, 30)), claudeRow("m2", usage(1, 0, 150, 5)), { type: "user" }]);
+    assert.deepEqual(calls.map(({ input, cached, output }) => [input, cached, output]), [[152, 50, 30], [151, 150, 5]]);
+  });
+
+  it("takes Codex calls from the steps of its running total, a repeated total counted once", () => {
+    const calls = codexCalls([meta("s1"), turn, total(100, 40, 10), total(100, 40, 10), total(250, 160, 15)]);
+    assert.deepEqual(calls.map(({ input, cached, output, model }) => [input, cached, output, model]), [[100, 40, 10, "gpt-6.3-astra"], [150, 120, 5, "gpt-6.3-astra"]]);
+  });
+
+  it("adds up a run's sessions and their subagents, and gives nothing when a session's file is missing", () => {
+    const homes = { claude: path.join(TMP, "claude"), codex: path.join(TMP, "codex") };
+    put(path.join(homes.claude, "projects", "p", "s1.jsonl"), jsonl([claudeRow("m1", usage(2, 100, 50, 30))]));
+    put(path.join(homes.claude, "projects", "p", "s1", "subagents", "agent-a.jsonl"), jsonl([claudeRow("m2", usage(1, 9, 0, 5))]));
+    const day = path.join(homes.codex, "sessions", "2027", "01", "01");
+    put(path.join(day, "rollout-1-c1.jsonl"), jsonl([meta("c1"), turn, total(100, 40, 10)]));
+    put(path.join(day, "rollout-2-c2.jsonl"), jsonl([meta("c2", "c1"), turn, total(20, 0, 1)]));
+    put(path.join(day, "rollout-3-c3.jsonl"), jsonl([meta("c3"), turn, total(999, 0, 1)]));
+    const claude = usageOf([{ provider: "claude", id: "s1" }], 0, homes);
+    assert.deepEqual(claude, { freshInput: 112, cachedInput: 50, output: 35, modelCalls: 2, startContext: 152, subagents: 1, models: ["claude-opus-5-6"], efforts: ["low"], cli: ["1.0.0"] });
+    const codex = usageOf([{ provider: "codex", id: "c1" }], 0, homes);
+    assert.deepEqual([codex.freshInput, codex.cachedInput, codex.output, codex.subagents], [80, 40, 11, 1]);
+    assert.equal(usageOf([{ provider: "claude", id: "s1" }, { provider: "codex", id: "gone" }], 0, homes), null);
+    assert.equal(usageOf([], 0, homes), null);
+  });
+
+  it("waits for a thread whose helper is still going", () => {
+    assert.equal(isBusy({ runs: [{ status: "completed" }], subagents: [{ status: "running" }] }), true);
+    assert.equal(isBusy({ runs: [{ status: "completed" }], subagents: [{ status: "completed" }] }), false);
+  });
+});
+
+describe("bench report", () => {
+  const config = { suite: { tasks: "t", rules: "r" }, reps: 3, tasks: [{ id: "one", parts: 1 }, { id: "many", parts: 3 }], comparisons: [{ provider: "claude", model: "m", effort: "low" }] };
+  const used = (n) => ({ freshInput: n, cachedInput: n, output: n, modelCalls: n, startContext: n, subagents: 0, models: ["m"], efforts: ["low"], cli: ["1"] });
+  const aRun = (task, side, rep, wallMs, extra = {}) => ({ provider: "claude", task, side, rep, at: "2027-01-01T00:00:00.000Z", passed: true, failedChecks: [], ownTests: true, wroteTests: false, error: null, wallMs, agentMs: wallMs, load: 1, usage: used(rep), ...extra });
+  const runs = ["one", "many"].flatMap((task) => [1, 2, 3].flatMap((rep) => [aRun(task, "plain", rep, rep * 1000), aRun(task, "harness", rep, rep * 2000)]));
+  const environment = { platform: "darwin", arch: "arm64", cores: 8, node: "v22", t3: "1", dispatcher: "abc", cli: {} };
+
+  it("runs every case on both sides, each side first about as often", () => {
+    const plan = planOf(config, "claude");
+    assert.equal(new Set(plan.map((step) => `${step.task} ${step.side} ${step.rep}`)).size, 12);
+    const first = plan.filter((_, i) => i % 2 === 0).map((step) => step.side);
+    assert.equal(first.filter((side) => side === "plain").length, 3);
+  });
+
+  it("adds up each task's median", () => {
+    const { groups } = summarize({ config, runs }).claude;
+    assert.equal(groups.all.plain.sumOfMedians.wallMs, 4000);
+    assert.equal(groups.all.harness.sumOfMedians.wallMs, 8000);
+    assert.equal(groups.parts.plain.passed, 3);
+    assert.equal(median([4, 1]), 2.5);
+    assert.equal(median([null]), null);
+  });
+
+  it("counts a run that did not finish as not passed, keeps it out of the medians, and says so", () => {
+    const lost = runs.map((run) => (run.task === "one" && run.side === "harness" && run.rep === 3 ? { ...run, passed: false, error: "timeout", wallMs: 600_000, usage: null } : run));
+    const cell = summarize({ config, runs: lost }).claude.tasks.one.harness;
+    assert.deepEqual([cell.runs, cell.passed, cell.median.wallMs], [3, 2, 3000]);
+    assert.match(renderReport({ label: "x", config, environment, runs: lost }), /1 of 12 runs did not finish their turn \(timeout\)/);
+  });
+
+  it("renders results that are still coming in", () => {
+    assert.match(renderReport({ label: "x", config, environment, runs: runs.slice(0, 1) }), /\| one \| harness \| 0\/0 \| – \|/);
+  });
+
+  it("keeps every committed summary in step with its JSON", () => {
+    const dir = path.join(ROOT, "bench", "results");
+    const labels = readdirSync(dir).filter((file) => file.endsWith(".json"));
+    assert.ok(labels.includes("before.json"));
+    for (const file of labels) {
+      const text = readFileSync(path.join(dir, file.replace(/json$/, "md")), "utf8").replaceAll("\r\n", "\n");
+      assert.equal(text, renderReport(JSON.parse(readFileSync(path.join(dir, file), "utf8"))), file);
+    }
+  });
+});
