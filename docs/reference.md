@@ -1540,7 +1540,7 @@ Chooses which account (provider instance), model and effort to use from weekly u
 | `--difficulty 5` | `claudeAgent` / `opus` (`xhigh`), `antigravity` / `gemini-4-neon` (`high`), `codex` / `gpt-6.3-astra` (`high`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
 | `--difficulty 4` | `claudeAgent` / `opus` (`high`), `antigravity` / `gemini-4-neon` (`medium`), `codex` / `gpt-6.3-astra` (`high`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
 | `--difficulty 3` | `claudeAgent` / `opus` (`medium`), `antigravity` / `gemini-4-neon` (`medium`), `codex` / `gpt-6.3-astra` (`medium`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
-| `--difficulty 2` / `1` | `claudeAgent` / `sonnet` (`high`), `codex` / `gpt-6.3-astra` (`medium`) | `five_hour` / `seven_day`; `primary` / `secondary` | No Antigravity candidate |
+| `--difficulty 2` / `1` | `claudeAgent` / `opus` (`low`), `codex` / `gpt-6.3-astra` (`medium`) | `five_hour` / `seven_day`; `primary` / `secondary` | No Antigravity candidate |
 | `--role review` | `codex` / `gpt-6.2-sol` (`high`), `antigravity` / `gemini-4-neon` (`medium`), `claudeAgent` / `opus` | `primary` / `secondary`; `gemini-5h` / `gemini-weekly`; `five_hour` / `seven_day` | Adds `reviewMethod`: `Codex review skill`, `explicit review prompt`, or `/code-review` |
 | `--role creative` | `codex` / `gpt-6.3-astra` (`xhigh`), `claudeAgent` / `opus` (`xhigh`), `antigravity` / `gemini-4-neon` (`high`) | `primary` / `secondary`; `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly` | Creative tasks; paced like a `--difficulty` pick, no `reviewWith` |
 

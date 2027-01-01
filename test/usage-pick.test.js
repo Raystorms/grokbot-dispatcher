@@ -136,7 +136,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     for (const tier of ["2", "1"]) {
       assert.deepEqual(
         DEFAULT_PICK_DIFFICULTIES[tier].map(label),
-        ["claudeAgent/sonnet@high", "codex/gpt-6.3-astra@medium"],
+        ["claudeAgent/opus@low", "codex/gpt-6.3-astra@medium"],
       );
     }
     assert.deepEqual(Object.keys(DEFAULT_PICK_ROLES), ["review", "creative"]);
@@ -190,7 +190,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.match(forced.reason, /forced below 30% floor/);
   });
 
-  it("difficulty 3 includes Codex GPT-6.3 Astra medium; difficulty 2/1 uses Claude Sonnet high and Codex medium", () => {
+  it("difficulty 3 includes Codex GPT-6.3 Astra medium; difficulty 2/1 uses Claude Opus low and Codex medium", () => {
     const accounts = [
       account("claudeAgent", [win("five_hour", 50, soon5h, { kind: "session" }), win("seven_day", 40, halfWeek)]),
       account("antigravity", [
@@ -216,7 +216,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
       (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 1,
     );
 
-    // Difficulty 2 and 1: Codex (+35% slack) beats Claude Sonnet (-10%); Antigravity's 3p surplus (+42%) has no candidate.
+    // Difficulty 2 and 1: Codex (+35% slack) beats Claude Opus (-10%); Antigravity's 3p surplus (+42%) has no candidate.
     for (const d of [2, 1]) {
       const pick = pickCandidate({ difficulty: d, accounts, nowMs: NOW });
       assert.equal(pick.difficulty, d);

@@ -84,8 +84,8 @@
     "2": [
       {
         "instance": "claudeAgent",
-        "model": "sonnet",
-        "effort": "high",
+        "model": "opus",
+        "effort": "low",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },
@@ -100,8 +100,8 @@
     "1": [
       {
         "instance": "claudeAgent",
-        "model": "sonnet",
-        "effort": "high",
+        "model": "opus",
+        "effort": "low",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },

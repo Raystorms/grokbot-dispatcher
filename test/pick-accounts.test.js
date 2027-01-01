@@ -85,7 +85,7 @@ describe("pick: several accounts of one provider", () => {
 
   it("a tier's instance missing here is covered by another account of its provider", () => {
     const picked = pick({ difficulty: 2, accounts: [claude("claude-work", 70, 60)] });
-    assert.deepEqual([picked.instance, picked.model], ["claude-work", "sonnet"]);
+    assert.deepEqual([picked.instance, picked.model], ["claude-work", "opus"]);
     assert.equal(picked.dropped.some((d) => d.instance === "claudeAgent"), false, "no account for the configured slot: nothing to drop");
     // --instance narrows to one account.
     const only = pick({ difficulty: 5, accounts: [claude("claudeAgent", 80, 90), claude("claude-work", 80, 50)], instance: "claude-work" });
@@ -120,7 +120,8 @@ describe("pick: which accounts a provider's candidate reaches", () => {
     const picked = pick({ difficulty: 5, accounts: [main, work] });
     assert.equal(picked.instance, "claudeAgent");
     assert.ok(picked.dropped.some((d) => d.instance === "claude-work" && d.model === "opus" && d.reason === "model not offered on this account"));
-    assert.equal(pick({ difficulty: 1, accounts: [main, work] }).instance, "claude-work", "it does offer sonnet");
+    const sonnetTier = { pick: { difficulties: { "1": [{ instance: "claudeAgent", model: "sonnet", sessionWindowId: "five_hour", weeklyWindowId: "seven_day" }] } } };
+    assert.equal(pick({ difficulty: 1, accounts: [main, work], settings: sonnetTier }).instance, "claude-work", "it does offer sonnet");
     // A name the source account's list doesn't resolve either says nothing: the copy is kept.
     const bare = claude("claudeAgent", 80, 50, { models: [["claude-opus-5-5"]] });
     const workBare = claude("claude-work", 80, 90, { models: [["claude-opus-5-5"]] });
