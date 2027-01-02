@@ -38,7 +38,7 @@ const turn = (n, { early = false, id = THREAD_ID } = {}) => [
  * Core with fakes on a fake clock (the `act` policy unless `wake` says otherwise). `items`: the turn items the result
  * read sees; `sends`: what the core sent into threads (nudges); `mergeWake`: a stand-in for merge-watch's bridge.
  */
-function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryRun = false, checkLanding } = {}) {
+function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryRun = false, checkLanding, post } = {}) {
   const sends = [];
   const sentIds = [];
   const env = { items: [] };
@@ -47,6 +47,7 @@ function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryR
     now: Date.parse(T0),
     tracked: tracked ?? [{ bot: "CoreBot", threadId: THREAD_ID }],
     config: { wake: { CoreBot: wake } },
+    post,
     extra: {
       pendingWork,
       ...(stallMs ? { stallMs } : {}),
@@ -680,7 +681,25 @@ describe("wake filters: finished work that conflicts with what landed (nudgeEarl
     assert.match(withHints(s.posts[0]).next, /^landing-conflict: .*the thread was told once/);
     await s.next(3, 300);
     assert.deepEqual(s.posts[1].result.landing, { ...clean, resolved: true });
-    assert.deepEqual(s.state.conflictsTold, {});
+  });
+
+  it("a conflict after one that was resolved is a new one: the thread is told again", async () => {
+    const s = inWorktree([conflict, clean, conflict]);
+    await s.first();
+    await s.next(2, 110);
+    await s.next(3, 300);
+    assert.equal(s.sends.length, 2);
+    assert.equal(s.posts.length, 1);
+  });
+
+  it("still says it was resolved when the wake's first send failed", async () => {
+    const tries = [];
+    const post = async (_entry, payload) => (tries.push(payload.result.landing.resolved), tries.length === 1 ? { ok: false, attempts: 1, error: "HTTP 503" } : { ok: true, status: 200, attempts: 1 });
+    const s = inWorktree([conflict, clean, clean], { post });
+    await s.first();
+    await s.next(2, 110);
+    await s.show(400);
+    assert.deepEqual(tries, [true, true]);
   });
 
   it("wakes the bot at once when the thread can't be told: nudges off, a failed send, a dry run", async () => {

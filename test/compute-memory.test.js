@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { stopTreeFully } from "../lib/compute/child.js";
 import { coresEnv, coresFor } from "../lib/compute/cores.js";
 import { buildJob } from "../lib/compute/job.js";
@@ -15,6 +15,7 @@ import { guardMemory, jobToStop, parsePsMemory, parseTop, parseWindowsMemory, re
 import { withTurn } from "../lib/compute/queue.js";
 import { runQueued } from "../lib/compute/run.js";
 import { decide } from "../lib/compute/schedule.js";
+import { readComputeQueue } from "../lib/state/compute-store.js";
 import { alive } from "./helpers/process.js";
 import { tempDir, tempHome } from "./helpers/temp.js";
 import { runCli } from "./cli-env.js";
@@ -219,6 +220,27 @@ describe("compute: the memory guard", () => {
     assert.equal(r.result.memoryStopped.memory, "ram");
     const job = buildJob({ argv: ["next"], cwd: tempDir("gd-guard-cwd-"), kind: "tests" });
     assert.equal((await withTurn(job, async () => ({ ok: true }), { config: CONFIG }, deps)).result.ok, true);
+  });
+
+  it("still knows a job's process when the queue's file was busy as it started", async () => {
+    const config = queueConfig({ watchMachine: false });
+    const { computeFile, ...rest } = queueDeps(plenty);
+    const job = buildJob({ argv: ["x"], cwd: tempDir("gd-guard-cwd-"), kind: "tests" });
+    writeFileSync(computeFile, "{}");
+    let busy = 0;
+    const readJson = (file) => {
+      if (busy-- > 0) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return JSON.parse(readFileSync(file, "utf8"));
+    };
+    const deps = { ...rest, computeFile, heartbeatMs: 20, sleepSync: () => {}, readJson };
+    await withTurn(job, async ({ started }) => {
+      busy = 1_000;
+      started(process.pid);
+      busy = 0;
+      await settle(200);
+      assert.deepEqual(Object.values(readComputeQueue({ computeFile }).jobs).map((j) => j.childPids), [[process.pid]]);
+      return { ok: true };
+    }, { config }, deps);
   });
 
   it("stops what ignores being told to", { skip: process.platform === "win32" && "taskkill forces at once" }, async () => {

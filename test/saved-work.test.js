@@ -102,6 +102,18 @@ describe("saved work", () => {
     assert.equal(await openSavedWork(r.wt, { branch: "other" }), null);
   });
 
+  it("is still offered when the branch was only brought forward to its base", async () => {
+    edit();
+    await saveWork(r.wt, { reason: "stop" });
+    const other = path.join(r.root, "other");
+    gitIn(r.app, "worktree", "add", "-q", "--detach", other, "feature");
+    const sha = commitFile(other, "released.txt", "1\n", { push: "HEAD:refs/heads/release" });
+    gitIn(r.app, "update-ref", "refs/remotes/origin/release", sha);
+    gitIn(r.app, "update-ref", "refs/heads/feature", sha);
+    assert.equal(await openSavedWork(other, { branch: "feature" }), null);
+    assert.ok((await openSavedWork(other, { branch: "feature", onto: "origin/release" })).take);
+  });
+
   it("is told to the next thread on the branch, and to one that follows the thread", async () => {
     edit();
     await saveWork(r.wt, { reason: "stop", threadId: "th_1" });
