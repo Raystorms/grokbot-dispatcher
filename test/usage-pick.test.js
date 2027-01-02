@@ -123,20 +123,20 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
 
     assert.deepEqual(
       DEFAULT_PICK_DIFFICULTIES["5"].map(label),
-      ["claudeAgent/opus@xhigh", "antigravity/gemini-4-neon@high", "codex/gpt-6.3-astra@high"],
+      ["claudeAgent/opus@high", "antigravity/gemini-4-neon@high", "codex/gpt-6.3-astra@high"],
     );
     assert.deepEqual(
       DEFAULT_PICK_DIFFICULTIES["4"].map(label),
-      ["claudeAgent/opus@high", "antigravity/gemini-4-neon@medium", "codex/gpt-6.3-astra@high"],
+      ["claudeAgent/opus@medium", "antigravity/gemini-4-neon@high", "codex/gpt-6.3-astra@high"],
     );
     assert.deepEqual(
       DEFAULT_PICK_DIFFICULTIES["3"].map(label),
-      ["claudeAgent/opus@medium", "antigravity/gemini-4-neon@medium", "codex/gpt-6.3-astra@medium"],
+      ["claudeAgent/sonnet@high", "antigravity/gemini-4-neon@medium", "codex/gpt-6.2-sol@xhigh"],
     );
     for (const tier of ["2", "1"]) {
       assert.deepEqual(
         DEFAULT_PICK_DIFFICULTIES[tier].map(label),
-        ["claudeAgent/sonnet@medium", "codex/gpt-6.2-sol@medium"],
+        ["claudeAgent/sonnet@medium", "codex/gpt-6.2-sol@medium", "antigravity/gemini-helium@high"],
       );
     }
     assert.deepEqual(Object.keys(DEFAULT_PICK_ROLES), ["review", "creative"]);
@@ -164,17 +164,17 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.deepEqual(def.dropped.map((d) => d.instance), ["claudeAgent", "codex"]); // codex: gpt-6.3-astra, no account here
     assert.match(def.dropped[0].reason, /14\.6% below 15% floor/);
 
-    // --short lowers floor to 10%: Claude at 14.6% passes and wins on +40% slack with xhigh effort.
+    // --short lowers floor to 10%: Claude at 14.6% passes and wins on +40% slack with high effort.
     const shortPick = pickCandidate({ difficulty: 5, accounts, short: true, nowMs: NOW });
     assert.equal(shortPick.instance, "claudeAgent");
     assert.equal(shortPick.model, "opus");
-    assert.equal(shortPick.effort, "xhigh");
+    assert.equal(shortPick.effort, "high");
     assert.equal(shortPick.floor, DEFAULT_PICK_FLOORS.short);
 
     // --long raises floor to 20%: Antigravity at 25% passes, Claude dropped.
     const longPick = pickCandidate({ difficulty: 4, accounts, long: true, nowMs: NOW });
     assert.equal(longPick.instance, "antigravity");
-    assert.equal(longPick.effort, "medium");
+    assert.equal(longPick.effort, "high");
     assert.equal(longPick.floor, DEFAULT_PICK_FLOORS.long);
 
     // --min-session 30 drops both -> throws no-eligible-candidate with belowFloor details.
@@ -190,7 +190,7 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
     assert.match(forced.reason, /forced below 30% floor/);
   });
 
-  it("difficulty 3 includes Codex GPT-6.3 Astra medium; difficulty 2/1 uses Claude Sonnet medium and Codex GPT-6.2 Sol medium", () => {
+  it("difficulty 3 includes Codex GPT-6.2 Sol xhigh; difficulty 2/1 uses Claude Sonnet medium, Codex GPT-6.2 Sol medium and Antigravity Gemini Helium high", () => {
     const accounts = [
       account("claudeAgent", [win("five_hour", 50, soon5h, { kind: "session" }), win("seven_day", 40, halfWeek)]),
       account("antigravity", [
@@ -201,11 +201,11 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
       ]),
       account("codex", [win("primary", 70, soon5h, { kind: "session" }), win("secondary", 85, halfWeek)]),
     ];
-    // Difficulty 3: Codex (+35% slack) beats Antigravity Neon (-5%) and Claude Opus (-10%).
+    // Difficulty 3: Codex (+35% slack) beats Antigravity Neon (-5%) and Claude Sonnet (-10%).
     const d3 = pickCandidate({ difficulty: 3, accounts, nowMs: NOW });
     assert.equal(d3.instance, "codex");
-    assert.equal(d3.model, "gpt-6.3-astra");
-    assert.equal(d3.effort, "medium");
+    assert.equal(d3.model, "gpt-6.2-sol");
+    assert.equal(d3.effort, "xhigh");
 
     // Prefixed Codex multi-snapshot windows (`<limit>:primary`, `<limit>:secondary`) are enforced by floor in auto-pick.
     const prefixedCodex = [
@@ -216,14 +216,14 @@ describe("usage pick: difficulty tiers 1-5, review role, floors, window ids and 
       (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 1,
     );
 
-    // Difficulty 2 and 1: Codex (+35% slack) beats Claude Sonnet (-10%); Antigravity's 3p surplus (+42%) has no candidate.
+    // Difficulty 2 and 1: Codex (+35% slack) beats Antigravity Helium (-5%) and Claude Sonnet (-10%); Antigravity does not use its 3p surplus (+42%).
     for (const d of [2, 1]) {
       const pick = pickCandidate({ difficulty: d, accounts, nowMs: NOW });
       assert.equal(pick.difficulty, d);
       assert.equal(pick.instance, "codex");
       assert.equal(pick.model, "gpt-6.2-sol");
-      assert.equal(pick.runnerUp.model, "sonnet");
-      assert.equal(pick.runnerUp.effort, "medium");
+      assert.equal(pick.runnerUp.model, "gemini-helium");
+      assert.equal(pick.runnerUp.effort, "high");
       assert.equal(pick.effort, "medium");
     }
   });
@@ -851,6 +851,6 @@ describe("usage pick: CLI pick, launch --model auto, next and batch", () => {
     assert.equal(out.difficulty, 4);
     assert.equal(out.instance, "claudeAgent");
     assert.equal(out.model, "opus");
-    assert.equal(out.effort, "high");
+    assert.equal(out.effort, "medium");
   });
 });

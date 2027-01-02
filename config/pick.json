@@ -16,7 +16,7 @@
       {
         "instance": "claudeAgent",
         "model": "opus",
-        "effort": "xhigh",
+        "effort": "high",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },
@@ -39,14 +39,14 @@
       {
         "instance": "claudeAgent",
         "model": "opus",
-        "effort": "high",
+        "effort": "medium",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },
       {
         "instance": "antigravity",
         "model": "gemini-4-neon",
-        "effort": "medium",
+        "effort": "high",
         "sessionWindowId": "gemini-5h",
         "weeklyWindowId": "gemini-weekly"
       },
@@ -61,8 +61,8 @@
     "3": [
       {
         "instance": "claudeAgent",
-        "model": "opus",
-        "effort": "medium",
+        "model": "sonnet",
+        "effort": "high",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },
@@ -75,8 +75,8 @@
       },
       {
         "instance": "codex",
-        "model": "gpt-6.3-astra",
-        "effort": "medium",
+        "model": "gpt-6.2-sol",
+        "effort": "xhigh",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
       }
@@ -95,6 +95,13 @@
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-helium",
+        "effort": "high",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly"
       }
     ],
     "1": [
@@ -111,6 +118,13 @@
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
+      },
+      {
+        "instance": "antigravity",
+        "model": "gemini-helium",
+        "effort": "high",
+        "sessionWindowId": "gemini-5h",
+        "weeklyWindowId": "gemini-weekly"
       }
     ]
   },
@@ -144,23 +158,16 @@
       {
         "instance": "codex",
         "model": "gpt-6.3-astra",
-        "effort": "xhigh",
+        "effort": "high",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
       },
       {
         "instance": "claudeAgent",
         "model": "opus",
-        "effort": "xhigh",
+        "effort": "high",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
-      },
-      {
-        "instance": "antigravity",
-        "model": "gemini-4-neon",
-        "effort": "high",
-        "sessionWindowId": "gemini-5h",
-        "weeklyWindowId": "gemini-weekly"
       }
     ]
   }
