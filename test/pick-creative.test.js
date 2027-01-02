@@ -1,4 +1,4 @@
-// gpt-6.3-astra on codex: a candidate at every difficulty (medium for 1-3, high for 4-5) and the first of
+// gpt-6.3-astra on codex: a candidate at difficulties 3-5 (medium for 3, high for 4-5) and the first of
 // `--role creative`, paced by weekly slack like the rest; a creative pick falls back to Opus or Gemini and,
 // unlike a review, never turns into a self-review.
 import { describe, it } from "node:test";

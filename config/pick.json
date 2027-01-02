@@ -84,14 +84,14 @@
     "2": [
       {
         "instance": "claudeAgent",
-        "model": "opus",
-        "effort": "low",
+        "model": "sonnet",
+        "effort": "medium",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },
       {
         "instance": "codex",
-        "model": "gpt-6.3-astra",
+        "model": "gpt-6.2-sol",
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
@@ -100,14 +100,14 @@
     "1": [
       {
         "instance": "claudeAgent",
-        "model": "opus",
-        "effort": "low",
+        "model": "sonnet",
+        "effort": "medium",
         "sessionWindowId": "five_hour",
         "weeklyWindowId": "seven_day"
       },
       {
         "instance": "codex",
-        "model": "gpt-6.3-astra",
+        "model": "gpt-6.2-sol",
         "effort": "medium",
         "sessionWindowId": "primary",
         "weeklyWindowId": "secondary"
