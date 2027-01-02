@@ -27,6 +27,7 @@ const STATUSES = [
   "merge-result",
   "held-launch",
   "update",
+  "overlap",
   "user-stepped-in",
   "not-a-status",
 ];
@@ -50,6 +51,7 @@ describe("wake kinds (golden): reason", () => {
       "merge-result": "merge",
       "held-launch": "held-launch",
       "update": "update",
+      overlap: "overlap",
       "user-stepped-in": "user-stepped-in",
       "not-a-status": "not-a-status",
     });
@@ -117,6 +119,7 @@ describe("wake kinds (golden): next hint", () => {
     [{ status: "held-launch", heldLaunch: { outcome: "started" } }, "held-launch-started: thread is running, wait for its completion wake"],
     [{ status: "held-launch", heldLaunch: { outcome: "failed" } }, "held-launch-failed: inspect the error and relaunch if needed"],
     [{ status: "held-launch" }, "held-launch-failed: inspect the error and relaunch if needed"],
+    [{ status: "overlap" }, "overlap: give the shared lines to one of the threads and tell the other to leave them, or to build on its branch"],
     [{ status: "user-stepped-in" }, "user-stepped-in: inspect"],
     [{ status: "not-a-status" }, "not-a-status: inspect"],
     [{}, "unknown: inspect"],
@@ -155,6 +158,7 @@ describe("wake kinds (golden): readNeeded", () => {
       "merge-result": null,
       "held-launch": null,
       "update": null,
+      overlap: null,
       "user-stepped-in": "result-unavailable",
       "not-a-status": "result-unavailable",
     });
@@ -176,6 +180,7 @@ describe("wake kinds (golden): readNeeded", () => {
       "merge-result": false,
       "held-launch": false,
       "update": false,
+      overlap: false,
       "user-stepped-in": false,
       "not-a-status": false,
     });

@@ -38,7 +38,7 @@ const turn = (n, { early = false, id = THREAD_ID } = {}) => [
  * Core with fakes on a fake clock (the `act` policy unless `wake` says otherwise). `items`: the turn items the result
  * read sees; `sends`: what the core sent into threads (nudges); `mergeWake`: a stand-in for merge-watch's bridge.
  */
-function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryRun = false } = {}) {
+function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryRun = false, checkLanding } = {}) {
   const sends = [];
   const sentIds = [];
   const env = { items: [] };
@@ -63,6 +63,7 @@ function setup({ wake = {}, tracked, mergeWake, sendFails = false, stallMs, dryR
         return true;
       },
       ...(mergeWake ? { mergeWake } : {}),
+      ...(checkLanding ? { checkLanding } : {}),
       dryRun,
     },
   });
@@ -636,5 +637,70 @@ describe("wake filters: a wake group waits for its merges (groupMerges)", () => 
     await s.show(60, completed(1, 0, 60, { id: A }));
     await s.show(90, completed(1, 0, 90, { id: B }));
     assert.deepEqual(s.posts.map((p) => [p.threadId, p.group?.members.map((x) => x.state)]), [[B, ["carried"]]]);
+  });
+});
+
+describe("wake filters: finished work that conflicts with what landed (nudgeEarlyEnd)", () => {
+  const conflict = { target: "origin/main", conflicts: [{ file: "src/cart.js", lines: [4, 9] }] };
+  const clean = { target: "origin/main", conflicts: [] };
+  /** A thread in a worktree whose turns' work is checked with the answers of `landings`, one per turn. */
+  function inWorktree(landings, opts) {
+    const s = setup({ ...opts, checkLanding: async () => landings.shift() ?? null });
+    const at1 = { worktreePath: "/repo-wt-CoreBot-1" };
+    s.env.items = [...turn(1), ...turn(2), ...turn(3)];
+    return { ...s, first: async () => {
+      await s.start(running(1, 0, at1));
+      await s.show(60, completed(1, 0, 60, at1));
+      await s.show(106);
+    }, next: async (n, sec) => {
+      await s.show(sec, running(n, sec, at1));
+      await s.show(sec + 50, completed(n, sec, sec + 50, at1));
+      await s.show(sec + 96);
+    } };
+  }
+
+  it("the thread is told once to resolve it, and its bot is woken with how that went", async () => {
+    const s = inWorktree([conflict, clean]);
+    await s.first();
+    assert.deepEqual(s.posts, []);
+    assert.equal(s.sends.length, 1);
+    assert.match(s.sends[0].text, /conflicts with what has landed on origin\/main meanwhile: src\/cart\.js \(lines 4-9\)/);
+    assert.equal(s.sentIds[0].kind, "nudge", "never read as the user typing");
+    await s.next(2, 110);
+    assert.deepEqual(s.posts.map((p) => [p.result.runId, p.result.landing]), [[run(2), { ...clean, resolved: true }]]);
+    assert.equal(s.posts[0].earlyEnd, undefined);
+  });
+
+  it("one it didn't resolve goes to the bot; a later one, after a clean check, is told again", async () => {
+    const s = inWorktree([conflict, conflict, clean]);
+    await s.first();
+    await s.next(2, 110);
+    assert.equal(s.sends.length, 1, "told once only");
+    assert.deepEqual(s.posts[0].result.landing, { ...conflict, told: true });
+    assert.match(withHints(s.posts[0]).next, /^landing-conflict: .*the thread was told once/);
+    await s.next(3, 300);
+    assert.deepEqual(s.posts[1].result.landing, { ...clean, resolved: true });
+    assert.deepEqual(s.state.conflictsTold, {});
+  });
+
+  it("wakes the bot at once when the thread can't be told: nudges off, a failed send, a dry run", async () => {
+    for (const opts of [{ wake: { nudgeEarlyEnd: false } }, { sendFails: true }]) {
+      const s = inWorktree([conflict], opts);
+      await s.first();
+      assert.deepEqual([s.sends.length, s.posts[0]?.result.landing], [0, conflict]);
+      assert.match(withHints(s.posts[0]).next, /^landing-conflict: .*have the thread resolve it$/);
+    }
+    const dry = inWorktree([conflict], { dryRun: true });
+    await dry.first();
+    assert.equal(dry.sends.length, 0);
+  });
+
+  it("a check that fails or finds nothing to land leaves the wake as it was", async () => {
+    const s = setup({ checkLanding: async () => Promise.reject(new Error("no git")) });
+    s.env.items = turn(1);
+    await s.start(running(1, 0, { worktreePath: "/repo-wt-CoreBot-1" }));
+    await s.show(60, completed(1, 0, 60, { worktreePath: "/repo-wt-CoreBot-1" }));
+    await s.show(106);
+    assert.deepEqual([s.posts.length, s.posts[0].result.landing], [1, undefined]);
   });
 });

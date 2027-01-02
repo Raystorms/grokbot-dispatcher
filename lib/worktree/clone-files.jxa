@@ -1,0 +1,17 @@
+// Clones files on macOS with clonefile(2): the copy shares the original's blocks until one of them changes, so it takes
+// almost no disk. Node has no call for it (its copy flag makes a full copy there). Run by lib/worktree/add-worktree.js:
+// osascript -l JavaScript clone-files.jxa <list>, the list a JSON file { from, to, files }. Prints how many were cloned;
+// it stops at the first that can't be (another volume, or one that can't clone), and git writes the rest.
+ObjC.import("Foundation");
+ObjC.bindFunction("clonefile", ["int", ["char *", "char *", "unsigned int"]]);
+
+function run(argv) {
+  const text = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  const list = JSON.parse(text.js);
+  let cloned = 0;
+  for (const file of list.files) {
+    if ($.clonefile(list.from + "/" + file, list.to + "/" + file, 0) !== 0) break;
+    cloned += 1;
+  }
+  return String(cloned);
+}

@@ -67,6 +67,7 @@ describe("failure codes", () => {
       "command-key-unfinished",
       "compute-command-failed",
       "compute-disk-low",
+      "compute-memory-stopped",
       "compute-not-started",
       "compute-unknown-kind",
       "compute-wait-timeout",

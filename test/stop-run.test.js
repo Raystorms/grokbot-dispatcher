@@ -2,7 +2,7 @@
 // settled while it was going says so (`stoppedOnPurpose`, `next: stopped-on-purpose: …`) instead of suggesting a retry.
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stopThreadProviderSessions } from "../lib/backend/t3/thread-control.js";
@@ -12,7 +12,8 @@ import { getThread, markReopened, markStoppedByBot, trackedThreads, unsettleThre
 import { stoppedOnPurpose } from "../lib/watcher/core/wake-blocks.js";
 import { nextHint, readReason, wakeHints } from "../lib/wake/hints.js";
 import { withHome } from "./cli-env.js";
-import { tempHome } from "./helpers/temp.js";
+import { removeAtEnd, tempHome } from "./helpers/temp.js";
+import { gitIn, makeRepos } from "./repo-helpers.js";
 import { BOT_ID } from "./fixtures.js";
 
 /**
@@ -186,6 +187,25 @@ describe("the stop command", () => {
       assert.deepEqual([out.ok, out.interrupted, out.runId], [true, true, "r9"]);
       assert.equal(typeof seen[0], "string", "marked before the backend's stop, so the run's end can't beat it to the watcher");
       assert.equal(getThread("fakestop_1").botStoppedAt, seen[0]);
+    });
+  });
+
+  it("saves what the thread's worktree holds uncommitted before the backend ends the run", async () => {
+    const r = makeRepos();
+    removeAtEnd(r.root);
+    writeFileSync(path.join(r.wt, "draft.txt"), "half done\n");
+    let savedFirst = null;
+    stopImpl = () => {
+      savedFirst = gitIn(r.app, "for-each-ref", "refs/grokbot-dispatcher/saved") !== "";
+      return { interrupted: true, runId: "r9" };
+    };
+    await withHome(home(), async () => {
+      upsertThread({ bot: BOT_ID, threadId: "fakestop_1", backend: "fakestop", title: "work", worktreePath: r.wt });
+      const out = await stop(BOT_ID);
+      assert.equal(savedFirst, true);
+      assert.deepEqual([out.savedWork.branch, out.savedWork.reason], ["feature", "stop"]);
+      assert.equal(gitIn(r.app, "cat-file", "-p", `${out.savedWork.ref}/work:draft.txt`), "half done");
+      assert.equal(gitIn(r.wt, "status", "--porcelain"), "?? draft.txt");
     });
   });
 

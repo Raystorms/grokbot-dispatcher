@@ -86,6 +86,9 @@ describe("worktrees left by settled threads", () => {
       assert.equal(git(wt1, "branch", "--show-current"), "feature/next");
       assert.equal(git(wt1, "status", "--porcelain"), "");
       assert.equal(existsSync(path.join(wt1, "scratch.txt")), false);
+      // What was reverted is saved first.
+      assert.equal(git(work, "cat-file", "-p", `${first.savedWork.ref}/work:scratch.txt`), "untracked");
+      assert.equal(git(work, "cat-file", "-p", `${first.savedWork.ref}/work:a.txt`), "changed");
       // The old branch keeps its commit (`branch -d` refuses an unmerged branch).
       assert.equal(git(work, "rev-parse", "refs/heads/feature/a"), branchSha);
       consumeWorktreeClaim("CoreBot", first.path);

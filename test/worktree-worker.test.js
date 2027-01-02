@@ -15,6 +15,7 @@ import { upsertThread } from "../lib/state/thread-store.js";
 import { tryClaimWorktree } from "../lib/state/worktree-claims.js";
 import { isWorkerActive, listWorkerCheckouts, markWorkerCheckout } from "../lib/state/worker-checkouts.js";
 import { runWorktreeCommand } from "../lib/worktree/prepare.js";
+import { listSavedWork } from "../lib/worktree/saved-work.js";
 import { prepareWorkerCheckout, releaseWorkerCheckout } from "../lib/worktree/worker.js";
 import { BOT_ID, CLAUDE_SESSION_UUID, OTHER_THREAD_ID, THREAD_ID } from "./fixtures.js";
 import { fakeBackend } from "./helpers/fake-backend.js";
@@ -120,6 +121,32 @@ describe("worktree --worker", () => {
     assert.equal(two.action, "create");
     assert.ok(existsSync(path.join(one.path, "draft.txt")));
     assert.equal(gitIn(one.path, "branch", "--show-current"), one.branch);
+  });
+
+  it("saves what a worker that is gone left unfinished, once, and tells the next one how to take it", async () => {
+    const one = await ask(r);
+    writeFileSync(path.join(one.path, "draft.txt"), "not committed\n");
+    assert.equal((await ask(r)).savedWork, undefined, "one still at work is left alone");
+    await done(r, one.path);
+    const next = await ask(r);
+    assert.deepEqual(next.savedWork.map((s) => [s.branch, s.reason]), [[one.branch, "worker ended"]]);
+    assert.equal(gitIn(r.app, "cat-file", "-p", `${next.savedWork[0].ref}/work:draft.txt`), "not committed");
+    assert.match(next.savedWork[0].take, /^git merge-recursive /);
+    assert.deepEqual((await ask(r)).savedWork.map((s) => s.ref), [next.savedWork[0].ref]);
+  });
+
+  it("saves the work of a worker nobody heard from for a day, and of one that was cancelled", async () => {
+    const lost = await ask(r);
+    writeFileSync(path.join(lost.path, "lost.txt"), "1\n");
+    const cancelled = await ask(r, {}, { env: { T3CODE_THREAD_ID: THREAD_ID } });
+    writeFileSync(path.join(cancelled.path, "cancelled.txt"), "1\n");
+    const worker = workerOver([{ id: THREAD_ID, path: cancelled.path, holds: true }]);
+    const get = worker.threads.get;
+    const over = { ...worker, threads: { ...worker.threads, get: async (id) => ({ ...(await get(id)), status: "cancelled" }) } };
+    assert.deepEqual((await ask(r, {}, { worker: over })).savedWork.map((s) => s.reason), ["worker cancelled"]);
+    await ask(r, {}, { worker: over, nowMs: Date.now() + 25 * 60 * 60_000 });
+    assert.ok(existsSync(path.join(lost.path, "lost.txt")), "its checkout stays as it is");
+    assert.ok((await listSavedWork(r.app)).some((s) => s.reason === "worker unreachable" && s.branch === lost.branch));
   });
 
   it("never takes one a commit would be lost from: a detached HEAD no branch has", async () => {
