@@ -175,6 +175,21 @@ describe("compute: the memory guard", () => {
     assert.deepEqual([stops, a.stopped()], [[], null]);
   });
 
+  it("reads the graphics card anew before it takes a shortage there for real", async () => {
+    const card = (usedMB) => [{ memoryTotalMB: 10_240, memoryUsedMB: usedMB }];
+    const run = async (cards) => {
+      const stops = [];
+      const queue = { jobs: { a: { id: "a", state: "running", childPids: [10], ramGb: 4, gpu: 25 } } };
+      const deps = { platform: "win32", guardPollMs: 1, readMemory: async () => plenty, readGpu: async () => cards.shift() ?? card(1_000), readProcesses: async () => [{ pid: 10, ppid: 1, bytes: GB, gpuBytes: 9 * GB }], stopTreeFully: async (pid) => void stops.push(pid) };
+      const guard = guardMemory({ id: "a", pid: 10, reservePercent: 10, claimStop: (d) => d(queue) }, deps);
+      await settle();
+      await guard.end();
+      return stops;
+    };
+    assert.deepEqual(await run([card(10_200)]), [], "a moment's peak");
+    assert.deepEqual(await run([card(10_200), card(10_200)]), [10]);
+  });
+
   it("stops no second job while the first one's memory comes free", async () => {
     const queue = { memoryStopMs: NOW, jobs: { a: { id: "a", state: "running", childPids: [10], ramGb: 4, gpu: 0 } } };
     let now = NOW + 5_000;

@@ -3,16 +3,19 @@
 // (lib/harness/hook.js) and the bot.
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkLanding } from "../lib/repo/landing-check.js";
 import { landedConflicts } from "../lib/repo/overlap.js";
+import { runProcess } from "../lib/repo/run.js";
 import { upsertThread } from "../lib/state/thread-store.js";
 import { listWorkerCheckouts, recordWorkerCheckout } from "../lib/state/worker-checkouts.js";
 import { conflictFiles, resolveMessage } from "../lib/wake/landing.js";
 import { threadLanding } from "../lib/watcher/landing.js";
 import { createOverlapWatch } from "../lib/watcher/overlap-watch.js";
-import { runCli, withHome } from "./cli-env.js";
+import { cliEnv, runCli, withHome } from "./cli-env.js";
 import { BOT_ID, CLAUDE_SESSION_UUID } from "./fixtures.js";
 import { session } from "./harness-helpers.js";
 import { removeAtEnd } from "./helpers/temp.js";
@@ -128,6 +131,15 @@ describe("finished work against what landed", () => {
     });
   });
 
+  it("lets no git it started run on past its time, the one that reads uncommitted work included", async () => {
+    writeFileSync(path.join(r.wt, "code.txt"), lines({ 5: "mine, not committed" }));
+    const asked = [];
+    const run = (cmd, args, opts) => (asked.push([args.includes("add"), opts.timeoutMs]), runProcess(cmd, args, opts));
+    await checkLanding(r.wt, { timeoutMs: 9_000 }, { run });
+    assert.ok(asked.some(([add]) => add));
+    assert.deepEqual(asked.filter(([, ms]) => !(ms <= 9_000)), []);
+  });
+
   it("is asked for with `worktree --landing`", async () => {
     work(lines({ 5: "mine" }));
     land(lines({ 5: "theirs" }));
@@ -177,6 +189,19 @@ describe("finished work against what landed", () => {
       commitFile(r.wt, "code.txt", lines({ 5: "both" }));
       assert.equal((await subagent().send("SubagentStop", {})).raw, null);
       await withHome(r.home, () => assert.deepEqual(landedConflicts(), []));
+    });
+
+    it("is told through the real hook too when the check takes longer than other events may", { skip: process.platform === "win32" && "a shell script stands in for git" }, async () => {
+      work(lines({ 5: "mine" }));
+      land(lines({ 5: "theirs" }));
+      const bin = path.join(r.root, "bin");
+      mkdirSync(bin);
+      const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+      writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *merge-tree*) sleep 4.5;; esac\nexec '${git}' "$@"\n`, { mode: 0o755 });
+      const hook = fileURLToPath(new URL("../bin/harness-hook.mjs", import.meta.url));
+      const input = JSON.stringify({ session_id: CLAUDE_SESSION_UUID, agent_id: "a1", cwd: r.app, hook_event_name: "SubagentStop" });
+      const out = execFileSync(process.execPath, [hook, "claude"], { input, env: cliEnv(r.home, { PATH: `${bin}:${process.env.PATH}` }), encoding: "utf8" });
+      assert.equal(JSON.parse(out).decision, "block");
     });
 
     it("is never held up by a check that fails", async () => {
