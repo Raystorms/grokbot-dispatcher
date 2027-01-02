@@ -128,6 +128,8 @@ All of them end in [`worktree --worker`](reference.md#worktree---worker---repo-p
 
 A worker never gets the checkout its parent is in. A launch to another machine, or for another project, is left as it is. So is one whose checkout can't be prepared: it goes ahead the way T3 or Claude Code does it.
 
+As a worker ends, its work is checked against what has landed on its parent's branch. If it conflicts, the `Stop` or `SubagentStop` hook has it go on once to resolve that, before its checkout is free ([the landing check](reference.md#landing-check)).
+
 ## What it saves
 
 Measured with `node scripts/harness-compare.mjs --time`, which replays the calls of typical threads through the real hook, with [the example rules](examples/harness-rules.json) (12 of them) and the fleet's guards. Before is the same list pasted into the brief; after is everything the hooks told the thread.

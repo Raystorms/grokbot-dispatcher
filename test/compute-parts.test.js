@@ -147,8 +147,9 @@ describe("compute: the machine's reading", () => {
     writeFileSync(machineFile, "\0\0\0");
     const reading = { atMs: Date.now(), cpuPercent: 12 };
     const deps = { machineFile, takeReading: async () => reading };
-    assert.deepEqual(await readMachine(deps), reading);
-    assert.deepEqual(await readMachine({ ...deps, takeReading: () => assert.fail("the shared one still does") }), reading);
+    const taken = { ...reading, cpuRecent: [[reading.atMs, 12]] };
+    assert.deepEqual(await readMachine(deps), taken);
+    assert.deepEqual(await readMachine({ ...deps, takeReading: () => assert.fail("the shared one still does") }), taken);
   });
 });
 

@@ -64,7 +64,7 @@ Each rule can be tuned per bot; see [Features](docs/features.md) and the [Refere
 - **Questions and approvals reach the bot.** A thread or one of its helpers that asks something wakes the bot right away. Answering and approving are separate commands, so answering a question can never approve an action by accident.
 - **Usage-aware model picking.** `--model auto` picks the account and model with the most weekly headroom for the job's difficulty, and holds a launch instead of starting one that would hit a limit straight away.
 - **Pauses and resumes on its own.** Threads pause cleanly when an account runs low and pick up again after the reset.
-- **Its own worktree per job.** Each job gets a worktree and branch. Free ones are reused, and nothing is ever force-cleaned or reset.
+- **Its own worktree per job.** Each job gets a worktree and branch. Free ones are reused, and unfinished work is saved before a worktree is given on.
 - **Landing pull requests.** A built-in review loop stops at "PR ready, review clean". The bot can then merge after a read-only gate, or have the watcher merge once GitHub checks pass.
 - **Heavy jobs take turns.** Builds, renders, test suites and installs from every thread share one queue per computer. Short ones don't wait behind long ones, benchmarks run alone, and GPU work waits while you are using the computer.
 - **Hand over a thread you started.** Tell your bot to claim a T3 thread and it follows it from there, woken like for its own.

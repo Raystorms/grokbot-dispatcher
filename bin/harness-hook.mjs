@@ -13,6 +13,8 @@ import path from "node:path";
 const STDIN_MAX_BYTES = 32 * 1024 * 1024;
 /** An event that takes longer than this is let on. The ones that prepare a checkout take as long as git does. */
 const LIMIT_MS = 4_000;
+/** A turn's end checks a worker's work (lib/harness/hook.js, 7 seconds at most): still under the 10 the CLIs give a hook. */
+const END_LIMIT_MS = 9_000;
 
 async function readInput() {
   const chunks = [];
@@ -81,12 +83,15 @@ async function logError(what, e) {
 }
 
 async function main() {
-  const limit = setTimeout(() => finish(), LIMIT_MS);
+  const started = Date.now();
+  let limit = setTimeout(() => finish(), LIMIT_MS);
   const input = await readInput();
   const event = input?.hook_event_name;
   if (!event) return finish();
   const slow = /^Worktree/.test(event) || /t3_thread_launch$/.test(input.tool_name ?? "");
-  if (slow) clearTimeout(limit);
+  const ends = /Stop$/.test(event);
+  if (slow || ends) clearTimeout(limit);
+  if (ends) limit = setTimeout(() => finish(), END_LIMIT_MS - (Date.now() - started));
   if (event === "WorktreeCreate") return finish(`${await makeWorktree(input)}\n`);
   if (event === "WorktreeRemove") {
     await onWorktree(input);

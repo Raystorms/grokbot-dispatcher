@@ -152,7 +152,7 @@ const FILE_CEILINGS = {
   "lib/setup-ui/page-client.js": 1283,
   "lib/state/thread-store-migrate.js": 503,
   "lib/state/thread-store.js": 724,
-  "lib/watcher/core/delivery.js": 609,
+  "lib/watcher/core/delivery.js": 530,
   "lib/watcher/core/finals.js": 418,
   "lib/watcher/core/groups.js": 556,
   "lib/watcher/core/holds-jobs.js": 450,
@@ -161,7 +161,7 @@ const FILE_CEILINGS = {
   "lib/watcher/lane.js": 451,
   "lib/watcher/merge-watch.js": 511,
   "lib/watcher/supervisor.js": 475,
-  "lib/worktree/git-runner.js": 613,
+  "lib/worktree/git-runner.js": 608,
   "lib/worktree/plan.js": 445,
 };
 
@@ -203,6 +203,8 @@ const CTX_EDGES = {
   // Merges folded into a wake (a wake group's own wake carries its members').
   "lib/watcher/core/merge-fold.js": ["groups"],
   "lib/watcher/core/notices.js": ["limits"],
+  // A nudged end rides in the thread's next wake (folds), and its failed rounds are forgotten (woken).
+  "lib/watcher/core/nudges.js": ["folds", "woken"],
   "lib/watcher/core/planning.js": [],
   // The bot's `read`s (the read state): told a held end by one, it records it (delivery) with the folds it covers.
   "lib/watcher/core/reads.js": ["delivery", "folds", "woken"],
@@ -305,7 +307,7 @@ describe("structure: the wake-kind registry", () => {
  * The launch stages in the order launch runs them (lib/cli/launch/stages/index.js). A stage moved, added or taken out
  * changes this list on purpose: a later stage may read what an earlier one patched into the context.
  */
-const STAGE_ORDER = ["flags", "key", "usage-floor", "review", "worktree", "adopt", "thread", "record"];
+const STAGE_ORDER = ["flags", "key", "usage-floor", "review", "worktree", "adopt", "saved-work", "thread", "record"];
 
 /** Every launch stage file (lib/cli/launch/stages/, all but the registry) and what it exports as `stage`. */
 const STAGE_FILES = await Promise.all(
