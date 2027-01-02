@@ -1,5 +1,5 @@
 // gpt-6.3-astra on codex: a candidate at difficulties 3-5 (medium for 3, high for 4-5) and the first of
-// `--role creative`, paced by weekly slack like the rest; a creative pick falls back to Opus or Gemini and,
+// `--role creative`, paced by weekly slack like the rest; a creative pick falls back to Opus and,
 // unlike a review, never turns into a self-review.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -49,24 +49,38 @@ describe("pick: gpt-6.3-astra in difficulty 4-5", () => {
   });
 });
 
+describe("pick: gemini-helium at difficulty 1-2", () => {
+  for (const difficulty of [1, 2]) {
+    it("picks Gemini Helium at high effort for difficulty " + difficulty + " on Gemini usage windows", () => {
+      const picked = pick({ difficulty, accounts: [claude(80, 55), codex(80, 60), gemini(80, 90)] });
+      assert.equal(who(picked), "antigravity/gemini-helium@high");
+      assert.deepEqual([picked.pace.sessionWindowId, picked.pace.weeklyWindowId], ["gemini-5h", "gemini-weekly"]);
+      assert.equal(who(pick({ difficulty, accounts: [claude(80, 55), codex(80, 90), gemini(80, 60)] })), "codex/gpt-6.2-sol@medium");
+      assert.equal(who(pick({ difficulty, accounts: [claude(80, 90), codex(80, 60), gemini(5, 99)] })), "claudeAgent/sonnet@medium");
+    });
+  }
+});
+
 describe("pick --role creative", () => {
   it("picks gpt-6.3-astra on codex by weekly slack, with no review fields", () => {
     const picked = pick({ role: "creative", accounts: [claude(80, 60), gemini(80, 60), codex(80, 70)] });
     assert.equal(picked.role, "creative");
-    assert.equal(who(picked), "codex/gpt-6.3-astra@xhigh");
+    assert.equal(who(picked), "codex/gpt-6.3-astra@high");
     assert.deepEqual([picked.reviewWith, picked.reviewMethod, picked.selfReview], [undefined, undefined, undefined]);
   });
 
   it("astra goes first on a tie but loses to more weekly slack; a settings reviewMethod is not shown", () => {
-    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 70), codex(80, 70)] })), "codex/gpt-6.3-astra@xhigh");
-    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 90), codex(80, 60)] })), "claudeAgent/opus@xhigh");
+    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 70), codex(80, 70)] })), "codex/gpt-6.3-astra@high");
+    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 90), codex(80, 60)] })), "claudeAgent/opus@high");
     const settings = { pick: { roles: { creative: [{ instance: "codex", model: "gpt-6.3-astra", sessionWindowId: "primary", weeklyWindowId: "secondary", reviewMethod: "/code-review" }] } } };
     assert.equal(pick({ role: "creative", accounts: [codex(80, 70)], settings }).reviewMethod, undefined);
   });
 
-  it("falls back to Opus or Gemini on a machine without Codex, or with Codex under its floor", () => {
-    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 60), gemini(80, 55)] })), "claudeAgent/opus@xhigh");
-    assert.equal(who(pick({ role: "creative", accounts: [claude(5, 90), gemini(80, 55), codex(8, 99)] })), "antigravity/gemini-4-neon@high");
+  it("falls back to Opus on a machine without Codex, and never picks Gemini", () => {
+    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 60), gemini(80, 55)] })), "claudeAgent/opus@high");
+    assert.equal(who(pick({ role: "creative", accounts: [claude(80, 60), gemini(99, 99), codex(8, 99)] })), "claudeAgent/opus@high");
+    assert.throws(() => pick({ role: "creative", accounts: [claude(5, 90), gemini(80, 55), codex(8, 99)] }), (e) => e.code === "no-eligible-candidate");
+    assert.throws(() => pick({ role: "creative", accounts: [gemini(99, 99)] }), (e) => e.code === "no-eligible-candidate");
     const noCodex = pick({ role: "creative", accounts: [claude(80, 60)], explain: true });
     assert.ok(noCodex.dropped.some((d) => d.instance === "codex" && /not set up on this machine/.test(d.reason)));
   });
@@ -78,7 +92,7 @@ describe("pick --role creative", () => {
     );
     assert.throws(() => pick({ role: "creative", accounts: [claude(5, 60), codex(5, 90)] }), (e) => e.code === "no-eligible-candidate" && e.details.belowFloor.length === 2);
     const forced = pick({ role: "creative", accounts: [claude(5, 60), codex(5, 90)], force: true });
-    assert.deepEqual([who(forced), forced.forced], ["codex/gpt-6.3-astra@xhigh", true]);
+    assert.deepEqual([who(forced), forced.forced], ["codex/gpt-6.3-astra@high", true]);
   });
 
   it("keeps an account whose auth check failed as a last resort, as a coding pick does; a review skips it", () => {
@@ -101,6 +115,6 @@ describe("pick --role creative", () => {
       readUsage: async () => ({ accounts: [claude(80, 60), codex(80, 70)] }),
       readWorkingThreads: async () => ({}),
     });
-    assert.deepEqual([out.ok, out.role, out.instance, out.model, out.effort, out.reviewWith], [true, "creative", "codex", "gpt-6.3-astra", "xhigh", undefined]);
+    assert.deepEqual([out.ok, out.role, out.instance, out.model, out.effort, out.reviewWith], [true, "creative", "codex", "gpt-6.3-astra", "high", undefined]);
   });
 });
