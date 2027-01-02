@@ -640,8 +640,8 @@ describe("flag combinations leads lost calls to (dry-run, fake T3)", () => {
       const res = await cli(["batch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot"], h.env, `${line}\n`);
       assert.equal(res.code, 0, res.stdout + res.stderr);
       const step = res.json.steps[0].result;
-      assert.deepEqual([step.ok, step.instance, step.instanceFrom, step.model, step.pick.difficulty], [true, "claudeAgent", "auto", "opus", 3]);
-      assert.equal(step.modelSelection.model, "opus");
+      assert.deepEqual([step.ok, step.instance, step.instanceFrom, step.model, step.pick.difficulty], [true, "claudeAgent", "auto", "sonnet", 3]);
+      assert.equal(step.modelSelection.model, "sonnet");
       // A batch step that isn't a dry run itself (the batch's --dry-run is) and the CLI's own launch --dry-run agree.
       const alone = await cli(["launch", "--dry-run", "--bot", BOT_ID, "--bot-name", "CoreBot", ...splitArgs(line).slice(1)], h.env);
       assert.equal(alone.code, 0, alone.stdout + alone.stderr);

@@ -41,7 +41,7 @@ describe("pick: several accounts of one provider", () => {
     assert.ok(review.explain.candidates.some((c) => c.instance === "claude-work" && c.model === "opus"));
     // Each account is paced on its own: the second one has 10 points more weekly slack and wins difficulty 5.
     const d5 = pick({ difficulty: 5, accounts });
-    assert.deepEqual([d5.instance, d5.model, d5.effort], ["claude-work", "opus", "xhigh"]);
+    assert.deepEqual([d5.instance, d5.model, d5.effort], ["claude-work", "opus", "high"]);
     assert.equal(d5.pace.slack, 10);
   });
 
@@ -284,7 +284,7 @@ describe("pick: the old single-account config shape", () => {
   it("--instance naming the tier's slot when only another account of it is here is refused with why, as before", () => {
     assert.throws(
       () => pick({ difficulty: 3, accounts: [claude("claude-work", 80, 80)], instance: "claudeAgent" }),
-      (e) => e.code === "no-eligible-candidate" && /claudeAgent\/opus \(not set up on this machine\)/.test(e.message),
+      (e) => e.code === "no-eligible-candidate" && /claudeAgent\/sonnet \(not set up on this machine\)/.test(e.message),
     );
     assert.throws(
       () => pick({ role: "review", accounts: [claude("claude-work", 80, 80)], instance: "claudeAgent" }),

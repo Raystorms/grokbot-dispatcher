@@ -129,7 +129,7 @@ describe("a pick skips instances the backend won't start a thread on", () => {
 
     const inProject = await resolveAutoPick(worker, { ...base, project: PROJECT_UUID });
     assert.equal(inProject.instance, "claudeAgent");
-    assert.deepEqual(inProject.dropped.find((d) => d.instance === "claudeAgent_work"), { instance: "claudeAgent_work", model: "opus", effort: "high", reason: DISABLED_FOR_PROJECT });
+    assert.deepEqual(inProject.dropped.find((d) => d.instance === "claudeAgent_work"), { instance: "claudeAgent_work", model: "opus", effort: "medium", reason: DISABLED_FOR_PROJECT });
 
     const elsewhere = await resolveAutoPick(worker, { ...base, project: OTHER_PROJECT });
     assert.equal(elsewhere.instance, "claudeAgent_work", "still used where it is on");

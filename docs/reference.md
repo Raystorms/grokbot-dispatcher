@@ -1723,9 +1723,9 @@ Chooses which account (provider instance), model and effort to use from weekly u
 
 | Tier / Role | Candidates (tie-break order) | Session / Weekly window ids | Notes |
 | --- | --- | --- | --- |
-| `--difficulty 5` | `claudeAgent` / `opus` (`xhigh`), `antigravity` / `gemini-4-neon` (`high`), `codex` / `gpt-6.3-astra` (`high`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
-| `--difficulty 4` | `claudeAgent` / `opus` (`high`), `antigravity` / `gemini-4-neon` (`medium`), `codex` / `gpt-6.3-astra` (`high`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
-| `--difficulty 3` | `claudeAgent` / `opus` (`medium`), `antigravity` / `gemini-4-neon` (`medium`), `codex` / `gpt-6.3-astra` (`medium`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
+| `--difficulty 5` | `claudeAgent` / `opus` (`high`), `antigravity` / `gemini-4-neon` (`high`), `codex` / `gpt-6.3-astra` (`high`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
+| `--difficulty 4` | `claudeAgent` / `opus` (`medium`), `antigravity` / `gemini-4-neon` (`high`), `codex` / `gpt-6.3-astra` (`high`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
+| `--difficulty 3` | `claudeAgent` / `sonnet` (`high`), `antigravity` / `gemini-4-neon` (`medium`), `codex` / `gpt-6.2-sol` (`xhigh`) | `five_hour` / `seven_day`; `gemini-5h` / `gemini-weekly`; `primary` / `secondary` | |
 | `--difficulty 2` / `1` | `claudeAgent` / `sonnet` (`medium`), `codex` / `gpt-6.2-sol` (`medium`), `antigravity` / `gemini-helium` (`high`) | `five_hour` / `seven_day`; `primary` / `secondary`; `gemini-5h` / `gemini-weekly` | |
 | `--role review` | `codex` / `gpt-6.2-sol` (`high`), `antigravity` / `gemini-4-neon` (`medium`), `claudeAgent` / `opus` | `primary` / `secondary`; `gemini-5h` / `gemini-weekly`; `five_hour` / `seven_day` | Adds `reviewMethod`: `Codex review skill`, `explicit review prompt`, or `/code-review` |
 | `--role creative` | `codex` / `gpt-6.3-astra` (`high`), `claudeAgent` / `opus` (`high`) | `primary` / `secondary`; `five_hour` / `seven_day` | Creative tasks; paced like a `--difficulty` pick, no `reviewWith` |

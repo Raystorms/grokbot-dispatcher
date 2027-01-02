@@ -1,4 +1,4 @@
-// gpt-6.3-astra on codex: a candidate at difficulties 3-5 (medium for 3, high for 4-5) and the first of
+// gpt-6.3-astra on codex: a candidate at difficulties 4-5 (high) and the first of
 // `--role creative`, paced by weekly slack like the rest; a creative pick falls back to Opus and,
 // unlike a review, never turns into a self-review.
 import { describe, it } from "node:test";
@@ -42,7 +42,7 @@ describe("pick: gpt-6.3-astra in difficulty 4-5", () => {
   });
 
   it("loses to Opus on slack, and is dropped under its session floor", () => {
-    assert.equal(who(pick({ difficulty: 5, accounts: [claude(80, 90), codex(80, 55)] })), "claudeAgent/opus@xhigh");
+    assert.equal(who(pick({ difficulty: 5, accounts: [claude(80, 90), codex(80, 55)] })), "claudeAgent/opus@high");
     const low = pick({ difficulty: 5, accounts: [claude(80, 55), codex(5, 99)] });
     assert.equal(low.instance, "claudeAgent");
     assert.ok(low.dropped.some((d) => d.instance === "codex" && d.model === "gpt-6.3-astra" && /below 15% floor/.test(d.reason)));
